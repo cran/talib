@@ -1,7 +1,7 @@
-3c94d68d3cf2fc5ed586014239e141cd *DESCRIPTION
+27ff84f40800af8a03f74a3660678a65 *DESCRIPTION
 4c58f686b88c2d24aebaa30e6c7657f2 *LICENSE
 999cb5e9270679c3375807ccb22171c8 *NAMESPACE
-f36d6b6352d4650bc300090b10111596 *NEWS.md
+87e74d7dde8fccb5710f56bb901ec0c0 *NEWS.md
 1a59af3ce403fbb03a7ed8d6b8118112 *R/ATOM.R
 c53b6708492e4c8ba7e389798844b930 *R/BTC.R
 42fbb0a7f220a12f908a8be4d9a1d51a *R/GOOGL.R
@@ -158,7 +158,7 @@ c8fa1d03ad07ee82f6bce5fd2eb285bc *R/ta_WMA.R
 aecc490ea3b85a4c42d6f6b4102e58c4 *R/talib-package.R
 214093691d5955b697a9424de65fde8a *R/utils.R
 901ee580f33d07a59be3bf718206ed49 *R/zzz.R
-4400198039c701fd01f02382bf484db8 *README.md
+eab95e3c4c84425c3c6810d5f76dcbbb *README.md
 575e4e52c1398d7491f5d986d25f55cf *build/vignette.rds
 cbd92af662c8809cc57f55e76db4bf04 *cleanup
 c1cb5a3311abb297fe5da57e6b794d9a *cleanup.win
@@ -172,13 +172,13 @@ dac69258d48bfd0c8d6421cee7379e5d *configure.win
 7b3ece1ba1e756726b37f734eaceaf04 *inst/COPYRIGHTS
 5069f15601bb259d7ba8cb6bc743e65d *inst/doc/candlestick.R
 742303d49e731763b162a756d5b5664c *inst/doc/candlestick.Rmd
-874f939c9ed01be82cb31d5e6720ad1b *inst/doc/candlestick.html
+a78a529532ccf5ce5538cbeabb128149 *inst/doc/candlestick.html
 99ae562f3b064aa580bcf78475214945 *inst/doc/charting.R
 76593d5233817c5327008a7f23a50fdd *inst/doc/charting.Rmd
-415447cfa6e924dcb3cec3d3b426d2f0 *inst/doc/charting.html
+5a11d577e2b2ab371d058eb895ec398b *inst/doc/charting.html
 b2f10c780ff293087691b70f6c55d601 *inst/doc/talib.R
 7b200c02a0dbb57808be9a27e8355c66 *inst/doc/talib.Rmd
-52ae359663e96cbde5fe54f6144b15ad *inst/doc/talib.html
+401b82b3836ef6026e576ca367a5f3a6 *inst/doc/talib.html
 60d0f4ef463bcf71a0ad086e945eb9f3 *man/ATOM.Rd
 bdd9a6f8e3c9f5078e8255bbfe90dc9f *man/BTC.Rd
 f6d01fbc31d584c862d996ab6d3eab34 *man/GOOGL.Rd
@@ -347,7 +347,7 @@ e022e2885e04cc1372e699ed32e5e7ad *src/TA-Lib.h
 28cbc873bc60485456c5a7e0956ddc08 *src/normalize.h
 ad3518a214ebe6488496aac3eee457ec *src/preprocessor.h
 6b42a57f99ed03621ded34662b6bb470 *src/routines.h
-99bb527f1945803138b3575dcf3b609b *src/shift.c
+f415b06be93645d9bd14837808c66dcf *src/shift.c
 a57c836601106b1e1481e01cbcfc5899 *src/shift.h
 95b45e9f065d7d252fb5e2f6b7f14aa4 *src/ta-lib/CMakeLists.txt
 90902e80babf20c62b64554334ce57bf *src/ta-lib/LICENSE
