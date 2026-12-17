@@ -65,6 +65,13 @@ TA_LIB_API int TA_OBV_Lookback( void )
    return 0;
 }
 
+TA_LIB_API int TA_OBV_DisplayShift( int outputIdx )
+{
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
+}
+
 TA_LIB_API TA_RetCode TA_OBV( int    startIdx,
                               int    endIdx,
                               const double inReal[],
@@ -79,9 +86,9 @@ TA_LIB_API TA_RetCode TA_OBV( int    startIdx,
    double tempReal;
    double prevOBV;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inReal )
@@ -99,13 +106,7 @@ TA_LIB_API TA_RetCode TA_OBV( int    startIdx,
    for( i = startIdx; i <= endIdx; i += 1 )
    {
       tempReal = inReal[i];
-      if( tempReal > prevReal )
-      {
-         prevOBV += inVolume[i];
-      } else if( tempReal < prevReal )
-      {
-         prevOBV -= inVolume[i];
-      }
+      prevOBV = TA_ORDER_STEP(prevReal, tempReal, prevOBV, inVolume[i], inVolume[i]);
       outReal[outIdx++] = prevOBV;
       prevReal = tempReal;
    }
@@ -128,9 +129,9 @@ TA_RetCode TA_S_OBV( int    startIdx,
    double tempReal;
    double prevOBV;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inReal )
@@ -148,13 +149,7 @@ TA_RetCode TA_S_OBV( int    startIdx,
    for( i = startIdx; i <= endIdx; i += 1 )
    {
       tempReal = (double)inReal[i];
-      if( tempReal > prevReal )
-      {
-         prevOBV += (double)inVolume[i];
-      } else if( tempReal < prevReal )
-      {
-         prevOBV -= (double)inVolume[i];
-      }
+      prevOBV = TA_ORDER_STEP(prevReal, tempReal, prevOBV, (double)inVolume[i], (double)inVolume[i]);
       outReal[outIdx++] = prevOBV;
       prevReal = tempReal;
    }
@@ -166,10 +161,11 @@ TA_RetCode TA_S_OBV( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_OBV_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_OBV_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_OBV_Value). */
+   double cur_outReal;
    double prevReal;
    double prevOBV;
 };
@@ -180,40 +176,18 @@ static void TA_OBV_StepImpl( struct TA_OBV_Stream *sp, double inReal, double inV
    double tempReal;
 
    tempReal = inReal;
-   if( tempReal > sp->prevReal )
-   {
-      sp->prevOBV += inVolume;
-   } else if( tempReal < sp->prevReal )
-   {
-      sp->prevOBV -= inVolume;
-   }
+   sp->prevOBV = TA_ORDER_STEP(sp->prevReal, tempReal, sp->prevOBV, inVolume, inVolume);
    *outReal= sp->prevOBV;
    sp->prevReal = tempReal;
+   sp->cur_outReal = *outReal;
 }
 
-static TA_RetCode TA_OBV_OpenImpl( struct TA_OBV_Stream **stream, const double inReal[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_OBV_OpenBody( struct TA_OBV_Stream **stream, const double inReal[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_OBV_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int i;
@@ -227,13 +201,7 @@ static TA_RetCode TA_OBV_OpenImpl( struct TA_OBV_Stream **stream, const double i
       for( i = startIdx; i <= endIdx; i += 1 )
       {
          tempReal = inReal[i];
-         if( tempReal > prevReal )
-         {
-            prevOBV += inVolume[i];
-         } else if( tempReal < prevReal )
-         {
-            prevOBV -= inVolume[i];
-         }
+         prevOBV = TA_ORDER_STEP(prevReal, tempReal, prevOBV, inVolume[i], inVolume[i]);
          outReal[outIdx++ * outStride] = prevOBV;
          prevReal = tempReal;
       }
@@ -248,9 +216,42 @@ static TA_RetCode TA_OBV_OpenImpl( struct TA_OBV_Stream **stream, const double i
       sp->prevOBV = prevOBV;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_OBV_OpenFillFrame( struct TA_OBV_Stream **stream, const double inReal[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_OBV_OpenBody( stream, inReal, inVolume, startIdx, historyLen, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_OBV_OpenSinkFrame( struct TA_OBV_Stream **stream, const double inReal[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_OBV_OpenBody( stream, inReal, inVolume, startIdx, historyLen, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_OBV_OpenImpl( struct TA_OBV_Stream **stream, const double inReal[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal || !inVolume || !outReal ) return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_OBV_OpenFillFrame( stream, inReal, inVolume, startIdx, historyLen, outBegIdx, outNBElement, outReal ) : TA_OBV_OpenSinkFrame( stream, inReal, inVolume, startIdx, historyLen, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -272,8 +273,7 @@ TA_LIB_API TA_RetCode TA_OBV_Open( TA_OBV_Stream **stream, const double inReal[]
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !inVolume || !outReal ) return TA_BAD_PARAM;
    return TA_OBV_OpenInternal( stream, inReal, inVolume, 0, historyLen, outReal );
 }
@@ -282,8 +282,7 @@ TA_LIB_API TA_RetCode TA_OBV_OpenAndFill( TA_OBV_Stream **stream, const double i
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !inVolume || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
    return TA_OBV_OpenAndFillInternal( stream, inReal, inVolume, 0, historyLen, outBegIdx, outNBElement, outReal );
@@ -297,43 +296,72 @@ TA_RetCode TA_OBV_OpenAndFillInternal( struct TA_OBV_Stream **stream, const doub
 
 TA_LIB_API TA_RetCode TA_OBV_Update( TA_OBV_Stream *stream, double inReal, double inVolume, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
    TA_OBV_StepImpl( stream, inReal, inVolume, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_OBV_Peek( const TA_OBV_Stream *stream, double inReal, double inVolume, double *outReal )
 {
-   struct TA_OBV_Stream scratch;
+   const struct TA_OBV_Stream *sp = stream;
+   double tempReal;
+   double prevOBV;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_OBV_StepImpl( &scratch, inReal, inVolume, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_OBV_UpdateAndFill( TA_OBV_Stream *stream, const double inReal[], const double inVolume[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
-   {
-      if( !TA_IS_FINITE( inReal[i] ) || !TA_IS_FINITE( inVolume[i] ) ) return TA_BAD_PARAM;
-      TA_OBV_StepImpl( stream, inReal[i], inVolume[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
-   }
+   prevOBV = sp->prevOBV;
+   tempReal = inReal;
+   prevOBV = TA_ORDER_STEP(sp->prevReal, tempReal, prevOBV, inVolume, inVolume);
+   *outReal= prevOBV;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_OBV_Close( TA_OBV_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_OBV_Value( const TA_OBV_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_OBV_OutRange( const TA_OBV_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_OBV_Advance( TA_OBV_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_OBV_Clone( const TA_OBV_Stream *stream, TA_OBV_Stream **clone )
+{
+   struct TA_OBV_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_OBV_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

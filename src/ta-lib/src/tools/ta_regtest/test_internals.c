@@ -59,6 +59,7 @@
 /**** Headers ****/
 #include <limits.h>
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -68,6 +69,25 @@
 #include "ta_common.h"
 #include "ta_abstract.h"
 #include "codegen_pipe.h"
+#include "../../ta_common/ta_global.h"   /* the #144 canary pokes TA_Globals */
+#include "ta_frame_priv.h"
+#include "ta_utility.h"
+
+#if defined(__has_feature)
+   #if __has_feature(address_sanitizer) || __has_feature(thread_sanitizer)
+      #define TA_REGTEST_SANITIZED
+   #endif
+#endif
+#if defined(__SANITIZE_ADDRESS__) || defined(__SANITIZE_THREAD__)
+   #define TA_REGTEST_SANITIZED
+#endif
+/* A sanitizer reserves address space of its own, so a limit on it breaks the
+ * runtime before it reaches the library. */
+#if defined(__linux__) && !defined(TA_REGTEST_SANITIZED)
+   #define TA_REGTEST_CAN_LIMIT_AS
+   #include <sys/resource.h>
+   #include <unistd.h>
+#endif
 
 
 /**** External functions declarations. ****/
@@ -86,10 +106,15 @@
 static ErrorNumber testCircularBuffer( void );
 static ErrorNumber testBoundedAppend( void );
 static ErrorNumber testUnstablePeriodBounds( void );
+static ErrorNumber testCompatibilityIsInert( void );
+static ErrorNumber testEmaVariationSetter( void );
 static ErrorNumber testCandleSettingsBounds( void );
 static ErrorNumber testEnumValueContract( void );
 static ErrorNumber testStreamShortHistory( void );
 static ErrorNumber testBatchArgumentContract( void );
+static ErrorNumber testAllocationFailure( void );
+static ErrorNumber testInternalErrorReported( void );
+static ErrorNumber testZeroPickMasks( void );
 
 static TA_RetCode circBufferFillFrom0ToSize( int size, int *buffer );
 
@@ -105,7 +130,6 @@ ErrorNumber test_internals( void )
 {
    ErrorNumber retValue;
 
-   printf( "Testing utility functions\n" );
 
    retValue = testCircularBuffer();
    if( retValue != TA_TEST_PASS )
@@ -125,6 +149,20 @@ ErrorNumber test_internals( void )
    if( retValue != TA_TEST_PASS )
    {
       printf( "\nFailed: Unstable period bound tests (%d)\n", retValue );
+      return retValue;
+   }
+
+   retValue = testCompatibilityIsInert();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "\nFailed: Compatibility no-op tests (%d)\n", retValue );
+      return retValue;
+   }
+
+   retValue = testEmaVariationSetter();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "\nFailed: EMA variation setter tests (%d)\n", retValue );
       return retValue;
    }
 
@@ -156,10 +194,31 @@ ErrorNumber test_internals( void )
       return retValue;
    }
 
+   retValue = testAllocationFailure();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "\nFailed: Allocation failure contract (%d)\n", retValue );
+      return retValue;
+   }
+
+   retValue = testInternalErrorReported();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "\nFailed: Internal error contract (%d)\n", retValue );
+      return retValue;
+   }
+
+   retValue = testZeroPickMasks();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "\nFailed: Zero-pick masks against the ternary (%d)\n", retValue );
+      return retValue;
+   }
+
    return TA_TEST_PASS; /* Success. */
 }
 
-/* Rule S7: a stream opened on fewer than `lookback + 1` bars reports
+/* Rule rS7: a stream opened on fewer than `lookback + 1` bars reports
  * TA_INSUFFICIENT_HISTORY -- the library's one RECOVERABLE condition.
  *
  * It is worth its own code, and its own probe, because it is the only failure a
@@ -186,9 +245,9 @@ ErrorNumber test_internals( void )
  * against a stream that answered TA_INSUFFICIENT_HISTORY for everything:
  * ONE MORE BAR must succeed (so the rejection is about the length), and a
  * rejection that is NOT about the length must keep its OWN code -- TA_BAD_PARAM
- * for a spoiled parameter, and for CDLDOJI, which has none to spoil, S1's
- * TA_OUT_OF_RANGE_START_INDEX. Either way the point is that S7's code did not
- * simply swallow every other rejection this tier owns.
+ * for a spoiled parameter, and for CDLDOJI, which has none to spoil, for an
+ * absent output. Either way the point is that rS7's code did not simply
+ * swallow every other rejection this tier owns.
  */
 static int shShort, shControl;
 static int shUpper, shEmpty;
@@ -231,7 +290,7 @@ static int shUpper, shEmpty;
       if( rc__ != (otherCode) )                                                \
       {                                                                        \
          printf( "\nFailed: %s bad argument returned %d, expected "             \
-                 "%d -- S7's code must not swallow the others\n",              \
+                 "%d -- rS7's code must not swallow the others\n",              \
                  name, (int)rc__, (int)(otherCode) );                          \
          return TA_STREAM_SHORT_HISTORY_CONTROL;                               \
       }                                                                        \
@@ -247,9 +306,9 @@ static ErrorNumber testStreamShortHistory( void )
    ErrorNumber retValue;
    int i;
 
-   /* The candle-settings test above ends with freeLib(), so the globals a
-    * candlestick lookback reads are zeroed by the time this runs. Without this
-    * the CDLDOJI leg would see lookback 0 and have no short history to give. */
+   /* The candle-settings test above ends with freeLib(). The CDLDOJI leg needs
+    * the default candle settings, which the library promises only after
+    * TA_Initialize. */
    retValue = allocLib();
    if( retValue != TA_TEST_PASS )
    {
@@ -321,10 +380,10 @@ static ErrorNumber testStreamShortHistory( void )
       SH_CHECK( "TA_CDLDOJI_Open", lb,
                 TA_CDLDOJI_Open( &st, bars, bars, bars, bars, lb, &v ),
                 TA_CDLDOJI_Open( &st, bars, bars, bars, bars, lb + 1, &v ),
-                /* No optional parameter to spoil: an empty history is the
-                 * other rejection this tier owns (rule S1). */
-                TA_CDLDOJI_Open( &st, bars, bars, bars, bars, 0, &v ),
-                TA_OUT_OF_RANGE_START_INDEX,
+                /* No optional parameter to spoil: an absent output is the
+                 * other rejection this tier owns (rule rS4). */
+                TA_CDLDOJI_Open( &st, bars, bars, bars, bars, lb + 1, NULL ),
+                TA_BAD_PARAM,
                 TA_CDLDOJI_Close( st ) );
    }
 
@@ -381,30 +440,26 @@ static ErrorNumber testStreamShortHistory( void )
                 TA_SMA_Close( st ) );
    }
 
-   /* Rule S1, the LOWER half of the history bound: the implied `startIdx` of 0
-    * has to name a bar, so an empty history is TA_OUT_OF_RANGE_START_INDEX --
-    * B1's code, because an opener is a batch call over `[0, historyLen - 1]`.
+   /* The LOWER half of the history bound: an empty history is
+    * TA_INSUFFICIENT_HISTORY (https://ta-lib.org/spec/streaming/#rs7).
     *
-    * What is worth the probe is the ORDER, not the code alone. The pair is
-    * evaluated ahead of every presence check, so a call that is BOTH an absent
-    * output and an empty history reports this rather than TA_BAD_PARAM; until
-    * #268 it reported the absent output, and a caller who fixed that argument
-    * got the same rejection back for a reason nothing had mentioned. The one
-    * check that still precedes the pair is the handle, and for a reason no
-    * ordering choice can remove: `*stream = NULL` is how "no handle on any
-    * failure" is published, and there is nowhere to publish it without one.
-    * That case is the last control below. */
+    * What is worth the probe is the ORDER, not the code alone. Like a short
+    * non-empty history, an empty one is answered after every presence check,
+    * so a call that is BOTH an absent argument and an empty history reports
+    * TA_BAD_PARAM. */
    {
       TA_SMA_Stream     *sst = NULL;
       TA_MA_Stream      *mst = NULL;
       TA_MAVP_Stream    *pst = NULL;
       TA_CDLDOJI_Stream *cst = NULL;
+      TA_FRAMA_Stream   *fst = NULL;
+      TA_SQZMOM_Stream  *qst = NULL;
       static double out[512];
       double v = 0.0;
       int iv = 0;
       int beg = 0, nb = 0;
       TA_RetCode rc;
-      struct { const char *name; TA_RetCode rc; } cases[8];
+      struct { const char *name; TA_RetCode rc; } cases[16];
 
       cases[0].name = "TA_SMA_Open(historyLen=0)";
       cases[0].rc   = TA_SMA_Open( &sst, bars, 0, 30, &v );
@@ -412,7 +467,7 @@ static ErrorNumber testStreamShortHistory( void )
       cases[1].rc   = TA_SMA_OpenAndFill( &sst, bars, 0, 30, &beg, &nb, out );
       cases[2].name = "TA_SMA_Open(historyLen=-1)";
       cases[2].rc   = TA_SMA_Open( &sst, bars, -1, 30, &v );
-      /* The order claim: each of these is also an S4 rejection. */
+      /* The order claim: each of these is also an rS4 rejection, which wins. */
       cases[3].name = "TA_SMA_Open(historyLen=0, outReal=NULL)";
       cases[3].rc   = TA_SMA_Open( &sst, bars, 0, 30, NULL );
       cases[4].name = "TA_SMA_OpenAndFill(historyLen=0, outBegIdx=NULL)";
@@ -424,15 +479,35 @@ static ErrorNumber testStreamShortHistory( void )
       cases[6].rc   = TA_MA_Open( &mst, bars, 0, 30, TA_MAType_EMA, &v );
       cases[7].name = "TA_MAVP_Open(historyLen=0)";
       cases[7].rc   = TA_MAVP_Open( &pst, bars, periods, 0, 2, 30, TA_MAType_SMA, &v );
+      /* MAMA's discarded FAMA scratch is sized historyLen. */
+      cases[8].name = "TA_MA_OpenAndFill(MAMA, historyLen=0)";
+      cases[8].rc   = TA_MA_OpenAndFill( &mst, bars, 0, 30, TA_MAType_MAMA, &beg, &nb, out );
+      cases[9].name = "TA_MA_OpenAndFill(MAMA, historyLen=-1)";
+      cases[9].rc   = TA_MA_OpenAndFill( &mst, bars, -1, 30, TA_MAType_MAMA, &beg, &nb, out );
 
-      for( i = 0; i < 8; i++ )
+      /* A rejected parameter outranks the history, a combination only the
+       * lookback refuses included (docs/spec-conformance.md, footnote [4]). */
+      cases[10].name = "TA_MA_OpenAndFill(period 10001, historyLen=-1)";
+      cases[10].rc   = TA_MA_OpenAndFill( &mst, bars, -1, 10001, TA_MAType_SSF, &beg, &nb, out );
+      cases[11].name = "TA_FRAMA_Open(odd period, historyLen=0)";
+      cases[11].rc   = TA_FRAMA_Open( &fst, bars, bars, 0, 17, &v );
+      cases[12].name = "TA_FRAMA_OpenAndFill(odd period, historyLen=-1)";
+      cases[12].rc   = TA_FRAMA_OpenAndFill( &fst, bars, bars, -1, 17, &beg, &nb, out );
+      cases[13].name = "TA_SQZMOM_Open(factors out of order, historyLen=0)";
+      cases[13].rc   = TA_SQZMOM_Open( &qst, bars, bars, bars, 0, 20, 2.0, 20, 1.0, 1.5, 1.0, &v, &iv );
+      cases[14].name = "TA_MAVP_Open(minimum above maximum, historyLen=0)";
+      cases[14].rc   = TA_MAVP_Open( &pst, bars, periods, 0, 30, 2, TA_MAType_SMA, &v );
+      cases[15].name = "TA_MAVP_OpenAndFill(minimum above maximum, historyLen=-1)";
+      cases[15].rc   = TA_MAVP_OpenAndFill( &pst, bars, periods, -1, 30, 2, TA_MAType_SMA, &beg, &nb, out );
+
+      for( i = 0; i < 16; i++ )
       {
+         TA_RetCode want = ((i >= 3 && i <= 5) || i >= 10) ? TA_BAD_PARAM : TA_INSUFFICIENT_HISTORY;
          rc = cases[i].rc;
-         if( rc != TA_OUT_OF_RANGE_START_INDEX )
+         if( rc != want )
          {
-            printf( "\nFailed: %s returned %d, expected "
-                    "TA_OUT_OF_RANGE_START_INDEX (%d)\n",
-                    cases[i].name, (int)rc, (int)TA_OUT_OF_RANGE_START_INDEX );
+            printf( "\nFailed: %s returned %d, expected %d\n",
+                    cases[i].name, (int)rc, (int)want );
             return TA_STREAM_EMPTY_HISTORY_WRONG_CODE;
          }
          shEmpty++;
@@ -440,19 +515,25 @@ static ErrorNumber testStreamShortHistory( void )
 
       /* A candlestick reaches it through four price legs rather than one. */
       if( TA_CDLDOJI_Open( &cst, bars, bars, bars, bars, 0, &iv )
-          != TA_OUT_OF_RANGE_START_INDEX )
+          != TA_INSUFFICIENT_HISTORY )
       {
          printf( "\nFailed: TA_CDLDOJI_Open(historyLen=0) did not report "
-                 "TA_OUT_OF_RANGE_START_INDEX\n" );
+                 "TA_INSUFFICIENT_HISTORY\n" );
          return TA_STREAM_EMPTY_HISTORY_WRONG_CODE;
       }
       shEmpty++;
 
-      /* Controls. A history of exactly one bar is inside the domain -- it is
-       * S7's business, not S1's -- and the handle still answers first. */
+      /* Controls. A history of exactly one bar reaches the warm-up check, and
+       * only after the presence checks; the handle answers first. */
       if( TA_SMA_Open( &sst, bars, 1, 30, &v ) != TA_INSUFFICIENT_HISTORY )
       {
          printf( "\nFailed: a one-bar history did not reach the warm-up check\n" );
+         return TA_STREAM_EMPTY_HISTORY_WRONG_CODE;
+      }
+      if( TA_SMA_Open( &sst, bars, 1, 30, NULL ) != TA_BAD_PARAM )
+      {
+         printf( "\nFailed: an absent output must outrank a short non-empty "
+                 "history\n" );
          return TA_STREAM_EMPTY_HISTORY_WRONG_CODE;
       }
       if( TA_SMA_Open( NULL, bars, 0, 30, &v ) != TA_BAD_PARAM )
@@ -463,12 +544,10 @@ static ErrorNumber testStreamShortHistory( void )
       }
    }
 
-   /* Rule S2, the other half of the history bound: `historyLen - 1` is the
-    * implied `endIdx`, so a history longer than MAX_INDEX + 1 leaves the index
-    * domain. Only C can be probed cheaply -- it takes `historyLen` as a bare
-    * `int`, so the rejection answers before a bar is read; the other three
-    * derive it from the array and would need a 100 000 001-element one. The
-    * legal upper edge is out of reach here for the same reason. */
+   /* Rule rS2, the other half of the history bound: `historyLen - 1` is the
+    * implied `endIdx`, so a history longer than INDEX_MAX + 1 leaves the index
+    * domain. C takes `historyLen` as a bare `int`, so the rejection answers
+    * before a bar is read and no array of that length is needed. */
    {
       TA_SMA_Stream *st = NULL;
       static double out[512];
@@ -477,10 +556,10 @@ static ErrorNumber testStreamShortHistory( void )
       TA_RetCode rc;
       struct { const char *name; TA_RetCode rc; } cases[3];
 
-      cases[0].name = "TA_SMA_Open(historyLen=MAX_INDEX+2)";
-      cases[0].rc   = TA_SMA_Open( &st, bars, TA_MAX_INDEX + 2, 30, &v );
-      cases[1].name = "TA_SMA_OpenAndFill(historyLen=MAX_INDEX+2)";
-      cases[1].rc   = TA_SMA_OpenAndFill( &st, bars, TA_MAX_INDEX + 2, 30, &beg, &nb, out );
+      cases[0].name = "TA_SMA_Open(historyLen=INDEX_MAX+2)";
+      cases[0].rc   = TA_SMA_Open( &st, bars, TA_INDEX_MAX + 2, 30, &v );
+      cases[1].name = "TA_SMA_OpenAndFill(historyLen=INDEX_MAX+2)";
+      cases[1].rc   = TA_SMA_OpenAndFill( &st, bars, TA_INDEX_MAX + 2, 30, &beg, &nb, out );
       cases[2].name = "TA_SMA_Open(historyLen=INT_MAX)";
       cases[2].rc   = TA_SMA_Open( &st, bars, 2147483647, 30, &v );
 
@@ -498,11 +577,6 @@ static ErrorNumber testStreamShortHistory( void )
       }
    }
 
-   printf( "  Streaming short history (S7): %d rejection(s) reporting "
-           "TA_INSUFFICIENT_HISTORY, %d control(s)\n", shShort, shControl );
-   printf( "  Streaming history upper bound (S2): %d rejection(s)\n", shUpper );
-   printf( "  Streaming empty history (S1): %d rejection(s)\n", shEmpty );
-
    /* Literal floors, not derived from the cases above: a count computed from the
     * loop would move with a deleted case and still "pass". */
    if( shUpper < 3 )
@@ -511,7 +585,7 @@ static ErrorNumber testStreamShortHistory( void )
               "was written with\n" );
       return TA_STREAM_SHORT_HISTORY_VACUOUS;
    }
-   if( shEmpty < 9 )
+   if( shEmpty < 17 )
    {
       printf( "\nFailed: the empty-history gate ran fewer checks than it was "
               "written with\n" );
@@ -527,7 +601,7 @@ static ErrorNumber testStreamShortHistory( void )
    return freeLib();
 }
 
-/* Rule B4: a required argument that was not supplied is TA_BAD_PARAM.
+/* Rule rB4: a required argument that was not supplied is TA_BAD_PARAM.
  *
  * The two range out-parameters are required arguments, and they were the one
  * pair the batch prologue never checked -- a NULL `outBegIdx` or `outNBElement`
@@ -537,33 +611,43 @@ static ErrorNumber testStreamShortHistory( void )
  * and every wrapper hand the pair real pointers, so no value gate reaches the
  * call at all.
  *
- * The order between B4 and B3 (an out-of-domain parameter) is NOT observable
+ * The order between rB4 and rB3 (an out-of-domain parameter) is NOT observable
  * from here -- both answer TA_BAD_PARAM. It is pinned structurally, over the
  * whole corpus, by `c_batch_prologue_orders_parameters_before_presence` in
  * ta_codegen's own suite.
  *
- * One case per distinct emission shape, matching the S7 probe above: a plain
+ * One case per distinct emission shape, matching the rS7 probe above: a plain
  * transcribed body (SMA, plus its float twin, which is a separate emission), a
  * composed multi-output (BBANDS), the dispatch tier (MA), the period bank
  * (MAVP), a candlestick with four price legs and an integer output (CDLDOJI),
  * a candlestick leg the body never indexes (CDL3OUTSIDE, CDLHIKKAKE -- #260),
- * and a nullable output (MAMA), which is the control for what "required" means.
+ * and a second output (MAMA's FAMA).
  *
- * Rule S4 rides along at the end: it is this rule plus the handle, over the
+ * Rule rS4 rides along at the end: it is this rule plus the handle, over the
  * same argument shapes, so the streaming openers are driven from here rather
  * than from a gate of their own.
  */
+#define ARG_RANGE_SENTINEL (-7654321)
 static int bacReject, bacAccept;
 static int s4Reject, s4Accept;
-static int u6aFill;
+static int s6Probe;
 
+/* A rejected call leaves the range pair in scope as it was. */
 #define BAC_REJECT( name, call )                                               \
    do {                                                                        \
-      TA_RetCode rc__ = (call);                                                \
+      TA_RetCode rc__;                                                         \
+      beg = nb = ARG_RANGE_SENTINEL;                                           \
+      rc__ = (call);                                                           \
       if( rc__ != TA_BAD_PARAM )                                               \
       {                                                                        \
          printf( "\nFailed: %s returned %d, expected TA_BAD_PARAM (%d)\n",     \
                  name, (int)rc__, (int)TA_BAD_PARAM );                         \
+         return TA_BATCH_ARG_WRONG_CODE;                                       \
+      }                                                                        \
+      if( beg != ARG_RANGE_SENTINEL || nb != ARG_RANGE_SENTINEL )              \
+      {                                                                        \
+         printf( "\nFailed: %s was rejected and wrote the range (%d, %d)\n",   \
+                 name, beg, nb );                                              \
          return TA_BATCH_ARG_WRONG_CODE;                                       \
       }                                                                        \
       bacReject++;                                                             \
@@ -581,13 +665,22 @@ static int u6aFill;
       bacAccept++;                                                             \
    } while(0)
 
+/* A rejected call leaves the range pair in scope as it was. */
 #define S4_REJECT( name, call )                                                \
    do {                                                                        \
-      TA_RetCode rc__ = (call);                                                \
+      TA_RetCode rc__;                                                         \
+      beg = nb = ARG_RANGE_SENTINEL;                                           \
+      rc__ = (call);                                                           \
       if( rc__ != TA_BAD_PARAM )                                               \
       {                                                                        \
          printf( "\nFailed: %s returned %d, expected TA_BAD_PARAM (%d)\n",     \
                  name, (int)rc__, (int)TA_BAD_PARAM );                         \
+         return TA_BATCH_ARG_WRONG_CODE;                                       \
+      }                                                                        \
+      if( beg != ARG_RANGE_SENTINEL || nb != ARG_RANGE_SENTINEL )              \
+      {                                                                        \
+         printf( "\nFailed: %s was rejected and wrote the range (%d, %d)\n",   \
+                 name, beg, nb );                                              \
          return TA_BATCH_ARG_WRONG_CODE;                                       \
       }                                                                        \
       s4Reject++;                                                              \
@@ -625,7 +718,7 @@ static ErrorNumber testBatchArgumentContract( void )
 
    bacReject = bacAccept = 0;
    s4Reject = s4Accept = 0;
-   u6aFill = 0;
+   s6Probe = 0;
 
    for( i = 0; i < 512; i++ )
    {
@@ -679,9 +772,9 @@ static ErrorNumber testBatchArgumentContract( void )
    /* A price leg the algorithm never INDEXES is a required argument all the
     * same (#260). CDL3OUTSIDE reads open and close only, CDLHIKKAKE everything
     * but open; C has always rejected a NULL there, and Rust, Java and C# used
-    * to accept it. Without these the worked example in
-    * docs/error-handling-spec.md 2.2 is asserted from the source and executed
-    * nowhere. */
+    * to accept it. Without these, rB4 on a leg the algorithm never reads
+    * (https://ta-lib.org/spec/errors/#rb4) is asserted from the source and
+    * executed nowhere. */
    BAC_ACCEPT( "TA_CDL3OUTSIDE",
                TA_CDL3OUTSIDE( 0, 251, bars, bars, bars, bars, &beg, &nb, outI ) );
    BAC_REJECT( "TA_CDL3OUTSIDE(inHigh=NULL)",
@@ -693,78 +786,23 @@ static ErrorNumber testBatchArgumentContract( void )
    BAC_REJECT( "TA_CDLHIKKAKE(inOpen=NULL)",
                TA_CDLHIKKAKE( 0, 251, NULL, bars, bars, bars, &beg, &nb, outI ) );
 
-   /* Rule B6a: a NULLABLE output is not a required argument. Dropping it is
-    * legal, and that is what keeps the rejections above about absence rather
-    * than about NULL. The required half of the same call still answers
-    * TA_BAD_PARAM. */
-   BAC_ACCEPT( "TA_MAMA(outFAMA=NULL)",
+   /* Two outputs: the second is required like the first. */
+   BAC_ACCEPT( "TA_MAMA",
+               TA_MAMA( 0, 251, bars, 0.5, 0.05, &beg, &nb, outA, outB ) );
+   BAC_REJECT( "TA_MAMA(outFAMA=NULL)",
                TA_MAMA( 0, 251, bars, 0.5, 0.05, &beg, &nb, outA, NULL ) );
    BAC_REJECT( "TA_MAMA(outMAMA=NULL)",
                TA_MAMA( 0, 251, bars, 0.5, 0.05, &beg, &nb, NULL, outA ) );
    BAC_REJECT( "TA_MAMA(outNBElement=NULL)",
                TA_MAMA( 0, 251, bars, 0.5, 0.05, &beg, NULL, outA, outB ) );
 
-   /* "Compute but do not write it" is the whole claim, and acceptance alone
-    * does not test it: a body that stopped computing FAMA — or that took a
-    * different path when it is absent — would still be accepted here. So the
-    * declined call has to reproduce the supplied one, value for value, on the
-    * output it DID ask for, and leave the buffer it did not alone.
-    *
-    * The canary above the produced count is the other half: rule N2 says only
-    * the reported range is written, and a guard that leaked a store past its
-    * own condition would land there. */
-   {
-      int begRef = 0, nbRef = 0, begNull = -1, nbNull = -1;
-      int k;
-      TA_RetCode rcRef, rcNull;
-
-      for( k = 0; k < 512; k++ )
-      {
-         outA[k] = outB[k] = 0.0;
-         outC[k] = -1.2345678901234e300;
-      }
-      rcRef  = TA_MAMA( 0, 251, bars, 0.5, 0.05, &begRef, &nbRef, outA, outB );
-      rcNull = TA_MAMA( 0, 251, bars, 0.5, 0.05, &begNull, &nbNull, outC, NULL );
-      if( rcRef != TA_SUCCESS || rcNull != TA_SUCCESS || nbRef == 0 )
-      {
-         printf( "\nFailed: TA_MAMA nullable comparison did not run (%d, %d, nb %d)\n",
-                 (int)rcRef, (int)rcNull, nbRef );
-         return TA_BATCH_ARG_VACUOUS;
-      }
-      if( begRef != begNull || nbRef != nbNull )
-      {
-         printf( "\nFailed: declining outFAMA changed the reported range "
-                 "(%d,%d vs %d,%d)\n", begRef, nbRef, begNull, nbNull );
-         return TA_BATCH_ARG_NULLABLE_DIVERGED;
-      }
-      for( k = 0; k < nbRef; k++ )
-      {
-         if( memcmp( &outA[k], &outC[k], sizeof(double) ) != 0 )
-         {
-            printf( "\nFailed: declining outFAMA changed outMAMA[%d] "
-                    "(%.17g vs %.17g)\n", k, outA[k], outC[k] );
-            return TA_BATCH_ARG_NULLABLE_DIVERGED;
-         }
-      }
-      for( k = nbRef; k < 512; k++ )
-      {
-         if( outC[k] != -1.2345678901234e300 )
-         {
-            printf( "\nFailed: the declining call wrote outMAMA[%d], past its "
-                    "count of %d\n", k, nbRef );
-            return TA_BATCH_ARG_NULLABLE_DIVERGED;
-         }
-      }
-      bacAccept += 2;
-   }
-
-   /* Rule S4 is B4 plus one argument: the handle. The streaming openers take
+   /* Rule rS4 is rB4 plus one argument: the handle. The streaming openers take
     * the same declared inputs and outputs as the batch call, so rather than a
-    * suite of its own, B4's shapes are re-driven through `Open` and
+    * suite of its own, rB4's shapes are re-driven through `Open` and
     * `OpenAndFill` here. What is new is the handle, `OpenAndFill`'s own range
     * out-parameters, and the fact that a rejected open must leave no handle.
     *
-    * Counted separately: sharing B4's counters would let a deleted S4 case
+    * Counted separately: sharing rB4's counters would let a deleted rS4 case
     * hide behind a batch one. */
    {
       TA_SMA_Stream         *sst = NULL;
@@ -778,7 +816,7 @@ static ErrorNumber testBatchArgumentContract( void )
       S4_REJECT( "TA_SMA_OpenAndFill(stream=NULL)",
                  TA_SMA_OpenAndFill( NULL, bars, 252, 30, &beg, &nb, outA ) );
 
-      /* B4's shapes, through the openers. */
+      /* rB4's shapes, through the openers. */
       S4_REJECT( "TA_SMA_Open(inReal=NULL)",
                  TA_SMA_Open( &sst, NULL, 252, 30, &v ) );
       S4_REJECT( "TA_SMA_Open(outReal=NULL)",
@@ -797,6 +835,10 @@ static ErrorNumber testBatchArgumentContract( void )
                  TA_MAMA_Open( &mst, bars, 252, 0.5, 0.05, NULL, &v2 ) );
       S4_REJECT( "TA_MAMA_OpenAndFill(outMAMA=NULL)",
                  TA_MAMA_OpenAndFill( &mst, bars, 252, 0.5, 0.05, &beg, &nb, NULL, outB ) );
+      S4_REJECT( "TA_MAMA_Open(outFAMA=NULL)",
+                 TA_MAMA_Open( &mst, bars, 252, 0.5, 0.05, &v, NULL ) );
+      S4_REJECT( "TA_MAMA_OpenAndFill(outFAMA=NULL)",
+                 TA_MAMA_OpenAndFill( &mst, bars, 252, 0.5, 0.05, &beg, &nb, outA, NULL ) );
 
       /* A rejected open leaves no handle behind: the prologue clears *stream
        * before any other check, so a caller cannot be handed a pointer the
@@ -809,316 +851,98 @@ static ErrorNumber testBatchArgumentContract( void )
       }
       s4Reject++;
 
-      /* Controls. The nullable output is B6a's analogue: what the rejections
-       * above reject is absence, not NULL. */
+      /* Controls: the same openers with every argument present. */
       S4_ACCEPT( "TA_SMA_Open", TA_SMA_Open( &sst, bars, 252, 30, &v ) );
       if( sst ) { TA_SMA_Close( sst ); sst = NULL; }
       S4_ACCEPT( "TA_SMA_OpenAndFill",
                  TA_SMA_OpenAndFill( &sst, bars, 252, 30, &beg, &nb, outA ) );
       if( sst ) { TA_SMA_Close( sst ); sst = NULL; }
-      S4_ACCEPT( "TA_MAMA_Open(outFAMA=NULL)",
-                 TA_MAMA_Open( &mst, bars, 252, 0.5, 0.05, &v, NULL ) );
+      S4_ACCEPT( "TA_MAMA_Open",
+                 TA_MAMA_Open( &mst, bars, 252, 0.5, 0.05, &v, &v2 ) );
       if( mst ) { TA_MAMA_Close( mst ); mst = NULL; }
-      S4_ACCEPT( "TA_MAMA_OpenAndFill(outFAMA=NULL)",
-                 TA_MAMA_OpenAndFill( &mst, bars, 252, 0.5, 0.05, &beg, &nb, outA, NULL ) );
+      S4_ACCEPT( "TA_MAMA_OpenAndFill",
+                 TA_MAMA_OpenAndFill( &mst, bars, 252, 0.5, 0.05, &beg, &nb, outA, outB ) );
       if( mst ) { TA_MAMA_Close( mst ); mst = NULL; }
       S4_ACCEPT( "TA_CDL3OUTSIDE_Open",
                  TA_CDL3OUTSIDE_Open( &cst, bars, bars, bars, bars, 252, outI ) );
       if( cst ) { TA_CDL3OUTSIDE_Close( cst ); cst = NULL; }
    }
 
-   /* Rule U6a: a nullable output may be declined at UpdateAndFill too, and the
-    * choice is the CALL's -- neither matching the opener's nor recorded on the
-    * handle. All four open/fill combinations compute the same numbers.
-    *
-    * The comparison a fill that stopped computing FAMA cannot satisfy is the
-    * PEEK after it, which reads the handle's state rather than anything that was
-    * written out. C is the reference shape here, so this block is a pin rather
-    * than a fix -- the three ported backends are what #270 changed. */
+   /* Rule rS6 on a history that fills nothing: one buffer passed as two outputs
+    * is still one buffer. The control holds the outputs apart and answers rS7,
+    * so the rejection is the alias guard's and not the history's. The batch
+    * half is the sub-lookback leg of test_abstract.c's alias sweep. */
    {
-      static double fillBars[8];
-      static double refM[8], refF[8], gotM[8], gotF[8];
-      TA_MAMA_Stream *st = NULL;
-      double pm = 0.0, pf = 0.0, rpm = 0.0, rpf = 0.0;
-      int declinedAtOpen, k;
-      int beg2 = 0, nb2 = 0, begRef = 0, nbRef = 0, nbBefore = 0;
+      TA_ACCBANDS_Stream *ast = NULL;
+      const int shortLen = TA_ACCBANDS_Lookback( 20 );
+      TA_RetCode rc;
 
-      for( k = 0; k < 8; k++ )
-         fillBars[k] = bars[251] + 1.0 + (double)k * 0.25;
-
-      /* Canary-filled, not zero-filled: comparing two arrays the fill never
-       * wrote would otherwise pass on their shared initial value, which is
-       * exactly the break the supplied/supplied leg is meant to catch. */
-      #define U6A_CANARY (-1.2345678901234e300)
-      for( k = 0; k < 8; k++ )
+      rc = TA_ACCBANDS_OpenAndFill( &ast, bars, bars, bars, shortLen, 20,
+                                    &beg, &nb, outA, outA, outB );
+      if( ast ) { TA_ACCBANDS_Close( ast ); ast = NULL; }
+      if( rc != TA_BAD_PARAM )
       {
-         refM[k] = refF[k] = gotM[k] = gotF[k] = U6A_CANARY;
-      }
-
-      /* The oracle: supplied at open, supplied at the fill. */
-      if( TA_MAMA_OpenAndFill( &st, bars, 252, 0.5, 0.05, &beg, &nb, outA, outB ) != TA_SUCCESS ||
-          TA_MAMA_UpdateAndFill( st, fillBars, 8, refM, refF ) != TA_SUCCESS ||
-          TA_StreamOutRange( st, &begRef, &nbRef ) != TA_SUCCESS ||
-          TA_MAMA_Peek( st, bars[251], &rpm, &rpf ) != TA_SUCCESS )
-      {
-         printf( "\nFailed: the U6a oracle did not run\n" );
-         return TA_BATCH_ARG_CONTROL;
-      }
-      TA_MAMA_Close( st );
-      st = NULL;
-      for( k = 0; k < 8; k++ )
-      {
-         if( refM[k] == U6A_CANARY || refF[k] == U6A_CANARY )
-         {
-            printf( "\nFailed: the U6a oracle fill did not write [%d]\n", k );
-            return TA_BATCH_ARG_CONTROL;
-         }
-      }
-      u6aFill++;
-
-      for( declinedAtOpen = 0; declinedAtOpen < 2; declinedAtOpen++ )
-      {
-         /* Declined at the fill, whatever the opener was given. */
-         for( k = 0; k < 8; k++ ) gotM[k] = gotF[k] = U6A_CANARY;
-         if( TA_MAMA_OpenAndFill( &st, bars, 252, 0.5, 0.05, &beg, &nb, outA,
-                                  declinedAtOpen ? NULL : outB ) != TA_SUCCESS ||
-             TA_MAMA_UpdateAndFill( st, fillBars, 8, gotM, NULL ) != TA_SUCCESS ||
-             TA_StreamOutRange( st, &beg2, &nb2 ) != TA_SUCCESS ||
-             TA_MAMA_Peek( st, bars[251], &pm, &pf ) != TA_SUCCESS )
-         {
-            printf( "\nFailed: declining outFAMA at UpdateAndFill was rejected "
-                    "(declinedAtOpen=%d)\n", declinedAtOpen );
-            if( st ) TA_MAMA_Close( st );
-            return TA_BATCH_ARG_CONTROL;
-         }
-         TA_MAMA_Close( st );
-         st = NULL;
-         u6aFill++;
-         for( k = 0; k < 8; k++ )
-         {
-            if( gotM[k] == U6A_CANARY )
-            {
-               printf( "\nFailed: the declining fill did not write outMAMA[%d]\n", k );
-               return TA_BATCH_ARG_WRONG_CODE;
-            }
-            if( memcmp( &gotM[k], &refM[k], sizeof(double) ) != 0 )
-            {
-               printf( "\nFailed: declining outFAMA changed outMAMA[%d] "
-                       "(declinedAtOpen=%d)\n", k, declinedAtOpen );
-               return TA_BATCH_ARG_WRONG_CODE;
-            }
-         }
-         u6aFill++;
-         if( beg2 != begRef || nb2 != nbRef )
-         {
-            printf( "\nFailed: declining outFAMA moved the reported range\n" );
-            return TA_BATCH_ARG_WRONG_CODE;
-         }
-         u6aFill++;
-         if( memcmp( &pm, &rpm, sizeof(double) ) != 0 ||
-             memcmp( &pf, &rpf, sizeof(double) ) != 0 )
-         {
-            printf( "\nFailed: a declined outFAMA is not still computed "
-                    "(declinedAtOpen=%d)\n", declinedAtOpen );
-            return TA_BATCH_ARG_WRONG_CODE;
-         }
-         u6aFill++;
-
-         /* ...and supplying it at the fill, whatever the opener was given. */
-         for( k = 0; k < 8; k++ ) gotM[k] = gotF[k] = U6A_CANARY;
-         if( TA_MAMA_OpenAndFill( &st, bars, 252, 0.5, 0.05, &beg, &nb, outA,
-                                  declinedAtOpen ? NULL : outB ) != TA_SUCCESS ||
-             TA_MAMA_UpdateAndFill( st, fillBars, 8, gotM, gotF ) != TA_SUCCESS )
-         {
-            printf( "\nFailed: supplying outFAMA at UpdateAndFill was rejected "
-                    "(declinedAtOpen=%d)\n", declinedAtOpen );
-            if( st ) TA_MAMA_Close( st );
-            return TA_BATCH_ARG_CONTROL;
-         }
-         TA_MAMA_Close( st );
-         st = NULL;
-         for( k = 0; k < 8; k++ )
-         {
-            if( gotM[k] == U6A_CANARY || gotF[k] == U6A_CANARY )
-            {
-               printf( "\nFailed: the supplying fill did not write [%d]\n", k );
-               return TA_BATCH_ARG_WRONG_CODE;
-            }
-         }
-         if( memcmp( gotM, refM, sizeof(refM) ) != 0 ||
-             memcmp( gotF, refF, sizeof(refF) ) != 0 )
-         {
-            printf( "\nFailed: the open's declination changed what the fill wrote "
-                    "(declinedAtOpen=%d)\n", declinedAtOpen );
-            return TA_BATCH_ARG_WRONG_CODE;
-         }
-         u6aFill++;
-      }
-
-      /* "May differ again on the NEXT call" -- the sentence the whole rule rests
-       * on. One handle, three fills, alternating; each has to agree with an
-       * oracle driven the same way with everything supplied. */
-      {
-         TA_MAMA_Stream *alt = NULL, *altRef = NULL;
-         static double legBars[8], wantM[8], wantF[8];
-         int leg, declineLeg;
-         int altBeg = 0, altNb = 0, refBeg = 0, refNb = 0;
-
-         if( TA_MAMA_OpenAndFill( &alt, bars, 252, 0.5, 0.05, &beg, &nb, outA, outB ) != TA_SUCCESS ||
-             TA_MAMA_OpenAndFill( &altRef, bars, 252, 0.5, 0.05, &beg, &nb, outA, outB ) != TA_SUCCESS )
-         {
-            printf( "\nFailed: the alternating U6a opens did not run\n" );
-            if( alt ) TA_MAMA_Close( alt );
-            if( altRef ) TA_MAMA_Close( altRef );
-            return TA_BATCH_ARG_CONTROL;
-         }
-         for( leg = 0; leg < 3; leg++ )
-         {
-            declineLeg = ( leg != 1 );
-            for( k = 0; k < 8; k++ )
-            {
-               legBars[k] = fillBars[k] + (double)leg;
-               wantM[k] = wantF[k] = gotM[k] = gotF[k] = U6A_CANARY;
-            }
-            if( TA_MAMA_UpdateAndFill( altRef, legBars, 8, wantM, wantF ) != TA_SUCCESS ||
-                TA_MAMA_UpdateAndFill( alt, legBars, 8, gotM, declineLeg ? NULL : gotF ) != TA_SUCCESS )
-            {
-               printf( "\nFailed: an alternating leg was rejected (leg %d)\n", leg );
-               TA_MAMA_Close( alt );
-               TA_MAMA_Close( altRef );
-               return TA_BATCH_ARG_CONTROL;
-            }
-            if( memcmp( gotM, wantM, sizeof(wantM) ) != 0 ||
-                ( !declineLeg && memcmp( gotF, wantF, sizeof(wantF) ) != 0 ) )
-            {
-               printf( "\nFailed: an alternating leg diverged (leg %d)\n", leg );
-               TA_MAMA_Close( alt );
-               TA_MAMA_Close( altRef );
-               return TA_BATCH_ARG_WRONG_CODE;
-            }
-            TA_StreamOutRange( alt, &altBeg, &altNb );
-            TA_StreamOutRange( altRef, &refBeg, &refNb );
-            if( altBeg != refBeg || altNb != refNb )
-            {
-               printf( "\nFailed: an alternating leg moved the range (leg %d)\n", leg );
-               TA_MAMA_Close( alt );
-               TA_MAMA_Close( altRef );
-               return TA_BATCH_ARG_WRONG_CODE;
-            }
-         }
-         if( TA_MAMA_Peek( alt, bars[251], &pm, &pf ) != TA_SUCCESS ||
-             TA_MAMA_Peek( altRef, bars[251], &rpm, &rpf ) != TA_SUCCESS ||
-             memcmp( &pf, &rpf, sizeof(double) ) != 0 ||
-             memcmp( &pm, &rpm, sizeof(double) ) != 0 )
-         {
-            printf( "\nFailed: alternating the declined set changed the handle\n" );
-            TA_MAMA_Close( alt );
-            TA_MAMA_Close( altRef );
-            return TA_BATCH_ARG_WRONG_CODE;
-         }
-         TA_MAMA_Close( alt );
-         TA_MAMA_Close( altRef );
-         u6aFill++;
-      }
-
-      /* C alone can decline at the SCALAR entry points: Update and Peek take an
-       * out-parameter per output, where the other three return the value. Same
-       * rule, same per-call reading. */
-      {
-         double bothM = 0.0, bothF = 0.0, soloM = 0.0, peekBothM = 0.0, peekBothF = 0.0, peekSoloM = 0.0;
-         TA_MAMA_Stream *ref2 = NULL;
-
-         if( TA_MAMA_OpenAndFill( &ref2, bars, 252, 0.5, 0.05, &beg, &nb, outA, outB ) != TA_SUCCESS ||
-             TA_MAMA_OpenAndFill( &st, bars, 252, 0.5, 0.05, &beg, &nb, outA, outB ) != TA_SUCCESS )
-         {
-            printf( "\nFailed: the scalar U6a opens did not run\n" );
-            if( ref2 ) TA_MAMA_Close( ref2 );
-            if( st ) TA_MAMA_Close( st );
-            return TA_BATCH_ARG_CONTROL;
-         }
-         if( TA_MAMA_Update( ref2, fillBars[0], &bothM, &bothF ) != TA_SUCCESS ||
-             TA_MAMA_Peek( ref2, fillBars[1], &peekBothM, &peekBothF ) != TA_SUCCESS ||
-             TA_MAMA_Update( st, fillBars[0], &soloM, NULL ) != TA_SUCCESS ||
-             TA_MAMA_Peek( st, fillBars[1], &peekSoloM, NULL ) != TA_SUCCESS )
-         {
-            printf( "\nFailed: declining outFAMA at Update or Peek was rejected\n" );
-            TA_MAMA_Close( ref2 );
-            TA_MAMA_Close( st );
-            return TA_BATCH_ARG_CONTROL;
-         }
-         /* Not merely accepted: the supplied output is the same value, and the
-          * NEXT bar is too -- which is what fails if declining stopped the
-          * computation FAMA feeds back. */
-         if( memcmp( &soloM, &bothM, sizeof(double) ) != 0 ||
-             memcmp( &peekSoloM, &peekBothM, sizeof(double) ) != 0 )
-         {
-            printf( "\nFailed: declining outFAMA at Update changed outMAMA\n" );
-            TA_MAMA_Close( ref2 );
-            TA_MAMA_Close( st );
-            return TA_BATCH_ARG_WRONG_CODE;
-         }
-         TA_MAMA_Close( ref2 );
-         TA_MAMA_Close( st );
-         st = NULL;
-         u6aFill++;
-      }
-
-      /* Declining the nullable output did not make the REQUIRED one optional. */
-      if( TA_MAMA_OpenAndFill( &st, bars, 252, 0.5, 0.05, &beg, &nb, outA, outB ) != TA_SUCCESS )
-      {
-         printf( "\nFailed: the U6a control open did not run\n" );
-         return TA_BATCH_ARG_CONTROL;
-      }
-      TA_StreamOutRange( st, &beg2, &nbBefore );
-      if( TA_MAMA_UpdateAndFill( st, fillBars, 8, NULL, NULL ) != TA_BAD_PARAM )
-      {
-         printf( "\nFailed: an absent outMAMA is still an absent argument\n" );
-         TA_MAMA_Close( st );
+         printf( "\nFailed: TA_ACCBANDS_OpenAndFill(outA twice, short history) "
+                 "returned %d, expected TA_BAD_PARAM\n", (int)rc );
          return TA_BATCH_ARG_WRONG_CODE;
       }
-      u6aFill++;
-      TA_StreamOutRange( st, &beg2, &nb2 );
-      TA_MAMA_Close( st );
-      st = NULL;
-      if( nb2 != nbBefore )
+      s6Probe++;
+
+      rc = TA_ACCBANDS_OpenAndFill( &ast, bars, bars, bars, shortLen, 20,
+                                    &beg, &nb, outA, outB, outC );
+      if( ast ) { TA_ACCBANDS_Close( ast ); ast = NULL; }
+      if( rc != TA_INSUFFICIENT_HISTORY )
       {
-         printf( "\nFailed: a rejected UpdateAndFill committed bars (%d)\n", nb2 );
-         return TA_BATCH_ARG_WRONG_CODE;
+         printf( "\nFailed: TA_ACCBANDS_OpenAndFill(short history) returned %d, "
+                 "expected TA_INSUFFICIENT_HISTORY\n", (int)rc );
+         return TA_BATCH_ARG_CONTROL;
       }
-      u6aFill++;
+      s6Probe++;
    }
-
-   printf( "  Declined output at UpdateAndFill (U6a): %d check(s)\n", u6aFill );
-
-   printf( "  Batch argument contract (B4): %d rejection(s), %d control(s)\n",
-           bacReject, bacAccept );
-
-   printf( "  Streaming argument contract (S4): %d rejection(s), %d control(s)\n",
-           s4Reject, s4Accept );
 
    /* Literal floors: a count derived from the cases above would move with a
     * deleted case and still pass. */
-   if( bacReject < 19 || bacAccept < 10 )
+   if( bacReject < 20 || bacAccept < 9 )
    {
       printf( "\nFailed: the batch argument gate ran fewer checks than it was "
               "written with\n" );
       return TA_BATCH_ARG_VACUOUS;
    }
-   if( s4Reject < 12 || s4Accept < 5 )
+   if( s4Reject < 14 || s4Accept < 5 )
    {
       printf( "\nFailed: the streaming argument gate ran fewer checks than it "
               "was written with\n" );
       return TA_BATCH_ARG_VACUOUS;
    }
-   if( u6aFill < 15 )
+   if( s6Probe < 2 )
    {
-      printf( "\nFailed: the declined-at-UpdateAndFill gate ran fewer checks "
-              "than it was written with\n" );
+      printf( "\nFailed: the short-history alias gate ran fewer checks than it "
+              "was written with\n" );
       return TA_BATCH_ARG_VACUOUS;
    }
-
    return freeLib();
 }
+
+/* No default: gcc and clang then refuse to build this file until a new
+ * TA_CandleSettingType member is named here, which leads to its pin row. */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic error "-Wswitch"
+#endif
+static void candleSettingsAreAllPinned( TA_CandleSettingType t )
+{
+   switch( t )
+   {
+   case TA_BodyLong: case TA_BodyVeryLong: case TA_BodyShort: case TA_BodyDoji:
+   case TA_ShadowLong: case TA_ShadowVeryLong: case TA_ShadowShort:
+   case TA_ShadowVeryShort: case TA_Near: case TA_Far: case TA_Equal:
+   case TA_AllCandleSettings:
+      break;
+   }
+}
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 /* The published value of every enumerator that has ever shipped, pinned.
  *
@@ -1138,11 +962,7 @@ static ErrorNumber testBatchArgumentContract( void )
  * generated from the same enums.yaml that generates this header, and the
  * generator already fails if the hand-maintained Rust copy drifts from it.
  *
- * TA_RetCode is NOT in enums.yaml and nothing generates its Rust, Java or C#
- * copies -- each is hand-written, and the number a backend puts on the wire is
- * carried by the member there (Rust `as_c_int`, Java `asCInt`, C#'s explicit
- * discriminants). So for TA_RetCode this file pins the C numbering only, and
- * cross-language agreement is what the ta_regtest server comparison tests.
+ * TA_RetCode is NOT in enums.yaml; this file pins its C numbering only.
  */
 static ErrorNumber testEnumValueContract( void )
 {
@@ -1174,6 +994,20 @@ static ErrorNumber testEnumValueContract( void )
       { "TA_FUNC_UNST_RSI",          21, TA_FUNC_UNST_RSI },
       { "TA_FUNC_UNST_UNUSED_22",    22, TA_FUNC_UNST_UNUSED_22 },
       { "TA_FUNC_UNST_T3",           23, TA_FUNC_UNST_T3 },
+      { "TA_FUNC_UNST_RMA",          24, TA_FUNC_UNST_RMA },
+      { "TA_FUNC_UNST_HA",           25, TA_FUNC_UNST_HA },
+      { "TA_FUNC_UNST_RVI",          26, TA_FUNC_UNST_RVI },
+      { "TA_FUNC_UNST_FRAMA",        27, TA_FUNC_UNST_FRAMA },
+      { "TA_FUNC_UNST_MCGD",         28, TA_FUNC_UNST_MCGD },
+      { "TA_FUNC_UNST_VIDYA",        29, TA_FUNC_UNST_VIDYA },
+      { "TA_FUNC_UNST_STC",          30, TA_FUNC_UNST_STC },
+      { "TA_FUNC_UNST_SWAK_GAUSS",   31, TA_FUNC_UNST_SWAK_GAUSS },
+      { "TA_FUNC_UNST_SWAK_BUTTER",  32, TA_FUNC_UNST_SWAK_BUTTER },
+      { "TA_FUNC_UNST_SWAK_HP",      33, TA_FUNC_UNST_SWAK_HP },
+      { "TA_FUNC_UNST_SWAK_2PHP",    34, TA_FUNC_UNST_SWAK_2PHP },
+      { "TA_FUNC_UNST_SWAK_BP",      35, TA_FUNC_UNST_SWAK_BP },
+      { "TA_FUNC_UNST_FISHER",       36, TA_FUNC_UNST_FISHER },
+      { "TA_FUNC_UNST_SSF",          37, TA_FUNC_UNST_SSF },
       /* Pinned so adding an indicator can never move it (#144). */
       { "TA_FUNC_UNST_ALL",       65535, TA_FUNC_UNST_ALL }
    };
@@ -1190,7 +1024,12 @@ static ErrorNumber testEnumValueContract( void )
       { "TA_MAType_T3",        8, TA_MAType_T3 },
       { "TA_MAType_HMA",       9, TA_MAType_HMA },
       { "TA_MAType_DISABLED", 10, TA_MAType_DISABLED },
-      { "TA_MAType_DEFAULT",  11, TA_MAType_DEFAULT }
+      { "TA_MAType_DEFAULT",  11, TA_MAType_DEFAULT },
+      { "TA_MAType_ZLEMA",    12, TA_MAType_ZLEMA },
+      { "TA_MAType_RMA",      13, TA_MAType_RMA },
+      { "TA_MAType_VIDYA",    14, TA_MAType_VIDYA },
+      { "TA_MAType_ALMA",     15, TA_MAType_ALMA },
+      { "TA_MAType_SSF",      16, TA_MAType_SSF }
    };
 
    /* Returned to every caller and mapped by name in the wrappers (ta-lib-python
@@ -1220,9 +1059,8 @@ static ErrorNumber testEnumValueContract( void )
    };
 
    /* TA_SetCandleSettings takes both of these from the caller, so they are ABI
-    * on the same terms. TA_AllCandleSettings is the count as well as the "all"
-    * selector -- it sizes TA_Globals->candleSettings[] -- so it is pinned last
-    * and excluded from the member count below, like TA_FUNC_UNST_ALL. */
+    * on the same terms. TA_AllCandleSettings is a selector, not a setting: it is
+    * pinned, and excluded from the setting count below like TA_FUNC_UNST_ALL. */
    static const EnumPin candlePins[] = {
       { "TA_BodyLong",           0, TA_BodyLong },
       { "TA_BodyVeryLong",       1, TA_BodyVeryLong },
@@ -1266,8 +1104,8 @@ static ErrorNumber testEnumValueContract( void )
     * into a table this file cannot see -- but TA_SetRetCodeInfo answers
     * "TA_UNKNOWN_ERR" for anything absent from that table, so probing the value
     * space finds a code that was added to the csv and never pinned here. The
-    * 5000-5999 band reports TA_INTERNAL_ERROR for all 1000 values, so only its
-    * first needs a row. */
+    * 5000-5999 band needs one row for its 1000 values: each must be named
+    * TA_INTERNAL_ERROR, which is how a caller holding an id reads it back. */
    {
       unsigned long v;
       for( v = 0; v <= 0xFFFFUL; v++ )
@@ -1276,9 +1114,17 @@ static ErrorNumber testEnumValueContract( void )
          unsigned int p;
          int pinned = 0;
 
-         if( v > 5000 && v <= 5999 ) continue;   /* one code, whole band */
-
          TA_SetRetCodeInfo( (TA_RetCode)v, &info );
+         if( v >= 5000 && v <= 5999 )
+         {
+            if( strcmp( info.enumStr, "TA_INTERNAL_ERROR" ) != 0 )
+            {
+               printf( "\nFailed: TA_SetRetCodeInfo names %lu %s, expected TA_INTERNAL_ERROR\n"
+                       "        for every value from 5000 to 5999.\n", v, info.enumStr );
+               return TA_INTERNAL_ENUM_CONTRACT_FAIL_3;
+            }
+            if( v > 5000 ) continue;
+         }
          if( v != 0xFFFFUL && strcmp( info.enumStr, "TA_UNKNOWN_ERR" ) == 0 )
             continue;                            /* not a defined code */
 
@@ -1290,6 +1136,22 @@ static ErrorNumber testEnumValueContract( void )
             printf( "\nFailed: TA_RetCode %lu (%s) is defined but not pinned. Add its\n"
                     "        row to retCodePins[] (append only -- never renumber).\n",
                     v, info.enumStr );
+            return TA_INTERNAL_ENUM_CONTRACT_FAIL_3;
+         }
+      }
+   }
+
+   /* The walk stops at 0xFFFF; a value past either end of it is not a code. */
+   {
+      static const int notACode[] = { -1, INT_MIN, 0x10000, INT_MAX };
+      for( i=0; i < sizeof(notACode)/sizeof(notACode[0]); i++ )
+      {
+         TA_RetCodeInfo info;
+         TA_SetRetCodeInfo( (TA_RetCode)notACode[i], &info );
+         if( strcmp( info.enumStr, "TA_UNKNOWN_ERR" ) != 0 )
+         {
+            printf( "\nFailed: TA_SetRetCodeInfo names %d %s, expected TA_UNKNOWN_ERR\n",
+                    notACode[i], info.enumStr );
             return TA_INTERNAL_ENUM_CONTRACT_FAIL_3;
          }
       }
@@ -1314,8 +1176,7 @@ static ErrorNumber testEnumValueContract( void )
        * before it consults the table at all, so this check cannot see that row
        * -- it would compare the trap's "TA_INTERNAL_ERROR" against the pin's
        * identical text whether the csv row exists, is renamed, or is deleted.
-       * Skipped rather than left to pass vacuously. The band itself is pinned by
-       * the probe above, which walks the whole value space.
+       * Skipped rather than left to pass vacuously.
        */
       if( retCodePins[i].shipped >= 5000 && retCodePins[i].shipped <= 5999 )
          continue;
@@ -1353,16 +1214,15 @@ static ErrorNumber testEnumValueContract( void )
       }
    }
 
-   /* Same completeness rule as the unstable ids: TA_AllCandleSettings doubles as
-    * the member count, so a new setting that does not gain a row here would sit
-    * unpinned. It also sizes the defaults table in ta_global.c -- see the guard
-    * there, which turns the same mistake into a clean error rather than a read
-    * past the end. */
-   if( (int)TA_AllCandleSettings != nbCandleTypes )
+   /* Same completeness rule as the unstable ids. */
+   candleSettingsAreAllPinned( TA_BodyLong );
+   if( TA_NB_CANDLE_SETTING != nbCandleTypes )
    {
-      printf( "\nFailed: TA_AllCandleSettings is %d but %d setting(s) are pinned. Add\n"
-              "        the new setting's row to candlePins[] (append only).\n",
-              (int)TA_AllCandleSettings, nbCandleTypes );
+      printf( "\nFailed: TA_NB_CANDLE_SETTING is %d but %d setting(s) are pinned. A new\n"
+              "        setting takes 12 (TA_AllCandleSettings stays 11): give it a row in\n"
+              "        candlePins[] and a case in candleSettingsAreAllPinned(), raise\n"
+              "        TA_NB_CANDLE_SETTING, and follow the check in ta_global.c on index 11.\n",
+              TA_NB_CANDLE_SETTING, nbCandleTypes );
       return TA_INTERNAL_ENUM_CONTRACT_FAIL_3;
    }
 
@@ -1440,20 +1300,22 @@ static ErrorNumber testEnumValueContract( void )
 /* TA_Set/GetUnstablePeriod index TA_Globals->unstablePeriod[id] after a bound
  * check that used to test only the upper end. TA_TEST_UNST_NONE is -1 and makes
  * the enum signed, so every negative id slipped past and read/wrote off the
- * front of the array -- onto TA_Globals->compatibility, which sits immediately
- * before it. The setter still returned TA_SUCCESS while silently corrupting the
- * global (issue #144).
+ * front of the array. The setter still returned TA_SUCCESS while silently
+ * corrupting the neighbouring field (issue #144).
  *
  * Asserted here: both sentinels and an arbitrary negative are rejected, the
  * wildcard still sets every function, and a normal id still round-trips.
  * Non-vacuity: the setter half is caught by the returned TA_BAD_PARAM, and the
- * getter half only because compatibility is parked at a non-zero value first --
- * otherwise an out-of-bounds read of it returns 0 and looks correct.
+ * getter half only because the memory `unstablePeriod[-1]` aliases is parked at
+ * a non-zero value first -- otherwise an out-of-bounds read of it returns 0 and
+ * looks correct. TA_Globals->localCachePath is that neighbour and the library
+ * never reads it, so poking it costs nothing.
  */
 static ErrorNumber testUnstablePeriodBounds( void )
 {
    ErrorNumber retValue;
    TA_RetCode retCode;
+   const char *savedPath;
    int id;
 
    retValue = allocLib();
@@ -1463,13 +1325,13 @@ static ErrorNumber testUnstablePeriodBounds( void )
       return retValue;
    }
 
-   /* Park a non-zero value in the field that unstablePeriod[-1] aliases, so the
-    * assertions below can tell a real guard from an accidental zero. Without
-    * this the getter checks pass even with the guard reverted, because a fresh
-    * TA_Initialize leaves compatibility == 0 and an out-of-bounds read of it
-    * looks exactly like the correct answer.
+   /* All bits set, so the half of the pointer that `unstablePeriod[-1]` aliases
+    * is non-zero whichever end this machine puts it at. A fresh TA_Initialize
+    * leaves the whole struct zeroed, which is what would make the reads below
+    * pass with the guard reverted.
     */
-   TA_SetCompatibility( TA_COMPATIBILITY_METASTOCK );
+   savedPath = TA_Globals->localCachePath;
+   TA_Globals->localCachePath = (const char *)~(uintptr_t)0;
 
    /* Out-of-range ids must be refused, not indexed. */
    if( TA_SetUnstablePeriod( TA_TEST_UNST_NONE, 99 ) != TA_BAD_PARAM ||
@@ -1480,18 +1342,18 @@ static ErrorNumber testUnstablePeriodBounds( void )
       return TA_INTERNAL_UNST_BOUND_FAIL_0;
    }
 
-   /* ...and must not have written anything. TA_Globals->compatibility is the
-    * field the id == -1 write landed on.
+   /* ...and must not have written anything. localCachePath is the field the
+    * id == -1 write landed on.
     */
-   if( TA_GetCompatibility() != TA_COMPATIBILITY_METASTOCK )
+   if( TA_Globals->localCachePath != (const char *)~(uintptr_t)0 )
    {
-      printf( "\nFailed: rejected TA_SetUnstablePeriod id corrupted compatibility\n" );
+      printf( "\nFailed: rejected TA_SetUnstablePeriod id corrupted the neighbouring field\n" );
       return TA_INTERNAL_UNST_BOUND_FAIL_1;
    }
 
    /* Reads of the sentinels are defined as 0, never an out-of-bounds load. With
-    * compatibility == METASTOCK (1) above, an unguarded read of [-1] yields 1
-    * and fails here.
+    * every bit of localCachePath set above, an unguarded read of [-1] yields
+    * 0xFFFFFFFF and fails here.
     */
    if( TA_GetUnstablePeriod( TA_TEST_UNST_NONE ) != 0 ||
        TA_GetUnstablePeriod( TA_FUNC_UNST_ALL ) != 0 ||
@@ -1501,10 +1363,10 @@ static ErrorNumber testUnstablePeriodBounds( void )
       return TA_INTERNAL_UNST_BOUND_FAIL_2;
    }
 
-   TA_SetCompatibility( TA_COMPATIBILITY_DEFAULT );
+   TA_Globals->localCachePath = savedPath;
 
-   /* The valid range still works: the wildcard sets every function, a single
-    * id round-trips, and neither disturbs compatibility.
+   /* The valid range still works: the wildcard sets every function and a single
+    * id round-trips.
     */
    retCode = TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 7 );
    if( retCode != TA_SUCCESS )
@@ -1524,10 +1386,10 @@ static ErrorNumber testUnstablePeriodBounds( void )
    /* The VALUE dimension. The id has been bounded since #144; the period never
     * was, and it is added to a lookback that is then used as an index -- so a
     * huge one overflows the lookback NEGATIVE and the call indexes ~2^31 bars
-    * forward. TA_MAX_INDEX is the ceiling the index space already uses, and a
+    * forward. TA_INDEX_MAX is the ceiling the index space already uses, and a
     * warm-up beyond it could never produce output anyway.
     */
-   if( TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_MAX_INDEX + 1 ) != TA_BAD_PARAM ||
+   if( TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX + 1 ) != TA_BAD_PARAM ||
        TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, 2147483647u ) != TA_BAD_PARAM ||
        TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, 4294967295u ) != TA_BAD_PARAM ||
        TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 2147483647u ) != TA_BAD_PARAM )
@@ -1546,23 +1408,167 @@ static ErrorNumber testUnstablePeriodBounds( void )
    }
 
    /* The ceiling itself is accepted: the guard is a bound, not an off-by-one. */
-   if( TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_MAX_INDEX ) != TA_SUCCESS ||
-       TA_GetUnstablePeriod( TA_FUNC_UNST_EMA ) != (unsigned int)TA_MAX_INDEX )
+   if( TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX ) != TA_SUCCESS ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_EMA ) != (unsigned int)TA_INDEX_MAX )
    {
-      printf( "\nFailed: TA_SetUnstablePeriod rejected the TA_MAX_INDEX ceiling\n" );
+      printf( "\nFailed: TA_SetUnstablePeriod rejected the TA_INDEX_MAX ceiling\n" );
       return TA_INTERNAL_UNST_VALUE_FAIL;
    }
+
+   /* Above the ceiling only the Auto levels are values: each is stored and read
+    * back as itself, per id and through the wildcard, and an offset that names
+    * no level stays refused and unwritten.
+    */
+   if( TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, TA_UNSTABLE_AUTO_PREC_4 ) != TA_SUCCESS ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_EMA ) != (unsigned int)TA_INDEX_MAX + 4 ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, TA_UNSTABLE_AUTO_PREC_8 ) != TA_SUCCESS ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_EMA ) != (unsigned int)TA_INDEX_MAX + 8 ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_SWAK_BP ) != (unsigned int)TA_INDEX_MAX + 8 ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX + 1 ) != TA_BAD_PARAM ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX + 2 ) != TA_BAD_PARAM ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX + 3 ) != TA_BAD_PARAM ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX + 5 ) != TA_BAD_PARAM ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX + 6 ) != TA_BAD_PARAM ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX + 7 ) != TA_BAD_PARAM ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, (unsigned int)TA_INDEX_MAX + 9 ) != TA_BAD_PARAM ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_EMA ) != (unsigned int)TA_INDEX_MAX + 8 ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, (unsigned int)TA_INDEX_MAX + 5 ) != TA_BAD_PARAM ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_SWAK_BP ) != (unsigned int)TA_INDEX_MAX + 8 ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, TA_UNSTABLE_AUTO_PREC_4 ) != TA_SUCCESS ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_SWAK_BP ) != (unsigned int)TA_INDEX_MAX + 4 ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_RSI, TA_UNSTABLE_AUTO_PREC_8 ) != TA_SUCCESS ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_RSI ) != (unsigned int)TA_INDEX_MAX + 8 ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_EMA ) != (unsigned int)TA_INDEX_MAX + 4 ||
+       TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 0 ) != TA_SUCCESS ||
+       TA_GetUnstablePeriod( TA_FUNC_UNST_EMA ) != 0 )
+   {
+      printf( "\nFailed: TA_SetUnstablePeriod and the Auto levels\n" );
+      return TA_INTERNAL_UNST_VALUE_FAIL;
+   }
+   TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 7 );
    TA_SetUnstablePeriod( TA_FUNC_UNST_EMA, 7 );
 
    retCode = TA_SetUnstablePeriod( TA_FUNC_UNST_RSI, 3 );
    if( retCode != TA_SUCCESS ||
        TA_GetUnstablePeriod( TA_FUNC_UNST_RSI ) != 3 ||
        TA_GetUnstablePeriod( TA_FUNC_UNST_EMA ) != 7 ||
-       TA_GetUnstablePeriod( TA_FUNC_UNST_ADX ) != 7 ||
-       TA_GetCompatibility() != TA_COMPATIBILITY_DEFAULT )
+       TA_GetUnstablePeriod( TA_FUNC_UNST_ADX ) != 7 )
    {
       printf( "\nFailed: single-id TA_SetUnstablePeriod round-trip\n" );
       return TA_INTERNAL_UNST_BOUND_FAIL_3;
+   }
+
+   /* TA_Initialize leaves every unstable period at 0 and every candle setting
+    * at its default, whatever was there. TA_Shutdown resets them too, so only
+    * an initialization over dirty settings can tell the two apart.
+    */
+   {
+      TA_CandleSetting afterInit[TA_NB_CANDLE_SETTING];
+      unsigned int id;
+
+      if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_Shadows, 7, 2.5 ) != TA_SUCCESS ||
+          TA_SetEMAVariation( TA_EMAVariation_FIRST_BAR_SEED ) != TA_SUCCESS ||
+          TA_Initialize() != TA_SUCCESS )
+      {
+         printf( "\nFailed: could not initialize over changed settings\n" );
+         return TA_INTERNAL_INIT_RESET_FAIL;
+      }
+      if( TA_GetEMAVariation() != TA_EMAVariation_SMA_SEED )
+      {
+         printf( "\nFailed: the EMA variation is %d after TA_Initialize, expected SMA_SEED\n",
+                 (int)TA_GetEMAVariation() );
+         return TA_INTERNAL_INIT_RESET_FAIL;
+      }
+      for( id = 0; id < TA_FUNC_UNST_COUNT; id++ )
+      {
+         if( TA_GetUnstablePeriod( (TA_FuncUnstId)id ) != 0 )
+         {
+            printf( "\nFailed: unstable period %u is %u after TA_Initialize, expected 0\n",
+                    id, TA_GetUnstablePeriod( (TA_FuncUnstId)id ) );
+            return TA_INTERNAL_INIT_RESET_FAIL;
+         }
+      }
+      memcpy( afterInit, TA_Globals->candleSettings, sizeof(afterInit) );
+      if( TA_RestoreCandleDefaultSettings( TA_AllCandleSettings ) != TA_SUCCESS )
+         return TA_INTERNAL_INIT_RESET_FAIL;
+      for( id = 0; id < TA_NB_CANDLE_SETTING; id++ )
+      {
+         const TA_CandleSetting *def = &TA_Globals->candleSettings[id];
+         if( afterInit[id].settingType != def->settingType ||
+             afterInit[id].rangeType   != def->rangeType   ||
+             afterInit[id].avgPeriod   != def->avgPeriod   ||
+             afterInit[id].factor      != def->factor )
+         {
+            printf( "\nFailed: candle setting %u is not at its default after TA_Initialize\n", id );
+            return TA_INTERNAL_INIT_RESET_FAIL;
+         }
+      }
+   }
+
+   /* Both lifecycle calls are idempotent: a repeated call of either succeeds
+    * and leaves every setting at its default, settings changed in between
+    * included. The contract still asks for one call of each.
+    */
+   {
+      unsigned int id;
+      int pass;
+      for( pass = 0; pass < 2; pass++ )
+      {
+         TA_RetCode first, second;
+         int initBefore = -1, shutBefore = -1, initAfter = -1, shutAfter = -1;
+         if( TA_GetRuntimeInfo( "count.initialize", &initBefore ) != TA_SUCCESS ||
+             TA_GetRuntimeInfo( "count.shutdown", &shutBefore ) != TA_SUCCESS )
+            return TA_INTERNAL_INIT_RESET_FAIL;
+         TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 5 );
+         TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_Shadows, 7, 2.5 );
+         TA_SetEMAVariation( TA_EMAVariation_FIRST_BAR_SEED );
+         first = pass == 0 ? TA_Initialize() : TA_Shutdown();
+         TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 5 );
+         TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_Shadows, 7, 2.5 );
+         TA_SetEMAVariation( TA_EMAVariation_FIRST_BAR_SEED );
+         second = pass == 0 ? TA_Initialize() : TA_Shutdown();
+         if( first != TA_SUCCESS || second != TA_SUCCESS )
+         {
+            printf( "\nFailed: TA_%s answered %d then %d, expected TA_SUCCESS twice\n",
+                    pass == 0 ? "Initialize" : "Shutdown", (int)first, (int)second );
+            return TA_INTERNAL_INIT_RESET_FAIL;
+         }
+         if( TA_GetRuntimeInfo( "count.initialize", &initAfter ) != TA_SUCCESS ||
+             TA_GetRuntimeInfo( "count.shutdown", &shutAfter ) != TA_SUCCESS ||
+             initAfter != initBefore + ( pass == 0 ? 2 : 0 ) ||
+             shutAfter != shutBefore + ( pass == 0 ? 0 : 2 ) )
+         {
+            printf( "\nFailed: two calls of TA_%s moved count.initialize %d -> %d and count.shutdown %d -> %d\n",
+                    pass == 0 ? "Initialize" : "Shutdown", initBefore, initAfter, shutBefore, shutAfter );
+            return TA_INTERNAL_INIT_RESET_FAIL;
+         }
+         for( id = 0; id < TA_FUNC_UNST_COUNT; id++ )
+         {
+            if( TA_GetUnstablePeriod( (TA_FuncUnstId)id ) != 0 )
+            {
+               printf( "\nFailed: unstable period %u is %u after a repeated TA_%s\n",
+                       id, TA_GetUnstablePeriod( (TA_FuncUnstId)id ),
+                       pass == 0 ? "Initialize" : "Shutdown" );
+               return TA_INTERNAL_INIT_RESET_FAIL;
+            }
+         }
+         if( TA_GetEMAVariation() != TA_EMAVariation_SMA_SEED )
+         {
+            printf( "\nFailed: the EMA variation is not SMA_SEED after a repeated TA_%s\n",
+                    pass == 0 ? "Initialize" : "Shutdown" );
+            return TA_INTERNAL_INIT_RESET_FAIL;
+         }
+         if( TA_Globals->candleSettings[TA_BodyDoji].rangeType != TA_RangeType_HighLow ||
+             TA_Globals->candleSettings[TA_BodyDoji].avgPeriod != 10 ||
+             TA_Globals->candleSettings[TA_BodyDoji].factor != 0.1 )
+         {
+            printf( "\nFailed: BodyDoji is not at its default after a repeated TA_%s\n",
+                    pass == 0 ? "Initialize" : "Shutdown" );
+            return TA_INTERNAL_INIT_RESET_FAIL;
+         }
+      }
+      if( TA_Initialize() != TA_SUCCESS )
+         return TA_INTERNAL_INIT_RESET_FAIL;
    }
 
    /* Pairs with the allocLib() above (as testCircularBuffer does) -- shutting
@@ -1574,6 +1580,135 @@ static ErrorNumber testUnstablePeriodBounds( void )
       return retValue;
 
    return TA_TEST_PASS;
+}
+
+/* TA_SetCompatibility is kept only so existing sources still compile and link;
+ * #388 removed the behaviour it selected. Non-vacuity is the RSI leg: the
+ * MetaStock variant used to shorten RSI's lookback by one and emit an extra
+ * seed bar, so a setter that still selected anything would move outBegIdx here.
+ */
+static ErrorNumber testCompatibilityIsInert( void )
+{
+   static const double closes[] = {
+      91.5, 94.815, 94.375, 95.095, 93.78, 94.625, 92.53, 92.75, 90.315,
+      92.47, 96.125, 97.25, 98.5, 89.875, 91.0, 92.815, 89.155, 89.345,
+      91.625, 89.875, 88.375, 87.625, 84.78, 83.0
+   };
+   const int nbBar = (int)(sizeof(closes)/sizeof(closes[0]));
+   double outDefault[32], outAfterSet[32], emaDefault[32], emaAfterSet[32];
+   int begDefault, nbDefault, begAfterSet, nbAfterSet, i;
+   int emaBeg, emaNb, emaBegAfter, emaNbAfter;
+   ErrorNumber retValue;
+   TA_RetCode retCode;
+
+   retValue = allocLib();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "\nFailed: Can't initialize the library\n" );
+      return retValue;
+   }
+
+   retCode = TA_RSI( 0, nbBar-1, closes, 14, &begDefault, &nbDefault, outDefault );
+   if( retCode != TA_SUCCESS || nbDefault <= 0 )
+   {
+      printf( "\nFailed: TA_RSI baseline RetCode = %d, nb = %d\n",
+              (int)retCode, nbDefault );
+      return TA_INTERNAL_COMPAT_NOOP_FAIL_0;
+   }
+   /* The EMA leg: the first-bar seed is TA_SetEMAVariation's, never this
+    * setter's. */
+   retCode = TA_EMA( 0, nbBar-1, closes, 10, &emaBeg, &emaNb, emaDefault );
+   if( retCode != TA_SUCCESS || emaNb <= 0 )
+      return TA_INTERNAL_COMPAT_NOOP_FAIL_0;
+
+   /* Any value is accepted and nothing is stored, so the getter still answers
+    * the only behaviour the library has.
+    */
+   if( TA_SetCompatibility( TA_COMPATIBILITY_METASTOCK ) != TA_SUCCESS ||
+       TA_GetCompatibility() != TA_COMPATIBILITY_DEFAULT )
+   {
+      printf( "\nFailed: TA_SetCompatibility is no longer inert\n" );
+      return TA_INTERNAL_COMPAT_NOOP_FAIL_1;
+   }
+
+   retCode = TA_RSI( 0, nbBar-1, closes, 14, &begAfterSet, &nbAfterSet, outAfterSet );
+   if( retCode != TA_SUCCESS ||
+       begAfterSet != begDefault || nbAfterSet != nbDefault ||
+       TA_RSI_Lookback( 14 ) != begDefault )
+   {
+      printf( "\nFailed: TA_SetCompatibility moved TA_RSI's range (%d,%d) -> (%d,%d)\n",
+              begDefault, nbDefault, begAfterSet, nbAfterSet );
+      return TA_INTERNAL_COMPAT_NOOP_FAIL_2;
+   }
+   for( i = 0; i < nbDefault; i++ )
+   {
+      if( outDefault[i] != outAfterSet[i] )
+      {
+         printf( "\nFailed: TA_SetCompatibility moved TA_RSI[%d]: %f != %f\n",
+                 i, outDefault[i], outAfterSet[i] );
+         return TA_INTERNAL_COMPAT_NOOP_FAIL_2;
+      }
+   }
+
+   retCode = TA_EMA( 0, nbBar-1, closes, 10, &emaBegAfter, &emaNbAfter, emaAfterSet );
+   if( retCode != TA_SUCCESS || emaBegAfter != emaBeg || emaNbAfter != emaNb ||
+       memcmp( emaDefault, emaAfterSet, (size_t)emaNb * sizeof(double) ) != 0 ||
+       TA_GetEMAVariation() != TA_EMAVariation_SMA_SEED )
+   {
+      printf( "\nFailed: TA_SetCompatibility moved TA_EMA or the EMA variation\n" );
+      TA_SetCompatibility( TA_COMPATIBILITY_DEFAULT );
+      return TA_INTERNAL_COMPAT_NOOP_FAIL_2;
+   }
+   TA_SetCompatibility( TA_COMPATIBILITY_DEFAULT );
+
+   retValue = freeLib();
+   if( retValue != TA_TEST_PASS )
+      return retValue;
+
+   return TA_TEST_PASS;
+}
+/* An unknown value is refused and stores nothing: the guard is unsigned, so a
+ * negative value is tested as well as one past the last member. */
+static ErrorNumber testEmaVariationSetter( void )
+{
+   static const int bad[] = { 2, 3, -1, INT_MIN, INT_MAX };
+   ErrorNumber retValue;
+   int i, start;
+
+   retValue = allocLib();
+   if( retValue != TA_TEST_PASS )
+      return retValue;
+
+   if( TA_GetEMAVariation() != TA_EMAVariation_SMA_SEED )
+   {
+      printf( "\nFailed: a fresh library answers EMA variation %d\n", (int)TA_GetEMAVariation() );
+      TA_SetEMAVariation( TA_EMAVariation_SMA_SEED );
+      return TA_INTERNAL_EMAV_SETTER_FAIL_0;
+   }
+   for( start = 0; start < 2; start++ )
+   {
+      TA_EMAVariation held = start ? TA_EMAVariation_FIRST_BAR_SEED : TA_EMAVariation_SMA_SEED;
+      if( TA_SetEMAVariation( held ) != TA_SUCCESS || TA_GetEMAVariation() != held )
+      {
+         printf( "\nFailed: TA_SetEMAVariation(%d) did not round-trip\n", (int)held );
+         TA_SetEMAVariation( TA_EMAVariation_SMA_SEED );
+         return TA_INTERNAL_EMAV_SETTER_FAIL_1;
+      }
+      for( i = 0; i < (int)(sizeof(bad)/sizeof(bad[0])); i++ )
+      {
+         if( TA_SetEMAVariation( (TA_EMAVariation)bad[i] ) != TA_BAD_PARAM ||
+             TA_GetEMAVariation() != held )
+         {
+            printf( "\nFailed: TA_SetEMAVariation(%d) over %d was not refused, or moved the setting\n",
+                    bad[i], (int)held );
+            TA_SetEMAVariation( TA_EMAVariation_SMA_SEED );
+            return TA_INTERNAL_EMAV_SETTER_FAIL_2;
+         }
+      }
+   }
+   TA_SetEMAVariation( TA_EMAVariation_SMA_SEED );
+
+   return freeLib();
 }
 
 #define CANDLE_NB_BAR 64
@@ -1647,7 +1782,7 @@ static int checkDoji( const double *inOpen, const double *inHigh,
  * TA_SetCandleSettings validated `settingType` and nothing else, so a negative
  * `avgPeriod` reached all 61 CDL* bodies: CDLDOJI's lookback returned -1 while
  * TA_CDLDOJI returned TA_SUCCESS with every value shifted under an *outBegIdx
- * still reporting startIdx. Above TA_MAX_INDEX is the mirror image -- the
+ * still reporting startIdx. Above TA_INDEX_MAX is the mirror image -- the
  * `max(...)+N` lookbacks overflow signed-negative into that same state
  * (-2147483647 out of CDLEVENINGDOJISTAR in practice).
  *
@@ -1706,11 +1841,11 @@ static ErrorNumber testCandleSettingsBounds( void )
    }
 
    /* The other end: an avgPeriod above the index space overflows the
-    * `max(...)+N` lookbacks. TA_MAX_INDEX is the ceiling TA_SetUnstablePeriod
+    * `max(...)+N` lookbacks. TA_INDEX_MAX is the ceiling TA_SetUnstablePeriod
     * already uses for the same reason -- a warm-up longer than the largest
     * addressable series can never produce output.
     */
-   if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, TA_MAX_INDEX+1, 0.1 ) != TA_BAD_PARAM ||
+   if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, TA_INDEX_MAX+1, 0.1 ) != TA_BAD_PARAM ||
        TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, INT_MAX, 0.1 ) != TA_BAD_PARAM )
    {
       printf( "\nFailed: TA_SetCandleSettings accepted an avgPeriod that overflows the lookback\n" );
@@ -1729,18 +1864,35 @@ static ErrorNumber testCandleSettingsBounds( void )
       return TA_INTERNAL_CANDLE_BOUND_FAIL_1;
    }
 
-   /* factor takes any finite value -- it scales a threshold, never an index --
-    * but not NaN, which silences every comparison it feeds. Both halves are
-    * asserted: a guard written as a range check would accept NaN (every
-    * comparison against it is false), and one written as `!(factor > 0)` would
-    * refuse the legal negative.
+   /* factor is finite and not negative. Each refusal is asserted on its own:
+    * a guard written as `factor < 0` accepts NaN, one written as
+    * `!(factor >= 0)` accepts +Inf, and one written as `!(factor > 0)` refuses
+    * the legal zero.
     */
    if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, 10, NAN ) != TA_BAD_PARAM )
    {
       printf( "\nFailed: TA_SetCandleSettings accepted a NaN factor\n" );
       return TA_INTERNAL_CANDLE_BOUND_FAIL_1;
    }
-   if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, 10, -1.0 ) != TA_SUCCESS ||
+   if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, 10, INFINITY ) != TA_BAD_PARAM ||
+       TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, 10, -INFINITY ) != TA_BAD_PARAM )
+   {
+      printf( "\nFailed: TA_SetCandleSettings accepted an infinite factor\n" );
+      return TA_INTERNAL_CANDLE_BOUND_FAIL_1;
+   }
+   if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, 10, -1.0 ) != TA_BAD_PARAM ||
+       TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, 10, -1e-300 ) != TA_BAD_PARAM )
+   {
+      printf( "\nFailed: TA_SetCandleSettings accepted a negative factor\n" );
+      return TA_INTERNAL_CANDLE_BOUND_FAIL_1;
+   }
+   /* Before any accepted write, which would cover a value a refusal stored. */
+   if( checkDoji( inOpen, inHigh, inLow, inClose ) != nbHitDefault )
+   {
+      printf( "\nFailed: a TA_SetCandleSettings that refused its arguments still stored one\n" );
+      return TA_INTERNAL_CANDLE_BOUND_FAIL_2;
+   }
+   if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, 10, 1e300 ) != TA_SUCCESS ||
        TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_HighLow, 10, 0.0 ) != TA_SUCCESS )
    {
       printf( "\nFailed: TA_SetCandleSettings refused a legal factor\n" );
@@ -1752,9 +1904,7 @@ static ErrorNumber testCandleSettingsBounds( void )
       return TA_INTERNAL_CANDLE_BOUND_FAIL_1;
    }
 
-   /* Nothing above was stored: the defaults are still in force, and the tiers
-    * still agree.
-    */
+   /* The restore brought the default back, and the tiers still agree. */
    if( checkDoji( inOpen, inHigh, inLow, inClose ) != nbHitDefault )
    {
       printf( "\nFailed: a rejected TA_SetCandleSettings still changed the setting\n" );
@@ -1775,7 +1925,9 @@ static ErrorNumber testCandleSettingsBounds( void )
    if( TA_SetCandleSettings( TA_AllCandleSettings, TA_RangeType_HighLow, 10, 0.1 ) != TA_BAD_PARAM ||
        TA_SetCandleSettings( (TA_CandleSettingType)-1, TA_RangeType_HighLow, 10, 0.1 ) != TA_BAD_PARAM ||
        TA_SetCandleSettings( (TA_CandleSettingType)-1000000, TA_RangeType_HighLow, 10, 0.1 ) != TA_BAD_PARAM ||
-       TA_RestoreCandleDefaultSettings( (TA_CandleSettingType)-1 ) != TA_BAD_PARAM )
+       TA_SetCandleSettings( (TA_CandleSettingType)TA_NB_CANDLE_SETTING, TA_RangeType_HighLow, 10, 0.1 ) != TA_BAD_PARAM ||
+       TA_RestoreCandleDefaultSettings( (TA_CandleSettingType)-1 ) != TA_BAD_PARAM ||
+       TA_RestoreCandleDefaultSettings( (TA_CandleSettingType)(TA_NB_CANDLE_SETTING + 1) ) != TA_BAD_PARAM )
    {
       printf( "\nFailed: TA_SetCandleSettings accepted an out-of-domain settingType\n" );
       return TA_INTERNAL_CANDLE_BOUND_FAIL_3;
@@ -1792,23 +1944,23 @@ static ErrorNumber testCandleSettingsBounds( void )
 
    /* The valid domain still works, bounds included -- the guards are bounds,
     * not off-by-ones. avgPeriod 0 is the "compare with the current candle"
-    * mode the defaults use for ShadowLong/ShadowVeryLong, and TA_MAX_INDEX is
+    * mode the defaults use for ShadowLong/ShadowVeryLong, and TA_INDEX_MAX is
     * the ceiling itself.
     */
    if( TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_RealBody, 0, 0.1 ) != TA_SUCCESS ||
-       TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_Shadows, TA_MAX_INDEX, 0.1 ) != TA_SUCCESS ||
+       TA_SetCandleSettings( TA_BodyDoji, TA_RangeType_Shadows, TA_INDEX_MAX, 0.1 ) != TA_SUCCESS ||
        TA_SetCandleSettings( TA_Equal, TA_RangeType_HighLow, 5, 0.05 ) != TA_SUCCESS )
    {
       printf( "\nFailed: TA_SetCandleSettings rejected a valid setting\n" );
       return TA_INTERNAL_CANDLE_BOUND_FAIL_4;
    }
 
-   /* At TA_MAX_INDEX the lookback swallows the whole series, so the tiers must
+   /* At TA_INDEX_MAX the lookback swallows the whole series, so the tiers must
     * still agree on an empty result rather than the call inventing one.
     */
    if( checkDoji( inOpen, inHigh, inLow, inClose ) != 0 )
    {
-      printf( "\nFailed: TA_CDLDOJI produced output at an avgPeriod of TA_MAX_INDEX\n" );
+      printf( "\nFailed: TA_CDLDOJI produced output at an avgPeriod of TA_INDEX_MAX\n" );
       return TA_INTERNAL_CANDLE_BOUND_FAIL_4;
    }
 
@@ -1832,8 +1984,8 @@ static ErrorNumber testCandleSettingsBounds( void )
       return TA_INTERNAL_CANDLE_VACUOUS;
    }
 
-   /* Leave the globals as they were found: freeLib() zeroes them, but the
-    * defaults are what every later test expects if it does not re-init.
+   /* Leave the defaults in place for every later test, whatever freeLib()
+    * leaves behind.
     */
    if( TA_RestoreCandleDefaultSettings( TA_AllCandleSettings ) != TA_SUCCESS )
    {
@@ -2101,4 +2253,254 @@ static TA_RetCode circBufferFillFrom0ToSize( int size, int *buffer )
    CIRCBUF_DESTROY(MyBuf);
 
    return TA_SUCCESS;
+}
+
+/* rB7: a real allocation, failed by an address-space limit just above what the
+ * process already maps. The probes hold every block the heap can still hand
+ * out at the ring's size, so the ring's own request is the one that fails. */
+static ErrorNumber testAllocationFailure( void )
+{
+#ifdef TA_REGTEST_CAN_LIMIT_AS
+   enum { PERIOD = 100000 };
+   static double bars[PERIOD];
+   void *probes = NULL;
+   /* Far above the 256 KiB of headroom the limit leaves: reaching it means
+    * the limit is not enforced. */
+   enum { PROBE_BUDGET = 256 * 1024 * 1024 };
+   struct rlimit saved, low, check;
+   size_t probeBytes = 0;
+   TA_SMA_Stream *st = NULL;
+   double v = 0.0;
+   long pages = 0;
+   int i;
+   size_t ringBytes = sizeof(double) * (size_t)(PERIOD - 1);
+   TA_RetCode rc = TA_SUCCESS;
+   FILE *f;
+
+   for( i = 0; i < PERIOD; i++ )
+      bars[i] = 100.0 + (double)i * 0.25;
+
+   /* A sandbox or an emulator (qemu-user) may refuse the limit or accept it
+    * without enforcing it. Skip then, and keep PROBE_BUDGET: under an
+    * unenforced limit the probes would take every byte the host has. */
+   f = fopen( "/proc/self/statm", "r" );
+   if( !f || fscanf( f, "%ld", &pages ) != 1 || getrlimit( RLIMIT_AS, &saved ) != 0 )
+   {
+      if( f ) fclose( f );
+      printf( "\n  (allocation failure: not tested, cannot read the address space)" );
+      return TA_TEST_PASS;
+   }
+   fclose( f );
+   low = saved;
+   low.rlim_cur = (rlim_t)pages * (rlim_t)sysconf( _SC_PAGESIZE ) + 256 * 1024;
+   if( (saved.rlim_cur != RLIM_INFINITY && low.rlim_cur > saved.rlim_cur) ||
+       setrlimit( RLIMIT_AS, &low ) != 0 )
+   {
+      printf( "\n  (allocation failure: not tested, cannot lower the address-space limit)" );
+      return TA_TEST_PASS;
+   }
+   if( getrlimit( RLIMIT_AS, &check ) != 0 || check.rlim_cur != low.rlim_cur )
+   {
+      setrlimit( RLIMIT_AS, &saved );
+      printf( "\n  (allocation failure: not tested, the address-space limit does not hold)" );
+      return TA_TEST_PASS;
+   }
+   for( ;; )
+   {
+      void *p;
+      if( probeBytes >= PROBE_BUDGET )
+         break;
+      p = malloc( ringBytes );
+      if( !p ) break;
+      *(void **)p = probes;
+      probes = p;
+      probeBytes += ringBytes;
+   }
+   if( probeBytes < PROBE_BUDGET )
+      rc = TA_SMA_Open( &st, bars, PERIOD, PERIOD, &v );
+   setrlimit( RLIMIT_AS, &saved );
+   while( probes )
+   {
+      void *next = *(void **)probes;
+      free( probes );
+      probes = next;
+   }
+   if( probeBytes >= PROBE_BUDGET )
+   {
+      printf( "\n  (allocation failure: not tested, the address-space limit is not enforced)" );
+      return TA_TEST_PASS;
+   }
+
+   if( rc != TA_ALLOC_ERR )
+   {
+      if( rc == TA_SUCCESS )
+         TA_SMA_Close( st );
+      printf( "\nFailed: TA_SMA_Open returned %d, not TA_ALLOC_ERR, on a failed allocation\n", rc );
+      return TA_REGTEST_ALLOC_FAIL_NOT_REPORTED;
+   }
+
+   st = NULL;
+   rc = TA_SMA_Open( &st, bars, PERIOD, PERIOD, &v );
+   if( rc != TA_SUCCESS )
+   {
+      printf( "\nFailed: TA_SMA_Open returned %d with the limit restored\n", rc );
+      return TA_REGTEST_ALLOC_FAIL_NOT_REPORTED;
+   }
+   TA_SMA_Close( st );
+#else
+   printf( "\n  (allocation failure: not tested here, needs Linux without a sanitizer)" );
+#endif
+   return TA_TEST_PASS;
+}
+
+/* rB8: the library's own state made inconsistent, as only a bug could make it,
+ * and a guard that finds it. */
+static ErrorNumber testInternalErrorReported( void )
+{
+   static double bars[16];
+   const TA_FuncHandle *handle;
+   TA_ParamHolder *holder;
+   TA_ParamHolderPriv *priv;
+   const TA_InputParameterInfo *kept;
+   TA_RetCodeInfo info;
+   TA_RetCode rc;
+
+   if( TA_GetFuncHandle( "SMA", &handle ) != TA_SUCCESS ||
+       TA_ParamHolderAlloc( handle, &holder ) != TA_SUCCESS )
+   {
+      printf( "\nFailed: cannot make an SMA parameter holder\n" );
+      return TA_REGTEST_INTERNAL_ERROR_NOT_REPORTED;
+   }
+   priv = (TA_ParamHolderPriv *)holder->hiddenData;
+   kept = priv->in[0].inputInfo;
+   priv->in[0].inputInfo = NULL;
+   rc = TA_SetInputParamRealPtr( holder, 0, bars );
+   priv->in[0].inputInfo = kept;
+   TA_ParamHolderFree( holder );
+
+   TA_SetRetCodeInfo( rc, &info );
+   if( rc != TA_INTERNAL_ERROR(2) || strcmp( info.enumStr, "TA_INTERNAL_ERROR" ) != 0 )
+   {
+      printf( "\nFailed: an inconsistent holder returned %d (%s), not TA_INTERNAL_ERROR(2)\n",
+              rc, info.enumStr );
+      return TA_REGTEST_INTERNAL_ERROR_NOT_REPORTED;
+   }
+   return TA_TEST_PASS;
+}
+
+/* Nothing else checks the zero picks on a NaN or a signed-zero tie, since no
+ * input series carries them. Their encoding follows the function they are
+ * inlined into, so the grid runs again inside an AVX one.
+ */
+static uint64_t pickBits( double d )
+{
+   uint64_t u;
+   memcpy( &u, &d, sizeof u );
+   return u;
+}
+
+/* The asm's `acc + up`: of two NaNs, the accumulator's, quieted. Elsewhere the
+ * compiler orders the add and the target picks the NaN (RISC-V returns its
+ * default one), so the grid holds the fallback to the same expression. */
+static double orderStepAdd( double acc, double up )
+{
+#if defined(TA_ZERO_PICK_ASM)
+   if( acc != acc )
+   {
+      const uint64_t u = pickBits( acc ) | 0x0008000000000000ULL;
+      memcpy( &acc, &u, sizeof acc );
+      return acc;
+   }
+#endif
+   return acc + up;
+}
+
+#if defined(TA_ZERO_PICK_ASM)
+static __inline__ __attribute__((always_inline)) ErrorNumber zeroPickGrid( const char *form )
+#else
+static ErrorNumber zeroPickGrid( const char *form )
+#endif
+{
+   static const uint64_t specials[] = {
+      0x0000000000000000ULL, 0x8000000000000000ULL, /* +0, -0 */
+      0x3FF0000000000000ULL, 0xBFF0000000000000ULL, /* +1, -1 */
+      0x0000000000000001ULL, 0x8000000000000001ULL, /* smallest subnormals */
+      0x0010000000000000ULL, 0x8010000000000000ULL, /* +-DBL_MIN */
+      0x7FEFFFFFFFFFFFFFULL, 0xFFEFFFFFFFFFFFFFULL, /* +-DBL_MAX */
+      0x7FF0000000000000ULL, 0xFFF0000000000000ULL, /* +-inf */
+      0x7FF8000000000000ULL, 0xFFF8000000000123ULL, /* quiet NaNs, one with a payload */
+#if defined(TA_ZERO_PICK_ASM)
+      0x7FF4000000000001ULL,                        /* signalling: an x87 copy quiets it */
+#endif
+      0x4004000000000000ULL, 0xC004000000000000ULL  /* +-2.5 */
+   };
+   enum { N = sizeof(specials) / sizeof(specials[0]) };
+   volatile double v[N];
+   int ia, ib, ix, keptNegZero = 0, unordered = 0;
+
+   for( ia = 0; ia < N; ia++ )
+   {
+      double d;
+      memcpy( &d, &specials[ia], sizeof d );
+      v[ia] = d;
+   }
+
+   for( ia = 0; ia < N; ia++ )
+      for( ib = 0; ib < N; ib++ )
+         for( ix = 0; ix < N; ix++ )
+         {
+            const double a = v[ia], b = v[ib], x = v[ix], y = v[(ix + 1) % N], z = v[(ix + 2) % N];
+            const double got[5] = { TA_KEEP_IF_GT( a, b, x ), TA_KEEP_IF_LT( a, b, x ),
+                                    TA_ZERO_IF_GT( a, b, x ), TA_ZERO_IF_LT( a, b, x ),
+                                    TA_ORDER_STEP( a, b, x, y, z ) };
+            const double want[5] = { a > b ? x : 0.0, a < b ? x : 0.0,
+                                     a > b ? 0.0 : x, a < b ? 0.0 : x,
+                                     a < b ? orderStepAdd( x, y ) : (b < a ? x - z : x) };
+            int k;
+            for( k = 0; k < 5; k++ )
+            {
+#if !defined(TA_ZERO_PICK_ASM)
+               if( k == 4 && x != x && y != y )
+                  continue;
+#endif
+               if( pickBits( got[k] ) != pickBits( want[k] ) )
+               {
+                  printf( "\nFailed: %s zero pick %d of (%016llx, %016llx, %016llx) gave %016llx, the ternary %016llx\n",
+                          form, k, (unsigned long long)specials[ia], (unsigned long long)specials[ib],
+                          (unsigned long long)specials[ix], (unsigned long long)pickBits( got[k] ),
+                          (unsigned long long)pickBits( want[k] ) );
+                  return TA_REGTEST_ZERO_PICK_BITS;
+               }
+            }
+            if( a > b && pickBits( x ) == 0x8000000000000000ULL )
+               keptNegZero++;
+            if( !(a < b) && !(a > b) && !(a == b) )
+               unordered++;
+         }
+
+   if( keptNegZero == 0 || unordered == 0 )
+   {
+      printf( "\nFailed: the %s zero-pick grid kept no -0.0 (%d) or compared no NaN (%d)\n",
+              form, keptNegZero, unordered );
+      return TA_REGTEST_ZERO_PICK_VACUOUS;
+   }
+   return TA_TEST_PASS;
+}
+
+#if defined(TA_ZERO_PICK_ASM) && !defined(_WIN32)
+   #define TA_ZERO_PICK_VEX_LEG 1
+__attribute__((target("avx"))) static ErrorNumber zeroPickGridVex( void )
+{
+   return zeroPickGrid( "VEX" );
+}
+#endif
+
+static ErrorNumber testZeroPickMasks( void )
+{
+   ErrorNumber retValue = zeroPickGrid( "default" );
+#if defined(TA_ZERO_PICK_VEX_LEG)
+   if( retValue == TA_TEST_PASS && __builtin_cpu_supports( "avx" ) )
+      retValue = zeroPickGridVex();
+#endif
+   return retValue;
 }

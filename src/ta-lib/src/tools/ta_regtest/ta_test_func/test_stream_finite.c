@@ -42,7 +42,12 @@
  *
  *  081626 MF,CC  First version. The streaming tier's non-finite input
  *                rejection.
- *  082326 MF,CC  UpdateAndFill's partial commit (issue #246).
+ *  083026 MF,CC  Rule rU3 asserted absolutely, not as a tier equivalence.
+ *  090526 MF,CC  A rejection costs nothing; TA_StreamAdvance counts a skipped
+ *                bar (#384).
+ *  092526 MF,CC  Start from the default unstable periods; a setup failure names
+ *                its leg.
+ *  100126 MF,CC  Absent arguments at the handle calls (#497).
  */
 
 /* Description:
@@ -51,57 +56,51 @@
  *
  * An input ARRAY is never scanned, in either tier: keeping one free of NaN and
  * +/-Inf is the caller's responsibility, and passing a non-finite one is
- * undefined behaviour (docs/error-handling-spec.md, "Non-finite input"). A
- * scan is a whole extra pass over caller memory the main loop is about to walk
- * again -- measured at a corpus median of 22% of Open -- and folding it into
- * that loop instead would buy a worse contract: a rejection partway through a
- * fill, output half written.
+ * undefined behaviour (https://ta-lib.org/spec/inputs-outputs/#finite-inputs).
+ * A scan is a whole extra pass over caller memory the main loop is about to
+ * walk again, and folding it into that loop instead would buy a worse
+ * contract: a rejection partway through a fill, output half written.
  *
- * A SINGLE VALUE is always checked, because it is one comparison. For the
- * streaming tier that matters more than for batch, because a handle RETAINS
- * state: batch is handed a series, computes, and forgets, so a NaN reaches the
- * outputs that depend on that bar and no others, while a handle carries
- * recursive accumulators across calls and one non-finite bar poisons every
- * value it will ever produce afterwards -- long after the feed recovers.
- * Rejecting the bar and leaving the handle untouched is strictly more useful
- * than accepting it and going permanently NaN.
+ * A SINGLE VALUE is always checked, because it is one comparison, and it matters
+ * more in the streaming tier because a handle RETAINS state. Batch is handed a
+ * series, computes and forgets, so a NaN reaches only the outputs depending on
+ * that bar; a handle carries recursive accumulators, and one non-finite bar
+ * poisons every value it will ever produce, long after the feed recovers.
+ *
+ * SERVER_VERIFY: none. Every call is a streaming tier one, and what is pinned
+ * is a rejection code or handle state, never an output value.
  *
  * What this pins, per function:
  *
  *   (a) Update and Peek reject a non-finite bar value in ANY input slot with
  *       TA_BAD_PARAM.
- *   (b) The handle is UNCHANGED by a rejected call -- the property that makes
- *       the rejection useful rather than merely safe. Verified against a
- *       control handle: two streams opened on the same history, one of them
- *       offered the bad bar first, must agree BIT FOR BIT on the next good
- *       bar. A rejection that half-advanced the state would pass (a) and fail
- *       here.
- *   (d) UpdateAndFill applies (a) and (b) PER BAR. It is n back-to-back
- *       Updates, so a non-finite bar k is rejected exactly as Update rejects
- *       it -- which means the bars before it stay committed and their values
- *       stay written. That is the one place in the API where a call returns a
- *       failure code AND leaves output behind, so what it left has to be
- *       pinned: k values written, nothing above k touched, the handle's
- *       OutRange advanced by exactly k, and the handle still in step with a
- *       control that took the same k bars one at a time. A whole-array
- *       pre-scan would pass "it rejects" and fail every one of those.
- *
- *   (c) A real optional parameter that is NaN is rejected too. This one is not
+ *   (b) The handle is UNCHANGED by a rejected call -- what makes the rejection
+ *       useful rather than merely safe. Two streams opened on the same history,
+ *       one offered the bad bar first, must agree BIT FOR BIT on the next good
+ *       bar; a rejection that half-advanced the state passes (a) and fails here.
+ *   (c) A real optional parameter that is NaN is rejected too, which is NOT
  *       redundant with the batch range check: `NaN < min` and `NaN > max` are
- *       BOTH false, so a plain range test admits NaN -- which is why the
- *       streaming tier spells the same two comparisons inverted,
- *       `!(x >= min && x <= max)`.
+ *       both false, so a plain range test admits NaN. The streaming tier spells
+ *       the same two comparisons inverted, `!(x >= min && x <= max)`.
+ *   (d) The numbers themselves. (b) is an EQUIVALENCE, so it cannot see a change
+ *       that moves both sides. (d) offers one bad bar to one handle and demands
+ *       the exact range: BadParam and NOTHING moved -- begIdx, count and output
+ *       all put; then the same bar re-fed good, which must produce a value and
+ *       count ONCE; then TA_<N>_Advance, which counts a bar that was never
+ *       fed and holds the value; and the mirror in Peek, which moves nothing
+ *       either way.
+ *   (e) A NULL handle or required out-pointer is TA_BAD_PARAM at every handle
+ *       call and writes nothing; a failed Clone hands back NULL; Close(NULL)
+ *       succeeds.
  *
  * Coverage is by STREAM TIER, not by function count. The check is emitted from
- * one place per language, but the entry points it is emitted INTO are six
- * different code paths in c_stream.rs, so the seven functions here are chosen
- * to reach every one of them:
+ * one place per language, but into six different code paths in c_stream.rs, so
+ * these seven functions are chosen to reach every one:
  *
  *   SMA       loop tier             (emit_update / emit_peek_from)
  *   MINUS_DI  dual-mode tier        (emit_peek_dual)
- *   MA        dispatch tier         (its own Update/Peek loop, and the
- *                                    identity arm that never reaches a
- *                                    sub-stream at all)
+ *   MA        dispatch tier         (its own Update/Peek loop, and the identity
+ *                                    arm that never reaches a sub-stream)
  *   MAVP      period-bank tier      (its own Update/Peek)
  *   BBANDS    composed tier         (its own inline Peek; also the real
  *                                    optional parameters for (c))
@@ -109,8 +108,8 @@
  *   CDLDOJI   integer output, four price inputs
  *
  * The equivalent per-language checks live in each binding's own suite:
- * StreamApiTest (C#), StreamSmokeTest (Java), and the crate's
- * stream_finite tests (Rust).
+ * StreamApiTest (C#), StreamSmokeTest (Java), and the crate's stream_finite
+ * tests (Rust).
  */
 
 #include <stdio.h>
@@ -130,16 +129,10 @@
 static int sfBarRejects;    /* (a) */
 static int sfStateHolds;    /* (b) */
 static int sfParamRejects;  /* (c) */
-static int sfUfRejects;     /* (d) the rejected n-bar call */
-static int sfUfCommits;     /* (d) OutRange advanced by exactly k */
-static int sfUfValues;      /* (d) a value the rejected call still wrote */
-static int sfUfCanaries;    /* (d) a slot at or above k it left alone */
-static int sfUfGuards;      /* (d) an argument the call refuses outright */
 
 static double sfOpen[SF_BARS], sfHigh[SF_BARS], sfLow[SF_BARS], sfClose[SF_BARS];
 
 static const double sfBad[SF_NBAD] = { (double)NAN, (double)INFINITY, -(double)INFINITY };
-static const char  *sfBadName[SF_NBAD] = { "NaN", "+Inf", "-Inf" };
 
 /* A gently drifting OHLC series. Values are irrelevant to what is asserted --
  * only that every function here produces output on it. */
@@ -191,88 +184,12 @@ static void sf_build_series( void )
       sfParamRejects++;                                                       \
    } while( 0 )
 
-/* ---- (d) UpdateAndFill: the partial commit ------------------------------ */
-/*
- * SF_UF_N bars are offered in ONE call with bar SF_UF_BAD poisoned. What the
- * call must leave behind is checked against a CONTROL handle driven over the
- * same first SF_UF_BAD bars with plain Update: same range, same values, and
- * still in step on the next good bar. The control is what makes this a
- * statement about equivalence rather than about a number this test made up.
- */
-#define SF_UF_N     6
-#define SF_UF_BAD   3
-#define SF_UF_CANARY   (-1.2345678901234e300)
-#define SF_UF_CANARY_I (-987654321)
+static TA_RetCode sfOpenRc;
 
-#define SF_UF_MUST_REJECT( fname, rc )                                        \
+#define SF_SETUP_FAILED( fname, code )                                        \
    do {                                                                       \
-      if( (rc) != TA_BAD_PARAM )                                              \
-      {                                                                       \
-         printf( "  %s: UpdateAndFill accepted a non-finite bar "             \
-                 "(retCode %d)\n", fname, (int)(rc) );                        \
-         return TA_STREAM_UFILL_ACCEPTED_BAD_BAR;                             \
-      }                                                                       \
-      sfUfRejects++;                                                          \
-   } while( 0 )
-
-/* The rejected call must have advanced the handle by exactly the bars it
- * committed -- which is what the control handle advanced by. */
-#define SF_UF_RANGE_EQ( fname, ha, hb )                                       \
-   do {                                                                       \
-      int aB = -1, aN = -1, bB = -2, bN = -2;                                 \
-      if( TA_StreamOutRange( (ha), &aB, &aN ) != TA_SUCCESS ||                \
-          TA_StreamOutRange( (hb), &bB, &bN ) != TA_SUCCESS ||                \
-          aB != bB || aN != bN )                                              \
-      {                                                                       \
-         printf( "  %s: UpdateAndFill committed (%d,%d), %d Updates "         \
-                 "committed (%d,%d)\n", fname, aB, aN, SF_UF_BAD, bB, bN );   \
-         return TA_STREAM_UFILL_WRONG_COMMIT;                                 \
-      }                                                                       \
-      sfUfCommits++;                                                          \
-   } while( 0 )
-
-#define SF_UF_VALUE_EQ( fname, a, b )                                         \
-   do {                                                                       \
-      if( memcmp( &(a), &(b), sizeof(a) ) != 0 )                              \
-      {                                                                       \
-         printf( "  %s: UpdateAndFill wrote %.17g where Update returned "     \
-                 "%.17g\n", fname, (double)(a), (double)(b) );                \
-         return TA_STREAM_UFILL_VALUE_MISMATCH;                               \
-      }                                                                       \
-      sfUfValues++;                                                           \
-   } while( 0 )
-
-#define SF_UF_VALUE_EQ_I( fname, a, b )                                       \
-   do {                                                                       \
-      if( (a) != (b) )                                                        \
-      {                                                                       \
-         printf( "  %s: UpdateAndFill wrote %d where Update returned %d\n",   \
-                 fname, (int)(a), (int)(b) );                                 \
-         return TA_STREAM_UFILL_VALUE_MISMATCH;                               \
-      }                                                                       \
-      sfUfValues++;                                                           \
-   } while( 0 )
-
-#define SF_UF_MUST_ANSWER( fname, what, rc, want )                            \
-   do {                                                                       \
-      if( (rc) != (want) )                                                    \
-      {                                                                       \
-         printf( "  %s: UpdateAndFill %s answered %d, expected %d\n",         \
-                 fname, what, (int)(rc), (int)(want) );                       \
-         return TA_STREAM_UFILL_WRONG_COMMIT;                                 \
-      }                                                                       \
-      sfUfGuards++;                                                           \
-   } while( 0 )
-
-#define SF_UF_UNTOUCHED( fname, x, canary )                                   \
-   do {                                                                       \
-      if( (x) != (canary) )                                                   \
-      {                                                                       \
-         printf( "  %s: UpdateAndFill wrote past the bar it rejected\n",      \
-                 fname );                                                     \
-         return TA_STREAM_UFILL_WROTE_PAST_COMMIT;                            \
-      }                                                                       \
-      sfUfCanaries++;                                                         \
+      printf( "  %s: open failed (retCode %d)\n", fname, (int)sfOpenRc );     \
+      return code;                                                            \
    } while( 0 )
 
 /* ---- SMA: loop tier, one real input, one output ------------------------- */
@@ -285,9 +202,9 @@ static ErrorNumber sf_sma( void )
       {
          TA_SMA_Stream *sa = NULL, *sb = NULL;
          double va = 0.0, vb = 0.0;
-         if( TA_SMA_Open( &sa, sfClose, warm, 10, &va ) != TA_SUCCESS ||
-             TA_SMA_Open( &sb, sfClose, warm, 10, &vb ) != TA_SUCCESS )
-            return TA_STREAM_FINITE_SETUP_FAILED;
+         if( (sfOpenRc = TA_SMA_Open( &sa, sfClose, warm, 10, &va )) != TA_SUCCESS ||
+             (sfOpenRc = TA_SMA_Open( &sb, sfClose, warm, 10, &vb )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "SMA", TA_STREAM_FINITE_SETUP_FAILED );
          SF_BAR_MUST_REJECT( "SMA", "update", TA_SMA_Update( sa, sfBad[b], &va ) );
          SF_BAR_MUST_REJECT( "SMA", "peek",   TA_SMA_Peek( sa, sfBad[b], &va ) );
          /* Same good bar on both; only `sa` was offered the bad one. */
@@ -311,9 +228,9 @@ static ErrorNumber sf_minus_di( void )
       {
          TA_MINUS_DI_Stream *sa = NULL, *sb = NULL;
          double va = 0.0, vb = 0.0;
-         if( TA_MINUS_DI_Open( &sa, sfHigh, sfLow, sfClose, warm, 14, &va ) != TA_SUCCESS ||
-             TA_MINUS_DI_Open( &sb, sfHigh, sfLow, sfClose, warm, 14, &vb ) != TA_SUCCESS )
-            return TA_STREAM_FINITE_SETUP_FAILED;
+         if( (sfOpenRc = TA_MINUS_DI_Open( &sa, sfHigh, sfLow, sfClose, warm, 14, &va )) != TA_SUCCESS ||
+             (sfOpenRc = TA_MINUS_DI_Open( &sb, sfHigh, sfLow, sfClose, warm, 14, &vb )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "MINUS_DI", TA_STREAM_FINITE_SETUP_FAILED );
          /* One slot at a time, so a check that only looked at the first input
           * cannot pass. */
          SF_BAR_MUST_REJECT( "MINUS_DI", "update(high)",
@@ -345,9 +262,9 @@ static ErrorNumber sf_ma( void )
       {
          TA_MA_Stream *sa = NULL, *sb = NULL;
          double va = 0.0, vb = 0.0;
-         if( TA_MA_Open( &sa, sfClose, warm, 10, TA_MAType_EMA, &va ) != TA_SUCCESS ||
-             TA_MA_Open( &sb, sfClose, warm, 10, TA_MAType_EMA, &vb ) != TA_SUCCESS )
-            return TA_STREAM_FINITE_SETUP_FAILED;
+         if( (sfOpenRc = TA_MA_Open( &sa, sfClose, warm, 10, TA_MAType_EMA, &va )) != TA_SUCCESS ||
+             (sfOpenRc = TA_MA_Open( &sb, sfClose, warm, 10, TA_MAType_EMA, &vb )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "MA", TA_STREAM_FINITE_SETUP_FAILED );
          SF_BAR_MUST_REJECT( "MA", "update", TA_MA_Update( sa, sfBad[b], &va ) );
          SF_BAR_MUST_REJECT( "MA", "peek",   TA_MA_Peek( sa, sfBad[b], &va ) );
          TA_MA_Update( sa, sfClose[warm], &va );
@@ -362,8 +279,8 @@ static ErrorNumber sf_ma( void )
           * sub would miss it entirely. */
          TA_MA_Stream *si = NULL;
          double vi = 0.0;
-         if( TA_MA_Open( &si, sfClose, warm, 1, TA_MAType_SMA, &vi ) != TA_SUCCESS )
-            return TA_STREAM_FINITE_SETUP_FAILED;
+         if( (sfOpenRc = TA_MA_Open( &si, sfClose, warm, 1, TA_MAType_SMA, &vi )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "MA(identity)", TA_STREAM_FINITE_SETUP_FAILED );
          SF_BAR_MUST_REJECT( "MA(identity)", "update", TA_MA_Update( si, sfBad[b], &vi ) );
          SF_BAR_MUST_REJECT( "MA(identity)", "peek",   TA_MA_Peek( si, sfBad[b], &vi ) );
          TA_MA_Close( si );
@@ -387,9 +304,9 @@ static ErrorNumber sf_mavp( void )
       {
          TA_MAVP_Stream *sa = NULL, *sb = NULL;
          double va = 0.0, vb = 0.0;
-         if( TA_MAVP_Open( &sa, sfClose, periods, warm, 2, 30, TA_MAType_SMA, &va ) != TA_SUCCESS ||
-             TA_MAVP_Open( &sb, sfClose, periods, warm, 2, 30, TA_MAType_SMA, &vb ) != TA_SUCCESS )
-            return TA_STREAM_FINITE_SETUP_FAILED;
+         if( (sfOpenRc = TA_MAVP_Open( &sa, sfClose, periods, warm, 2, 30, TA_MAType_SMA, &va )) != TA_SUCCESS ||
+             (sfOpenRc = TA_MAVP_Open( &sb, sfClose, periods, warm, 2, 30, TA_MAType_SMA, &vb )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "MAVP", TA_STREAM_FINITE_SETUP_FAILED );
          SF_BAR_MUST_REJECT( "MAVP", "update(real)",
             TA_MAVP_Update( sa, sfBad[b], periods[warm], &va ) );
          /* The one that matters most here: converting a non-finite double to
@@ -421,9 +338,9 @@ static ErrorNumber sf_bbands( void )
       {
          TA_BBANDS_Stream *sa = NULL, *sb = NULL;
          double a0 = 0.0, a1 = 0.0, a2 = 0.0, b0 = 0.0, b1 = 0.0, b2 = 0.0;
-         if( TA_BBANDS_Open( &sa, sfClose, warm, 20, 2.0, 2.0, TA_MAType_SMA, &a0, &a1, &a2 ) != TA_SUCCESS ||
-             TA_BBANDS_Open( &sb, sfClose, warm, 20, 2.0, 2.0, TA_MAType_SMA, &b0, &b1, &b2 ) != TA_SUCCESS )
-            return TA_STREAM_FINITE_SETUP_FAILED;
+         if( (sfOpenRc = TA_BBANDS_Open( &sa, sfClose, warm, 20, 2.0, 2.0, TA_MAType_SMA, &a0, &a1, &a2 )) != TA_SUCCESS ||
+             (sfOpenRc = TA_BBANDS_Open( &sb, sfClose, warm, 20, 2.0, 2.0, TA_MAType_SMA, &b0, &b1, &b2 )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "BBANDS", TA_STREAM_FINITE_SETUP_FAILED );
          SF_BAR_MUST_REJECT( "BBANDS", "update", TA_BBANDS_Update( sa, sfBad[b], &a0, &a1, &a2 ) );
          SF_BAR_MUST_REJECT( "BBANDS", "peek",   TA_BBANDS_Peek( sa, sfBad[b], &a0, &a1, &a2 ) );
          TA_BBANDS_Update( sa, sfClose[warm], &a0, &a1, &a2 );
@@ -444,10 +361,20 @@ static ErrorNumber sf_bbands( void )
       TA_BBANDS_Stream *st = NULL;
       SF_PARAM_MUST_REJECT( "BBANDS(nbDevUp)",
          TA_BBANDS_Open( &st, sfClose, SF_BARS, 20, sfBad[0], 2.0, TA_MAType_SMA, &d0, &d1, &d2 ) );
-      if( st ) { TA_BBANDS_Close( st ); return TA_STREAM_FINITE_PARAM_ACCEPTED; }
+      if( st )
+      {
+         printf( "  BBANDS(nbDevUp): a rejected open returned a handle\n" );
+         TA_BBANDS_Close( st );
+         return TA_STREAM_FINITE_PARAM_ACCEPTED;
+      }
       SF_PARAM_MUST_REJECT( "BBANDS(nbDevDn)",
          TA_BBANDS_Open( &st, sfClose, SF_BARS, 20, 2.0, sfBad[0], TA_MAType_SMA, &d0, &d1, &d2 ) );
-      if( st ) { TA_BBANDS_Close( st ); return TA_STREAM_FINITE_PARAM_ACCEPTED; }
+      if( st )
+      {
+         printf( "  BBANDS(nbDevDn): a rejected open returned a handle\n" );
+         TA_BBANDS_Close( st );
+         return TA_STREAM_FINITE_PARAM_ACCEPTED;
+      }
    }
    return TA_TEST_PASS;
 }
@@ -463,9 +390,9 @@ static ErrorNumber sf_stoch( void )
       {
          TA_STOCH_Stream *sa = NULL, *sb = NULL;
          double a0 = 0.0, a1 = 0.0, b0 = 0.0, b1 = 0.0;
-         if( TA_STOCH_Open( &sa, sfHigh, sfLow, sfClose, warm, 5, 3, TA_MAType_SMA, 3, TA_MAType_SMA, &a0, &a1 ) != TA_SUCCESS ||
-             TA_STOCH_Open( &sb, sfHigh, sfLow, sfClose, warm, 5, 3, TA_MAType_SMA, 3, TA_MAType_SMA, &b0, &b1 ) != TA_SUCCESS )
-            return TA_STREAM_FINITE_SETUP_FAILED;
+         if( (sfOpenRc = TA_STOCH_Open( &sa, sfHigh, sfLow, sfClose, warm, 5, 3, TA_MAType_SMA, 3, TA_MAType_SMA, &a0, &a1 )) != TA_SUCCESS ||
+             (sfOpenRc = TA_STOCH_Open( &sb, sfHigh, sfLow, sfClose, warm, 5, 3, TA_MAType_SMA, 3, TA_MAType_SMA, &b0, &b1 )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "STOCH", TA_STREAM_FINITE_SETUP_FAILED );
          SF_BAR_MUST_REJECT( "STOCH", "update",
             TA_STOCH_Update( sa, sfBad[b], sfLow[warm], sfClose[warm], &a0, &a1 ) );
          SF_BAR_MUST_REJECT( "STOCH", "peek",
@@ -491,9 +418,9 @@ static ErrorNumber sf_cdldoji( void )
       {
          TA_CDLDOJI_Stream *sa = NULL, *sb = NULL;
          int ia = 0, ib = 0;
-         if( TA_CDLDOJI_Open( &sa, sfOpen, sfHigh, sfLow, sfClose, warm, &ia ) != TA_SUCCESS ||
-             TA_CDLDOJI_Open( &sb, sfOpen, sfHigh, sfLow, sfClose, warm, &ib ) != TA_SUCCESS )
-            return TA_STREAM_FINITE_SETUP_FAILED;
+         if( (sfOpenRc = TA_CDLDOJI_Open( &sa, sfOpen, sfHigh, sfLow, sfClose, warm, &ia )) != TA_SUCCESS ||
+             (sfOpenRc = TA_CDLDOJI_Open( &sb, sfOpen, sfHigh, sfLow, sfClose, warm, &ib )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "CDLDOJI", TA_STREAM_FINITE_SETUP_FAILED );
          SF_BAR_MUST_REJECT( "CDLDOJI", "update(open)",
             TA_CDLDOJI_Update( sa, sfBad[b], sfHigh[warm], sfLow[warm], sfClose[warm], &ia ) );
          SF_BAR_MUST_REJECT( "CDLDOJI", "peek(close)",
@@ -513,278 +440,698 @@ static ErrorNumber sf_cdldoji( void )
    return TA_TEST_PASS;
 }
 
-/* ---- (d) one section per UpdateAndFill emitter -------------------------- */
-/* SMA: the shared `<N>_StepImpl` loop (loop / dual-mode / composed all reach
- * it) -- the emitter 174 of the 176 functions use. */
-static ErrorNumber sf_uf_sma( void )
-{
-   int b, i, warm = 40;
-
-   for( b = 0; b < SF_NBAD; b++ )
-   {
-      TA_SMA_Stream *sa = NULL, *sb = NULL;
-      double va = 0.0, vb = 0.0;
-      double bars[SF_UF_N], out[SF_UF_N], ref[SF_UF_N];
-
-      if( TA_SMA_Open( &sa, sfClose, warm, 10, &va ) != TA_SUCCESS ||
-          TA_SMA_Open( &sb, sfClose, warm, 10, &vb ) != TA_SUCCESS )
-         return TA_STREAM_UFILL_SETUP_FAILED;
-      for( i = 0; i < SF_UF_N; i++ ) { bars[i] = sfClose[warm + i]; out[i] = SF_UF_CANARY; ref[i] = 0.0; }
-      bars[SF_UF_BAD] = sfBad[b];
-      for( i = 0; i < SF_UF_BAD; i++ ) TA_SMA_Update( sb, bars[i], &ref[i] );
-
-      SF_UF_MUST_REJECT( "SMA", TA_SMA_UpdateAndFill( sa, bars, SF_UF_N, out ) );
-      SF_UF_RANGE_EQ( "SMA", sa, sb );
-      for( i = 0; i < SF_UF_BAD; i++ ) SF_UF_VALUE_EQ( "SMA", out[i], ref[i] );
-      for( i = SF_UF_BAD; i < SF_UF_N; i++ ) SF_UF_UNTOUCHED( "SMA", out[i], SF_UF_CANARY );
-      TA_SMA_Update( sa, sfClose[warm + SF_UF_N], &va );
-      TA_SMA_Update( sb, sfClose[warm + SF_UF_N], &vb );
-      SF_STATE_MUST_HOLD( "SMA", va, vb );
-      TA_SMA_Close( sa );
-      TA_SMA_Close( sb );
-   }
-   return TA_TEST_PASS;
-}
-
-/* BBANDS: the same emitter with a FALLIBLE step (composed) and three outputs
- * -- so a partial commit has to leave three arrays consistent, not one. */
-static ErrorNumber sf_uf_bbands( void )
-{
-   int b, i, warm = 40;
-
-   for( b = 0; b < SF_NBAD; b++ )
-   {
-      TA_BBANDS_Stream *sa = NULL, *sb = NULL;
-      double ua = 0.0, ma = 0.0, la = 0.0, ub = 0.0, mb = 0.0, lb_ = 0.0;
-      double bars[SF_UF_N];
-      double oU[SF_UF_N], oM[SF_UF_N], oL[SF_UF_N];
-      double rU[SF_UF_N], rM[SF_UF_N], rL[SF_UF_N];
-
-      if( TA_BBANDS_Open( &sa, sfClose, warm, 12, 2.0, 2.0, TA_MAType_SMA, &ua, &ma, &la ) != TA_SUCCESS ||
-          TA_BBANDS_Open( &sb, sfClose, warm, 12, 2.0, 2.0, TA_MAType_SMA, &ub, &mb, &lb_ ) != TA_SUCCESS )
-         return TA_STREAM_UFILL_SETUP_FAILED;
-      for( i = 0; i < SF_UF_N; i++ )
-      {
-         bars[i] = sfClose[warm + i];
-         oU[i] = oM[i] = oL[i] = SF_UF_CANARY;
-         rU[i] = rM[i] = rL[i] = 0.0;
-      }
-      bars[SF_UF_BAD] = sfBad[b];
-      for( i = 0; i < SF_UF_BAD; i++ ) TA_BBANDS_Update( sb, bars[i], &rU[i], &rM[i], &rL[i] );
-
-      SF_UF_MUST_REJECT( "BBANDS", TA_BBANDS_UpdateAndFill( sa, bars, SF_UF_N, oU, oM, oL ) );
-      SF_UF_RANGE_EQ( "BBANDS", sa, sb );
-      for( i = 0; i < SF_UF_BAD; i++ )
-      {
-         SF_UF_VALUE_EQ( "BBANDS", oU[i], rU[i] );
-         SF_UF_VALUE_EQ( "BBANDS", oM[i], rM[i] );
-         SF_UF_VALUE_EQ( "BBANDS", oL[i], rL[i] );
-      }
-      for( i = SF_UF_BAD; i < SF_UF_N; i++ )
-      {
-         SF_UF_UNTOUCHED( "BBANDS", oU[i], SF_UF_CANARY );
-         SF_UF_UNTOUCHED( "BBANDS", oM[i], SF_UF_CANARY );
-         SF_UF_UNTOUCHED( "BBANDS", oL[i], SF_UF_CANARY );
-      }
-      TA_BBANDS_Update( sa, sfClose[warm + SF_UF_N], &ua, &ma, &la );
-      TA_BBANDS_Update( sb, sfClose[warm + SF_UF_N], &ub, &mb, &lb_ );
-      SF_STATE_MUST_HOLD( "BBANDS", ua, ub );
-      SF_STATE_MUST_HOLD( "BBANDS", la, lb_ );
-      TA_BBANDS_Close( sa );
-      TA_BBANDS_Close( sb );
-   }
-   return TA_TEST_PASS;
-}
-
-/* CDLDOJI: integer output, four price inputs -- one poisoned slot at a time
- * would be the finite gate's job; here it is the partial commit with the
- * canary and the values compared as ints. */
-static ErrorNumber sf_uf_cdldoji( void )
-{
-   int b, i, warm = 40;
-
-   for( b = 0; b < SF_NBAD; b++ )
-   {
-      TA_CDLDOJI_Stream *sa = NULL, *sb = NULL;
-      int ia = 0, ib = 0;
-      double o[SF_UF_N], h[SF_UF_N], l[SF_UF_N], c[SF_UF_N];
-      int out[SF_UF_N], ref[SF_UF_N];
-
-      if( TA_CDLDOJI_Open( &sa, sfOpen, sfHigh, sfLow, sfClose, warm, &ia ) != TA_SUCCESS ||
-          TA_CDLDOJI_Open( &sb, sfOpen, sfHigh, sfLow, sfClose, warm, &ib ) != TA_SUCCESS )
-         return TA_STREAM_UFILL_SETUP_FAILED;
-      for( i = 0; i < SF_UF_N; i++ )
-      {
-         o[i] = sfOpen[warm + i]; h[i] = sfHigh[warm + i];
-         l[i] = sfLow[warm + i];  c[i] = sfClose[warm + i];
-         out[i] = SF_UF_CANARY_I; ref[i] = 0;
-      }
-      /* The poisoned slot is the LOW, not the open: a check that only looked
-       * at the first input array would still reject on every other case. */
-      l[SF_UF_BAD] = sfBad[b];
-      for( i = 0; i < SF_UF_BAD; i++ ) TA_CDLDOJI_Update( sb, o[i], h[i], l[i], c[i], &ref[i] );
-
-      SF_UF_MUST_REJECT( "CDLDOJI", TA_CDLDOJI_UpdateAndFill( sa, o, h, l, c, SF_UF_N, out ) );
-      SF_UF_RANGE_EQ( "CDLDOJI", sa, sb );
-      for( i = 0; i < SF_UF_BAD; i++ ) SF_UF_VALUE_EQ_I( "CDLDOJI", out[i], ref[i] );
-      for( i = SF_UF_BAD; i < SF_UF_N; i++ ) SF_UF_UNTOUCHED( "CDLDOJI", out[i], SF_UF_CANARY_I );
-      TA_CDLDOJI_Update( sa, sfOpen[warm + SF_UF_N], sfHigh[warm + SF_UF_N], sfLow[warm + SF_UF_N], sfClose[warm + SF_UF_N], &ia );
-      TA_CDLDOJI_Update( sb, sfOpen[warm + SF_UF_N], sfHigh[warm + SF_UF_N], sfLow[warm + SF_UF_N], sfClose[warm + SF_UF_N], &ib );
-      if( ia != ib )
-      {
-         printf( "  CDLDOJI: a rejected UpdateAndFill left the handle out of step (%d vs %d)\n", ia, ib );
-         return TA_STREAM_UFILL_WRONG_COMMIT;
-      }
-      sfUfCommits++;
-      TA_CDLDOJI_Close( sa );
-      TA_CDLDOJI_Close( sb );
-   }
-   return TA_TEST_PASS;
-}
-
-/* MA: the dispatch emitter, both arms. Period 1 takes the identity loop, which
- * never reaches a sub-stream and carries its own copy of the per-bar check;
- * period 10 takes the switch. */
-static ErrorNumber sf_uf_ma( void )
-{
-   int b, i, warm = 40, k;
-   const int periods[2] = { 1, 10 };
-
-   for( k = 0; k < 2; k++ )
-   for( b = 0; b < SF_NBAD; b++ )
-   {
-      TA_MA_Stream *sa = NULL, *sb = NULL;
-      double va = 0.0, vb = 0.0;
-      double bars[SF_UF_N], out[SF_UF_N], ref[SF_UF_N];
-
-      if( TA_MA_Open( &sa, sfClose, warm, periods[k], TA_MAType_SMA, &va ) != TA_SUCCESS ||
-          TA_MA_Open( &sb, sfClose, warm, periods[k], TA_MAType_SMA, &vb ) != TA_SUCCESS )
-         return TA_STREAM_UFILL_SETUP_FAILED;
-      for( i = 0; i < SF_UF_N; i++ ) { bars[i] = sfClose[warm + i]; out[i] = SF_UF_CANARY; ref[i] = 0.0; }
-      bars[SF_UF_BAD] = sfBad[b];
-      for( i = 0; i < SF_UF_BAD; i++ ) TA_MA_Update( sb, bars[i], &ref[i] );
-
-      SF_UF_MUST_REJECT( "MA", TA_MA_UpdateAndFill( sa, bars, SF_UF_N, out ) );
-      SF_UF_RANGE_EQ( "MA", sa, sb );
-      for( i = 0; i < SF_UF_BAD; i++ ) SF_UF_VALUE_EQ( "MA", out[i], ref[i] );
-      for( i = SF_UF_BAD; i < SF_UF_N; i++ ) SF_UF_UNTOUCHED( "MA", out[i], SF_UF_CANARY );
-      TA_MA_Update( sa, sfClose[warm + SF_UF_N], &va );
-      TA_MA_Update( sb, sfClose[warm + SF_UF_N], &vb );
-      SF_STATE_MUST_HOLD( "MA", va, vb );
-      TA_MA_Close( sa );
-      TA_MA_Close( sb );
-   }
-   return TA_TEST_PASS;
-}
-
-/* MAVP: the period-bank emitter. The whole bank advances per bar, so a
- * partial commit here is a partial commit on every slot at once. */
-static ErrorNumber sf_uf_mavp( void )
-{
-   int b, i, warm = 40;
-
-   for( b = 0; b < SF_NBAD; b++ )
-   {
-      TA_MAVP_Stream *sa = NULL, *sb = NULL;
-      double va = 0.0, vb = 0.0;
-      double bars[SF_UF_N], pers[SF_UF_N], out[SF_UF_N], ref[SF_UF_N];
-
-      if( TA_MAVP_Open( &sa, sfClose, sfHigh, warm, 2, 20, TA_MAType_SMA, &va ) != TA_SUCCESS ||
-          TA_MAVP_Open( &sb, sfClose, sfHigh, warm, 2, 20, TA_MAType_SMA, &vb ) != TA_SUCCESS )
-         return TA_STREAM_UFILL_SETUP_FAILED;
-      for( i = 0; i < SF_UF_N; i++ )
-      {
-         bars[i] = sfClose[warm + i];
-         pers[i] = 2.0 + (double)(i % 8);
-         out[i] = SF_UF_CANARY; ref[i] = 0.0;
-      }
-      /* Poison the PERIOD series, not the price: it is the slot that reaches
-       * an `(int)` cast, where a non-finite value is undefined behaviour
-       * rather than merely a wrong number. */
-      pers[SF_UF_BAD] = sfBad[b];
-      for( i = 0; i < SF_UF_BAD; i++ ) TA_MAVP_Update( sb, bars[i], pers[i], &ref[i] );
-
-      SF_UF_MUST_REJECT( "MAVP", TA_MAVP_UpdateAndFill( sa, bars, pers, SF_UF_N, out ) );
-      SF_UF_RANGE_EQ( "MAVP", sa, sb );
-      for( i = 0; i < SF_UF_BAD; i++ ) SF_UF_VALUE_EQ( "MAVP", out[i], ref[i] );
-      for( i = SF_UF_BAD; i < SF_UF_N; i++ ) SF_UF_UNTOUCHED( "MAVP", out[i], SF_UF_CANARY );
-      TA_MAVP_Update( sa, sfClose[warm + SF_UF_N], 7.0, &va );
-      TA_MAVP_Update( sb, sfClose[warm + SF_UF_N], 7.0, &vb );
-      SF_STATE_MUST_HOLD( "MAVP", va, vb );
-      TA_MAVP_Close( sa );
-      TA_MAVP_Close( sb );
-   }
-   return TA_TEST_PASS;
-}
-
-/* The arguments UpdateAndFill refuses, and the one it accepts as a no-op.
+/* ---- (d) rule rU3 stated ABSOLUTELY: what ONE rejected Update costs ------ */
+/*
+ * Everything above compares one tier against another: (b) holds two handles
+ * side by side. That equivalence is SYMMETRIC, so it cannot see a change that
+ * moves both sides equally -- deleting the advance from the emitted reject arm
+ * moves BOTH handles at once and leaves the whole suite green in every
+ * language. The rule then
+ * rests on the generator's source-text gate alone, and nothing running proves
+ * it.
  *
- * None of these is reachable through Update, which takes scalars: they are the
- * n-bar entry point's own surface. Each must answer before committing anything,
- * which is checked by reading the handle's range across the whole sweep — a
- * guard that rejected AFTER stepping would pass every retCode assertion here
- * and fail only that.
+ * So this leg compares against no control at all. It reads the range, offers
+ * exactly one bad bar, and demands the exact numbers: TA_BAD_PARAM, begIdx and
+ * count both unmoved, and the caller's output slot untouched. A rejection costs
+ * the caller nothing but the call (#384).
  *
- * C sees less than the other three: it is handed bare pointers, so an output
- * shorter than barCount and input series of different lengths are invisible
- * (docs/error-handling-spec.md, U5/U6). Those are gated in the Rust, Java and
- * C# suites instead.
+ * Then the SAME bar re-fed good, which must produce a value and add exactly one
+ * -- the retry an always-counting rejection could not express, since it charged
+ * one real bar twice.
+ *
+ * Then TA_<N>_Advance, the one call that moves the range without a bar: +1
+ * exactly, and Value still answering the bar before it, because a skipped bar's
+ * output is the previous one held.
+ *
+ * The mirror is Peek, which moves NOTHING -- rejected or not. It is the half
+ * most likely to regress silently, because a Peek that started counting would
+ * break no value anywhere.
  */
-static ErrorNumber sf_uf_guards( void )
+
+/* Counters, one per property, each incremented AT its assertion. */
+static int sfAdvRejects;    /* a rejected Update: BadParam and exactly +1 */
+static int sfAdvHolds;      /* a slot the rejected call left alone */
+static int sfAdvResumes;    /* the next good bar: Success and exactly +1 */
+static int sfAdvValues;     /* a slot that good bar filled */
+static int sfAdvPeekStills; /* a Peek, good or rejected, moved nothing */
+static int sfAdvValueHolds; /* Value across the rejection: same bits */
+static int sfAdvValueTracks;/* Value after the next good bar: that bar's value */
+static int sfAdvSkips;      /* TA_<N>_Advance: exactly +1, begIdx put */
+static int sfAdvSkipHolds;  /* Value across TA_<N>_Advance: same bits */
+static int sfAdvNullRejects;/* TA_<N>_Advance(NULL) */
+static int sfAdvCeilings;   /* the last bar in the index domain, reached */
+static int sfAdvCeilingRejects;/* every call about the bar past it, refused */
+static int sfAdvCeilingHolds;  /* and the refusals moving nothing */
+
+/* An output slot is seeded with this, never with zero: a rejected call that
+ * left the slot alone and one that wrote a plausible zero are the same reading
+ * against a zero seed. */
+#define SF_ADV_CANARY   (-1.2345678901234e300)
+#define SF_ADV_CANARY_I (-987654321)
+
+#define SF_ADV_READ( NAME, fname, h, bv, nv )                                 \
+   do {                                                                       \
+      if( TA_##NAME##_OutRange( (h), &(bv), &(nv) ) != TA_SUCCESS )           \
+      {                                                                       \
+         printf( "  %s: OutRange failed\n", fname );                          \
+         return TA_STREAM_ADVANCE_SETUP_FAILED;                               \
+      }                                                                       \
+   } while( 0 )
+
+#define SF_ADV_REJECT( NAME, fname, h, call )                                 \
+   do {                                                                       \
+      int b0_, n0_, b1_, n1_;                                                 \
+      TA_RetCode rc_;                                                         \
+      SF_ADV_READ( NAME, fname, (h), b0_, n0_ );                              \
+      rc_ = (call);                                                           \
+      if( rc_ != TA_BAD_PARAM )                                               \
+      {                                                                       \
+         printf( "  %s: Update accepted a non-finite bar (retCode %d)\n",     \
+                 fname, (int)rc_ );                                           \
+         return TA_STREAM_ADVANCE_NOT_REJECTED;                               \
+      }                                                                       \
+      SF_ADV_READ( NAME, fname, (h), b1_, n1_ );                              \
+      if( b1_ != b0_ || n1_ != n0_ )                                          \
+      {                                                                       \
+         printf( "  %s: a rejected Update moved (%d,%d) -> (%d,%d)\n",        \
+                 fname, b0_, n0_, b1_, n1_ );                                 \
+         return TA_STREAM_ADVANCE_WRONG_COUNT;                                \
+      }                                                                       \
+      sfAdvRejects++;                                                         \
+   } while( 0 )
+
+#define SF_ADV_RESUME( NAME, fname, h, call )                                 \
+   do {                                                                       \
+      int b0_, n0_, b1_, n1_;                                                 \
+      TA_RetCode rc_;                                                         \
+      SF_ADV_READ( NAME, fname, (h), b0_, n0_ );                              \
+      rc_ = (call);                                                           \
+      if( rc_ != TA_SUCCESS )                                                 \
+      {                                                                       \
+         printf( "  %s: the good bar after a rejection failed (retCode %d)\n",\
+                 fname, (int)rc_ );                                           \
+         return TA_STREAM_ADVANCE_NOT_RESUMED;                                \
+      }                                                                       \
+      SF_ADV_READ( NAME, fname, (h), b1_, n1_ );                              \
+      if( b1_ != b0_ || n1_ != n0_ + 1 )                                      \
+      {                                                                       \
+         printf( "  %s: a committed Update left (%d,%d), expected (%d,%d)\n", \
+                 fname, b1_, n1_, b0_, n0_ + 1 );                             \
+         return TA_STREAM_ADVANCE_WRONG_COUNT;                                \
+      }                                                                       \
+      sfAdvResumes++;                                                         \
+   } while( 0 )
+
+/* Advance: the one call that moves the range without a bar. */
+#define SF_ADV_SKIP( NAME, fname, h )                                         \
+   do {                                                                       \
+      int b0_, n0_, b1_, n1_;                                                 \
+      TA_RetCode rc_;                                                         \
+      SF_ADV_READ( NAME, fname, (h), b0_, n0_ );                              \
+      rc_ = TA_##NAME##_Advance( (h) );                                       \
+      if( rc_ != TA_SUCCESS )                                                 \
+      {                                                                       \
+         printf( "  %s: Advance failed (retCode %d)\n",                       \
+                 fname, (int)rc_ );                                           \
+         return TA_STREAM_ADVANCE_SETUP_FAILED;                               \
+      }                                                                       \
+      SF_ADV_READ( NAME, fname, (h), b1_, n1_ );                              \
+      if( b1_ != b0_ || n1_ != n0_ + 1 )                                      \
+      {                                                                       \
+         printf( "  %s: Advance left (%d,%d), expected (%d,%d)\n",            \
+                 fname, b1_, n1_, b0_, n0_ + 1 );                             \
+         return TA_STREAM_ADVANCE_WRONG_COUNT;                                \
+      }                                                                       \
+      sfAdvSkips++;                                                           \
+   } while( 0 )
+
+/* memcmp rather than ==, so the same macro serves the int outputs. */
+#define SF_ADV_SKIP_HELD( fname, pre, post )                                  \
+   do {                                                                       \
+      if( memcmp( &(pre), &(post), sizeof(pre) ) != 0 )                       \
+      {                                                                       \
+         printf( "  %s: Value moved across Advance\n", fname );               \
+         return TA_STREAM_ADVANCE_VALUE_NOT_HELD;                             \
+      }                                                                       \
+      sfAdvSkipHolds++;                                                       \
+   } while( 0 )
+
+/* Peek advances NOTHING -- rejected or not. The retCode is asserted in the
+ * same macro so a Peek that silently accepted the bad bar cannot pass on
+ * "it moved nothing". */
+#define SF_ADV_PEEK( NAME, fname, h, call, want )                             \
+   do {                                                                       \
+      int b0_, n0_, b1_, n1_;                                                 \
+      TA_RetCode rc_;                                                         \
+      SF_ADV_READ( NAME, fname, (h), b0_, n0_ );                              \
+      rc_ = (call);                                                           \
+      if( rc_ != (want) )                                                     \
+      {                                                                       \
+         printf( "  %s: Peek answered %d, expected %d\n",                     \
+                 fname, (int)rc_, (int)(want) );                              \
+         return TA_STREAM_ADVANCE_NOT_REJECTED;                               \
+      }                                                                       \
+      SF_ADV_READ( NAME, fname, (h), b1_, n1_ );                              \
+      if( b1_ != b0_ || n1_ != n0_ )                                          \
+      {                                                                       \
+         printf( "  %s: Peek moved the range (%d,%d) -> (%d,%d)\n",           \
+                 fname, b0_, n0_, b1_, n1_ );                                 \
+         return TA_STREAM_ADVANCE_PEEK_MOVED;                                 \
+      }                                                                       \
+      sfAdvPeekStills++;                                                      \
+   } while( 0 )
+
+#define SF_ADV_HELD( fname, x )                                               \
+   do {                                                                       \
+      if( (x) != SF_ADV_CANARY )                                               \
+      {                                                                       \
+         printf( "  %s: a rejected call wrote %.17g into the output\n",       \
+                 fname, (double)(x) );                                        \
+         return TA_STREAM_ADVANCE_VALUE_MOVED;                                \
+      }                                                                       \
+      sfAdvHolds++;                                                           \
+   } while( 0 )
+
+#define SF_ADV_HELD_I( fname, x )                                             \
+   do {                                                                       \
+      if( (x) != SF_ADV_CANARY_I )                                             \
+      {                                                                       \
+         printf( "  %s: a rejected call wrote %d into the output\n",          \
+                 fname, (int)(x) );                                           \
+         return TA_STREAM_ADVANCE_VALUE_MOVED;                                \
+      }                                                                       \
+      sfAdvHolds++;                                                           \
+   } while( 0 )
+
+/* The handle is still usable: the good bar produced something, so the
+ * "untouched" assertions above are not passing because the function stopped
+ * writing at all. */
+#define SF_ADV_PRODUCED( fname, x )                                           \
+   do {                                                                       \
+      if( (x) == SF_ADV_CANARY || !isfinite( (double)(x) ) )               \
+      {                                                                       \
+         printf( "  %s: no value after the rejected bar\n", fname );          \
+         return TA_STREAM_ADVANCE_NO_VALUE;                                   \
+      }                                                                       \
+      sfAdvValues++;                                                          \
+   } while( 0 )
+
+/* SF_ADV_HELD proves only that the rejected call left the CALLER's
+ * out-parameter alone -- the call convention. Value is the only path to the
+ * held output, so it is read across the rejection too. Held bits alone would
+ * pass for an accessor that answers a constant, hence the tracking half. */
+#define SF_ADV_VALUE( fname, call )                                           \
+   do {                                                                       \
+      if( (call) != TA_SUCCESS )                                              \
+      {                                                                       \
+         printf( "  %s: Value failed\n", fname );                             \
+         return TA_STREAM_ADVANCE_SETUP_FAILED;                               \
+      }                                                                       \
+   } while( 0 )
+
+#define SF_ADV_VALUE_HELD( fname, pre, post )                                 \
+   do {                                                                       \
+      if( memcmp( &(pre), &(post), sizeof(pre) ) != 0 )                       \
+      {                                                                       \
+         printf( "  %s: Value answered %.17g after a rejected Update, "       \
+                 "held %.17g\n", fname, (double)(post), (double)(pre) );      \
+         return TA_STREAM_ADVANCE_VALUE_NOT_HELD;                             \
+      }                                                                       \
+      sfAdvValueHolds++;                                                      \
+   } while( 0 )
+
+#define SF_ADV_VALUE_TRACKS( fname, produced, post )                          \
+   do {                                                                       \
+      if( memcmp( &(produced), &(post), sizeof(produced) ) != 0 )             \
+      {                                                                       \
+         printf( "  %s: Value answered %.17g, the bar produced %.17g\n",      \
+                 fname, (double)(post), (double)(produced) );                 \
+         return TA_STREAM_ADVANCE_VALUE_NOT_HELD;                             \
+      }                                                                       \
+      sfAdvValueTracks++;                                                     \
+   } while( 0 )
+
+#define SF_ADV_VALUE_HELD_I( fname, pre, post )                               \
+   do {                                                                       \
+      if( (pre) != (post) )                                                   \
+      {                                                                       \
+         printf( "  %s: Value answered %d after a rejected Update, held %d\n",\
+                 fname, (int)(post), (int)(pre) );                            \
+         return TA_STREAM_ADVANCE_VALUE_NOT_HELD;                             \
+      }                                                                       \
+      sfAdvValueHolds++;                                                      \
+   } while( 0 )
+
+#define SF_ADV_VALUE_TRACKS_I( fname, produced, post )                        \
+   do {                                                                       \
+      if( (produced) != (post) )                                              \
+      {                                                                       \
+         printf( "  %s: Value answered %d, the bar produced %d\n",            \
+                 fname, (int)(post), (int)(produced) );                       \
+         return TA_STREAM_ADVANCE_VALUE_NOT_HELD;                             \
+      }                                                                       \
+      sfAdvValueTracks++;                                                     \
+   } while( 0 )
+
+#define SF_ADV_PRODUCED_I( fname, x )                                         \
+   do {                                                                       \
+      if( (x) == SF_ADV_CANARY_I )                                             \
+      {                                                                       \
+         printf( "  %s: no value after the rejected bar\n", fname );          \
+         return TA_STREAM_ADVANCE_NO_VALUE;                                   \
+      }                                                                       \
+      sfAdvValues++;                                                          \
+   } while( 0 )
+
+static ErrorNumber sf_advance( void )
 {
-   int warm = 40, i;
-   int b0 = -1, n0 = -1, b1 = -2, n1 = -2;
-   TA_SMA_Stream *sa = NULL;
-   double v = 0.0;
-   double bars[SF_UF_N], out[SF_UF_N];
+   int b, k, warm = 60;
+   static double periods[SF_BARS];
 
-   if( TA_SMA_Open( &sa, sfClose, warm, 10, &v ) != TA_SUCCESS )
-      return TA_STREAM_UFILL_SETUP_FAILED;
-   for( i = 0; i < SF_UF_N; i++ ) { bars[i] = sfClose[warm + i]; out[i] = SF_UF_CANARY; }
-   if( TA_StreamOutRange( sa, &b0, &n0 ) != TA_SUCCESS )
-      return TA_STREAM_UFILL_SETUP_FAILED;
+   for( k = 0; k < SF_BARS; k++ )
+      periods[k] = 5.0 + (double)( k % 11 );
 
-   SF_UF_MUST_ANSWER( "SMA", "with no handle",
-      TA_SMA_UpdateAndFill( NULL, bars, SF_UF_N, out ), TA_BAD_PARAM );
-   SF_UF_MUST_ANSWER( "SMA", "with no input",
-      TA_SMA_UpdateAndFill( sa, NULL, SF_UF_N, out ), TA_BAD_PARAM );
-   SF_UF_MUST_ANSWER( "SMA", "with no output",
-      TA_SMA_UpdateAndFill( sa, bars, SF_UF_N, NULL ), TA_BAD_PARAM );
-   SF_UF_MUST_ANSWER( "SMA", "with a negative count",
-      TA_SMA_UpdateAndFill( sa, bars, -1, out ), TA_BAD_PARAM );
-   /* The output IS the input. Safe by construction here — the step consumes bar
-    * i before output i is written — and rejected anyway, because it is the only
-    * overlap C can detect and admitting it would advertise a guarantee whose
-    * neighbour (a shifted overlap) is silent corruption. */
-   SF_UF_MUST_ANSWER( "SMA", "with the output aliasing the input",
-      TA_SMA_UpdateAndFill( sa, bars, SF_UF_N, bars ), TA_BAD_PARAM );
-   /* Zero bars is a success that does nothing: a caller closing a gap should
-    * not have to special-case an empty one. */
-   SF_UF_MUST_ANSWER( "SMA", "with a zero count",
-      TA_SMA_UpdateAndFill( sa, bars, 0, out ), TA_SUCCESS );
-
-   if( TA_StreamOutRange( sa, &b1, &n1 ) != TA_SUCCESS || b1 != b0 || n1 != n0 )
+   for( b = 0; b < SF_NBAD; b++ )
    {
-      printf( "  SMA: a refused UpdateAndFill moved the handle (%d,%d -> %d,%d)\n",
-              b0, n0, b1, n1 );
-      TA_SMA_Close( sa );
-      return TA_STREAM_UFILL_WRONG_COMMIT;
+      /* Loop tier. */
+      {
+         TA_SMA_Stream *s = NULL;
+         double seed = 0.0, v = SF_ADV_CANARY;
+         double vp = 0.0, vq = 0.0;
+         if( (sfOpenRc = TA_SMA_Open( &s, sfClose, warm, 10, &seed )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "SMA", TA_STREAM_ADVANCE_SETUP_FAILED );
+         SF_ADV_PEEK( SMA, "SMA(bad)", s, TA_SMA_Peek( s, sfBad[b], &v ), TA_BAD_PARAM );
+         SF_ADV_HELD( "SMA(peek bad)", v );
+         SF_ADV_PEEK( SMA, "SMA(good)", s, TA_SMA_Peek( s, sfClose[warm], &seed ), TA_SUCCESS );
+         SF_ADV_VALUE( "SMA", TA_SMA_Value( s, &vp ) );
+         SF_ADV_REJECT( SMA, "SMA", s, TA_SMA_Update( s, sfBad[b], &v ) );
+         SF_ADV_HELD( "SMA", v );
+         SF_ADV_VALUE( "SMA", TA_SMA_Value( s, &vq ) );
+         SF_ADV_VALUE_HELD( "SMA", vp, vq );
+         SF_ADV_RESUME( SMA, "SMA", s, TA_SMA_Update( s, sfClose[warm], &v ) );
+         SF_ADV_PRODUCED( "SMA", v );
+         SF_ADV_VALUE( "SMA", TA_SMA_Value( s, &vq ) );
+         SF_ADV_VALUE_TRACKS( "SMA", v, vq );
+         SF_ADV_SKIP( SMA, "SMA", s );
+         SF_ADV_VALUE( "SMA(skip)", TA_SMA_Value( s, &vq ) );
+         SF_ADV_SKIP_HELD( "SMA", v, vq );
+         TA_SMA_Close( s );
+      }
+      /* Dual-mode tier, three price inputs. */
+      {
+         TA_MINUS_DI_Stream *s = NULL;
+         double seed = 0.0, v = SF_ADV_CANARY;
+         double vp = 0.0, vq = 0.0;
+         if( (sfOpenRc = TA_MINUS_DI_Open( &s, sfHigh, sfLow, sfClose, warm, 14, &seed )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "MINUS_DI", TA_STREAM_ADVANCE_SETUP_FAILED );
+         SF_ADV_PEEK( MINUS_DI, "MINUS_DI(bad)", s,
+            TA_MINUS_DI_Peek( s, sfHigh[warm], sfBad[b], sfClose[warm], &v ), TA_BAD_PARAM );
+         SF_ADV_HELD( "MINUS_DI(peek bad)", v );
+         SF_ADV_PEEK( MINUS_DI, "MINUS_DI(good)", s,
+            TA_MINUS_DI_Peek( s, sfHigh[warm], sfLow[warm], sfClose[warm], &seed ), TA_SUCCESS );
+         SF_ADV_VALUE( "MINUS_DI", TA_MINUS_DI_Value( s, &vp ) );
+         SF_ADV_REJECT( MINUS_DI, "MINUS_DI", s,
+            TA_MINUS_DI_Update( s, sfHigh[warm], sfLow[warm], sfBad[b], &v ) );
+         SF_ADV_HELD( "MINUS_DI", v );
+         SF_ADV_VALUE( "MINUS_DI", TA_MINUS_DI_Value( s, &vq ) );
+         SF_ADV_VALUE_HELD( "MINUS_DI", vp, vq );
+         SF_ADV_RESUME( MINUS_DI, "MINUS_DI", s,
+            TA_MINUS_DI_Update( s, sfHigh[warm], sfLow[warm], sfClose[warm], &v ) );
+         SF_ADV_PRODUCED( "MINUS_DI", v );
+         SF_ADV_VALUE( "MINUS_DI", TA_MINUS_DI_Value( s, &vq ) );
+         SF_ADV_VALUE_TRACKS( "MINUS_DI", v, vq );
+         SF_ADV_SKIP( MINUS_DI, "MINUS_DI", s );
+         SF_ADV_VALUE( "MINUS_DI(skip)", TA_MINUS_DI_Value( s, &vq ) );
+         SF_ADV_SKIP_HELD( "MINUS_DI", v, vq );
+         TA_MINUS_DI_Close( s );
+      }
+      /* Dispatch tier, both arms: period 1 is the identity loop, which never
+       * reaches a sub-stream and carries its own copy of the advance. */
+      {
+         int p;
+         const int mp[2] = { 1, 10 };
+         for( p = 0; p < 2; p++ )
+         {
+            TA_MA_Stream *s = NULL;
+            double seed = 0.0, v = SF_ADV_CANARY;
+            double vp = 0.0, vq = 0.0;
+            if( (sfOpenRc = TA_MA_Open( &s, sfClose, warm, mp[p], TA_MAType_SMA, &seed )) != TA_SUCCESS )
+               SF_SETUP_FAILED( "MA", TA_STREAM_ADVANCE_SETUP_FAILED );
+            SF_ADV_PEEK( MA, "MA(bad)", s, TA_MA_Peek( s, sfBad[b], &v ), TA_BAD_PARAM );
+            SF_ADV_HELD( "MA(peek bad)", v );
+            SF_ADV_PEEK( MA, "MA(good)", s, TA_MA_Peek( s, sfClose[warm], &seed ), TA_SUCCESS );
+            SF_ADV_VALUE( "MA", TA_MA_Value( s, &vp ) );
+            SF_ADV_REJECT( MA, "MA", s, TA_MA_Update( s, sfBad[b], &v ) );
+            SF_ADV_HELD( "MA", v );
+            SF_ADV_VALUE( "MA", TA_MA_Value( s, &vq ) );
+            SF_ADV_VALUE_HELD( "MA", vp, vq );
+            SF_ADV_RESUME( MA, "MA", s, TA_MA_Update( s, sfClose[warm], &v ) );
+            SF_ADV_PRODUCED( "MA", v );
+            SF_ADV_VALUE( "MA", TA_MA_Value( s, &vq ) );
+            SF_ADV_VALUE_TRACKS( "MA", v, vq );
+            SF_ADV_SKIP( MA, "MA", s );
+            SF_ADV_VALUE( "MA(skip)", TA_MA_Value( s, &vq ) );
+            SF_ADV_SKIP_HELD( "MA", v, vq );
+            TA_MA_Close( s );
+         }
+      }
+      /* Period-bank tier. The poisoned slot is the PERIOD, the one that
+       * reaches an (int) cast. */
+      {
+         TA_MAVP_Stream *s = NULL;
+         double seed = 0.0, v = SF_ADV_CANARY;
+         double vp = 0.0, vq = 0.0;
+         if( (sfOpenRc = TA_MAVP_Open( &s, sfClose, periods, warm, 2, 30, TA_MAType_SMA, &seed )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "MAVP", TA_STREAM_ADVANCE_SETUP_FAILED );
+         SF_ADV_PEEK( MAVP, "MAVP(bad)", s,
+            TA_MAVP_Peek( s, sfClose[warm], sfBad[b], &v ), TA_BAD_PARAM );
+         SF_ADV_HELD( "MAVP(peek bad)", v );
+         SF_ADV_PEEK( MAVP, "MAVP(good)", s,
+            TA_MAVP_Peek( s, sfClose[warm], periods[warm], &seed ), TA_SUCCESS );
+         SF_ADV_VALUE( "MAVP", TA_MAVP_Value( s, &vp ) );
+         SF_ADV_REJECT( MAVP, "MAVP", s, TA_MAVP_Update( s, sfClose[warm], sfBad[b], &v ) );
+         SF_ADV_HELD( "MAVP", v );
+         SF_ADV_VALUE( "MAVP", TA_MAVP_Value( s, &vq ) );
+         SF_ADV_VALUE_HELD( "MAVP", vp, vq );
+         SF_ADV_RESUME( MAVP, "MAVP", s, TA_MAVP_Update( s, sfClose[warm], periods[warm], &v ) );
+         SF_ADV_PRODUCED( "MAVP", v );
+         SF_ADV_VALUE( "MAVP", TA_MAVP_Value( s, &vq ) );
+         SF_ADV_VALUE_TRACKS( "MAVP", v, vq );
+         SF_ADV_SKIP( MAVP, "MAVP", s );
+         SF_ADV_VALUE( "MAVP(skip)", TA_MAVP_Value( s, &vq ) );
+         SF_ADV_SKIP_HELD( "MAVP", v, vq );
+         TA_MAVP_Close( s );
+      }
+      /* Composed tier, three outputs: the rejection must leave all three. */
+      {
+         TA_BBANDS_Stream *s = NULL;
+         double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+         double u = SF_ADV_CANARY, m = SF_ADV_CANARY, l = SF_ADV_CANARY;
+         double up = 0.0, mp = 0.0, lp = 0.0, uq = 0.0, mq = 0.0, lq = 0.0;
+         if( (sfOpenRc = TA_BBANDS_Open( &s, sfClose, warm, 20, 2.0, 2.0, TA_MAType_SMA, &s0, &s1, &s2 )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "BBANDS", TA_STREAM_ADVANCE_SETUP_FAILED );
+         SF_ADV_PEEK( BBANDS, "BBANDS(bad)", s,
+            TA_BBANDS_Peek( s, sfBad[b], &u, &m, &l ), TA_BAD_PARAM );
+         SF_ADV_HELD( "BBANDS.upper(peek bad)",  u );
+         SF_ADV_HELD( "BBANDS.middle(peek bad)", m );
+         SF_ADV_HELD( "BBANDS.lower(peek bad)",  l );
+         SF_ADV_PEEK( BBANDS, "BBANDS(good)", s,
+            TA_BBANDS_Peek( s, sfClose[warm], &s0, &s1, &s2 ), TA_SUCCESS );
+         SF_ADV_VALUE( "BBANDS", TA_BBANDS_Value( s, &up, &mp, &lp ) );
+         SF_ADV_REJECT( BBANDS, "BBANDS", s, TA_BBANDS_Update( s, sfBad[b], &u, &m, &l ) );
+         SF_ADV_HELD( "BBANDS.upper",  u );
+         SF_ADV_HELD( "BBANDS.middle", m );
+         SF_ADV_HELD( "BBANDS.lower",  l );
+         SF_ADV_VALUE( "BBANDS", TA_BBANDS_Value( s, &uq, &mq, &lq ) );
+         SF_ADV_VALUE_HELD( "BBANDS.upper",  up, uq );
+         SF_ADV_VALUE_HELD( "BBANDS.middle", mp, mq );
+         SF_ADV_VALUE_HELD( "BBANDS.lower",  lp, lq );
+         SF_ADV_RESUME( BBANDS, "BBANDS", s, TA_BBANDS_Update( s, sfClose[warm], &u, &m, &l ) );
+         SF_ADV_PRODUCED( "BBANDS.upper",  u );
+         SF_ADV_PRODUCED( "BBANDS.middle", m );
+         SF_ADV_PRODUCED( "BBANDS.lower",  l );
+         SF_ADV_VALUE( "BBANDS", TA_BBANDS_Value( s, &uq, &mq, &lq ) );
+         SF_ADV_VALUE_TRACKS( "BBANDS.upper",  u, uq );
+         SF_ADV_VALUE_TRACKS( "BBANDS.middle", m, mq );
+         SF_ADV_VALUE_TRACKS( "BBANDS.lower",  l, lq );
+         SF_ADV_SKIP( BBANDS, "BBANDS", s );
+         SF_ADV_VALUE( "BBANDS(skip)", TA_BBANDS_Value( s, &uq, &mq, &lq ) );
+         SF_ADV_SKIP_HELD( "BBANDS.upper",  u, uq );
+         SF_ADV_SKIP_HELD( "BBANDS.middle", m, mq );
+         SF_ADV_SKIP_HELD( "BBANDS.lower",  l, lq );
+         TA_BBANDS_Close( s );
+      }
+      /* Composed, multi-output, one sub feeding the next. */
+      {
+         TA_STOCH_Stream *s = NULL;
+         double s0 = 0.0, s1 = 0.0;
+         double kv = SF_ADV_CANARY, dv = SF_ADV_CANARY;
+         double kp = 0.0, dp = 0.0, kq = 0.0, dq = 0.0;
+         if( (sfOpenRc = TA_STOCH_Open( &s, sfHigh, sfLow, sfClose, warm, 5, 3, TA_MAType_SMA, 3, TA_MAType_SMA, &s0, &s1 )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "STOCH", TA_STREAM_ADVANCE_SETUP_FAILED );
+         SF_ADV_PEEK( STOCH, "STOCH(bad)", s,
+            TA_STOCH_Peek( s, sfHigh[warm], sfBad[b], sfClose[warm], &kv, &dv ), TA_BAD_PARAM );
+         SF_ADV_HELD( "STOCH.slowK(peek bad)", kv );
+         SF_ADV_HELD( "STOCH.slowD(peek bad)", dv );
+         SF_ADV_PEEK( STOCH, "STOCH(good)", s,
+            TA_STOCH_Peek( s, sfHigh[warm], sfLow[warm], sfClose[warm], &s0, &s1 ), TA_SUCCESS );
+         SF_ADV_VALUE( "STOCH", TA_STOCH_Value( s, &kp, &dp ) );
+         SF_ADV_REJECT( STOCH, "STOCH", s,
+            TA_STOCH_Update( s, sfBad[b], sfLow[warm], sfClose[warm], &kv, &dv ) );
+         SF_ADV_HELD( "STOCH.slowK", kv );
+         SF_ADV_HELD( "STOCH.slowD", dv );
+         SF_ADV_VALUE( "STOCH", TA_STOCH_Value( s, &kq, &dq ) );
+         SF_ADV_VALUE_HELD( "STOCH.slowK", kp, kq );
+         SF_ADV_VALUE_HELD( "STOCH.slowD", dp, dq );
+         SF_ADV_RESUME( STOCH, "STOCH", s,
+            TA_STOCH_Update( s, sfHigh[warm], sfLow[warm], sfClose[warm], &kv, &dv ) );
+         SF_ADV_PRODUCED( "STOCH.slowK", kv );
+         SF_ADV_PRODUCED( "STOCH.slowD", dv );
+         SF_ADV_VALUE( "STOCH", TA_STOCH_Value( s, &kq, &dq ) );
+         SF_ADV_VALUE_TRACKS( "STOCH.slowK", kv, kq );
+         SF_ADV_VALUE_TRACKS( "STOCH.slowD", dv, dq );
+         SF_ADV_SKIP( STOCH, "STOCH", s );
+         SF_ADV_VALUE( "STOCH(skip)", TA_STOCH_Value( s, &kq, &dq ) );
+         SF_ADV_SKIP_HELD( "STOCH.slowK", kv, kq );
+         SF_ADV_SKIP_HELD( "STOCH.slowD", dv, dq );
+         TA_STOCH_Close( s );
+      }
+      /* Integer output over four price inputs. */
+      {
+         TA_CDLDOJI_Stream *s = NULL;
+         int seed = 0, v = SF_ADV_CANARY_I;
+         int vp = 0, vq = 0;
+         if( (sfOpenRc = TA_CDLDOJI_Open( &s, sfOpen, sfHigh, sfLow, sfClose, warm, &seed )) != TA_SUCCESS )
+            SF_SETUP_FAILED( "CDLDOJI", TA_STREAM_ADVANCE_SETUP_FAILED );
+         SF_ADV_PEEK( CDLDOJI, "CDLDOJI(bad)", s,
+            TA_CDLDOJI_Peek( s, sfOpen[warm], sfHigh[warm], sfLow[warm], sfBad[b], &v ), TA_BAD_PARAM );
+         SF_ADV_HELD_I( "CDLDOJI(peek bad)", v );
+         SF_ADV_PEEK( CDLDOJI, "CDLDOJI(good)", s,
+            TA_CDLDOJI_Peek( s, sfOpen[warm], sfHigh[warm], sfLow[warm], sfClose[warm], &seed ), TA_SUCCESS );
+         SF_ADV_VALUE( "CDLDOJI", TA_CDLDOJI_Value( s, &vp ) );
+         SF_ADV_REJECT( CDLDOJI, "CDLDOJI", s,
+            TA_CDLDOJI_Update( s, sfOpen[warm], sfHigh[warm], sfBad[b], sfClose[warm], &v ) );
+         SF_ADV_HELD_I( "CDLDOJI", v );
+         SF_ADV_VALUE( "CDLDOJI", TA_CDLDOJI_Value( s, &vq ) );
+         SF_ADV_VALUE_HELD_I( "CDLDOJI", vp, vq );
+         /* A doji, so the good bar's value is nonzero and distinguishable from
+          * "the slot was never written". */
+         SF_ADV_RESUME( CDLDOJI, "CDLDOJI", s,
+            TA_CDLDOJI_Update( s, sfClose[warm], sfHigh[warm], sfLow[warm], sfClose[warm], &v ) );
+         SF_ADV_PRODUCED_I( "CDLDOJI", v );
+         SF_ADV_VALUE( "CDLDOJI", TA_CDLDOJI_Value( s, &vq ) );
+         SF_ADV_VALUE_TRACKS_I( "CDLDOJI", v, vq );
+         SF_ADV_SKIP( CDLDOJI, "CDLDOJI", s );
+         SF_ADV_VALUE( "CDLDOJI(skip)", TA_CDLDOJI_Value( s, &vq ) );
+         SF_ADV_SKIP_HELD( "CDLDOJI", v, vq );
+         TA_CDLDOJI_Close( s );
+      }
    }
-   sfUfCommits++;
-   for( i = 0; i < SF_UF_N; i++ ) SF_UF_UNTOUCHED( "SMA", out[i], SF_UF_CANARY );
-   /* Control: the same call with valid arguments succeeds and advances by every
-    * bar it was handed -- so the refusals above cannot be passing because
-    * UpdateAndFill refuses everything. */
-   SF_UF_MUST_ANSWER( "SMA", "with valid arguments",
-      TA_SMA_UpdateAndFill( sa, bars, SF_UF_N, out ), TA_SUCCESS );
-   if( TA_StreamOutRange( sa, &b1, &n1 ) != TA_SUCCESS || n1 != n0 + SF_UF_N )
+
+   /* The two arms the tier loop above cannot reach. One handle covers the
+    * corpus: every Advance body comes from one emitter, and
+    * out_range_advance_suite pins the NULL rejection and the ceiling in all of
+    * them. */
+   if( TA_SMA_Advance( NULL ) != TA_BAD_PARAM )
    {
-      printf( "  SMA: UpdateAndFill committed %d bars, expected %d\n", n1 - n0, SF_UF_N );
-      TA_SMA_Close( sa );
-      return TA_STREAM_UFILL_WRONG_COMMIT;
+      printf( "  TA_SMA_Advance(NULL) was not TA_BAD_PARAM\n" );
+      return TA_STREAM_ADVANCE_NOT_REJECTED;
    }
-   sfUfCommits++;
-   TA_SMA_Close( sa );
+   sfAdvNullRejects++;
+
+   /* Rule rU4, which no feed reaches: TA_INDEX_MAX is 100 million bars, and
+    * Advance is the only call that moves the count without O(period) work.
+    *
+    * The ceiling is on the BAR -- outRangeBegIdx + outRangeCount -- not on the
+    * count, so the trip count comes from the range the opener reported. An
+    * Advance that refuses early fails inside the loop; one that never refuses
+    * fails right after it. */
+   {
+      TA_SMA_Stream *s = NULL;
+      double seed = 0.0, v = SF_ADV_CANARY;
+      int b0, n0, b1, n1;
+      if( (sfOpenRc = TA_SMA_Open( &s, sfClose, warm, 10, &seed )) != TA_SUCCESS )
+         SF_SETUP_FAILED( "SMA(ceiling)", TA_STREAM_ADVANCE_SETUP_FAILED );
+      SF_ADV_READ( SMA, "SMA(ceiling)", s, b0, n0 );
+      for( k = b0 + n0; k <= TA_INDEX_MAX; k++ )
+      {
+         if( TA_SMA_Advance( s ) != TA_SUCCESS )
+         {
+            printf( "  SMA(ceiling): Advance refused bar %d, inside the domain\n", k );
+            TA_SMA_Close( s );
+            return TA_STREAM_ADVANCE_WRONG_COUNT;
+         }
+      }
+      SF_ADV_READ( SMA, "SMA(ceiling)", s, b1, n1 );
+      if( b1 != b0 || b1 + n1 != TA_INDEX_MAX + 1 )
+      {
+         printf( "  SMA(ceiling): the last bar counted was %d, expected %d\n",
+                 b1 + n1 - 1, TA_INDEX_MAX );
+         TA_SMA_Close( s );
+         return TA_STREAM_ADVANCE_WRONG_COUNT;
+      }
+      sfAdvCeilings++;
+
+      /* Past it, every call that would count a bar answers the same code.
+       * Terminal, unlike the non-finite rejection above: the repeat proves no
+       * call clears it. Peek is exempt and must still answer. */
+      if( TA_SMA_Advance( s ) != TA_OUT_OF_RANGE_END_INDEX ||
+          TA_SMA_Update( s, sfClose[warm], &v ) != TA_OUT_OF_RANGE_END_INDEX ||
+          TA_SMA_Advance( s ) != TA_OUT_OF_RANGE_END_INDEX )
+      {
+         printf( "  SMA(ceiling): a call past TA_INDEX_MAX was not refused\n" );
+         TA_SMA_Close( s );
+         return TA_STREAM_ADVANCE_NOT_REJECTED;
+      }
+      /* Its own compare, not SF_ADV_HELD's: that one feeds rU3's floor, and a new
+       * axis borrowing an old counter lets the old axis shrink by one. Read
+       * before the Peek below, which legitimately writes the slot. */
+      if( v != SF_ADV_CANARY )
+      {
+         printf( "  SMA(ceiling): a refused Update wrote %.17g into the output\n", v );
+         TA_SMA_Close( s );
+         return TA_STREAM_ADVANCE_VALUE_MOVED;
+      }
+      if( TA_SMA_Peek( s, sfClose[warm], &v ) != TA_SUCCESS )
+      {
+         printf( "  SMA(ceiling): Peek was refused; it counts no bar\n" );
+         TA_SMA_Close( s );
+         return TA_STREAM_ADVANCE_NOT_REJECTED;
+      }
+      sfAdvCeilingRejects++;
+
+      SF_ADV_READ( SMA, "SMA(ceiling)", s, b0, n0 );
+      TA_SMA_Close( s );
+      if( b0 != b1 || n0 != n1 )
+      {
+         printf( "  SMA(ceiling): a refused call moved (%d,%d) -> (%d,%d)\n",
+                 b1, n1, b0, n0 );
+         return TA_STREAM_ADVANCE_WRONG_COUNT;
+      }
+      sfAdvCeilingHolds++;
+   }
+   return TA_TEST_PASS;
+}
+
+/* ---- (e) absent arguments at the handle calls ---------------------------- */
+
+static int sfNullCloses;    /* TA_<N>_Close(NULL) */
+static int sfNullRejects;   /* a NULL handle or required out-pointer: TA_BAD_PARAM */
+static int sfNullHolds;     /* and nothing written through the other pointers */
+static int sfNullOriginals; /* the handle those calls named, unmoved */
+
+#define SF_NULL_CLOSE_ALL                                                     \
+   do { TA_SMA_Close( s ); TA_SMA_Close( twin );                              \
+        TA_BBANDS_Close( bb ); TA_MAMA_Close( mm ); } while(0)
+
+#define SF_NULL_REJECT( what, call )                                          \
+   do {                                                                       \
+      if( (call) != TA_BAD_PARAM )                                            \
+      {                                                                       \
+         printf( "  %s was not TA_BAD_PARAM\n", what );                       \
+         SF_NULL_CLOSE_ALL;                                                   \
+         return TA_STREAM_NULL_NOT_REJECTED;                                  \
+      }                                                                       \
+      sfNullRejects++;                                                        \
+   } while(0)
+
+#define SF_NULL_HELD( what, cond )                                            \
+   do {                                                                       \
+      if( !(cond) )                                                           \
+      {                                                                       \
+         printf( "  %s: a rejected call left the wrong value behind\n", what );   \
+         SF_NULL_CLOSE_ALL;                                                   \
+         return TA_STREAM_NULL_WROTE;                                         \
+      }                                                                       \
+      sfNullHolds++;                                                          \
+   } while(0)
+
+/* One single-output handle and two multi-output ones. Close has more bodies
+ * than that, hence the wider list below. A rejected call on the SMA handle that did
+ * act would show on its twin at the end, so the order of the probes does not
+ * matter. */
+static ErrorNumber sf_null_arguments( void )
+{
+   TA_SMA_Stream *s = NULL, *twin = NULL, *c = NULL;
+   TA_BBANDS_Stream *bb = NULL;
+   TA_MAMA_Stream *mm = NULL;
+   double seed = 0.0, v, v0 = 0.0, v1 = 0.0, va = 0.0, vb = 0.0;
+   double u0, u1, u2, m, f;
+   int b, n, b0 = 0, n0 = 0, b1 = 0, n1 = 0, mb0 = 0, mn0 = 0, mb1 = 0, mn1 = 0;
+   const int warm = 60;
+
+   /* First, because every failure path below closes handles that may be NULL. */
+   if( TA_SMA_Close( NULL ) != TA_SUCCESS || TA_BBANDS_Close( NULL ) != TA_SUCCESS ||
+       TA_MAMA_Close( NULL ) != TA_SUCCESS || TA_ATR_Close( NULL ) != TA_SUCCESS ||
+       TA_MA_Close( NULL ) != TA_SUCCESS || TA_MAVP_Close( NULL ) != TA_SUCCESS )
+   {
+      printf( "  Close(NULL) was not TA_SUCCESS\n" );
+      return TA_STREAM_NULL_CLOSE_FAILED;
+   }
+   sfNullCloses += 6;
+
+   if( (sfOpenRc = TA_SMA_Open( &s, sfClose, warm, 10, &seed )) != TA_SUCCESS ||
+       (sfOpenRc = TA_SMA_Open( &twin, sfClose, warm, 10, &seed )) != TA_SUCCESS ||
+       (sfOpenRc = TA_BBANDS_Open( &bb, sfClose, warm, 20, 2.0, 2.0, TA_MAType_SMA, &u0, &u1, &u2 )) != TA_SUCCESS ||
+       (sfOpenRc = TA_MAMA_Open( &mm, sfClose, warm, 0.5, 0.05, &m, &f )) != TA_SUCCESS ||
+       (sfOpenRc = TA_MAMA_OutRange( mm, &mb0, &mn0 )) != TA_SUCCESS ||
+       (sfOpenRc = TA_SMA_Value( s, &v0 )) != TA_SUCCESS ||
+       (sfOpenRc = TA_SMA_OutRange( s, &b0, &n0 )) != TA_SUCCESS )
+   {
+      SF_NULL_CLOSE_ALL;
+      SF_SETUP_FAILED( "null arguments", TA_STREAM_NULL_SETUP_FAILED );
+   }
+
+   v = SF_ADV_CANARY;
+   SF_NULL_REJECT( "TA_SMA_Update(NULL)",      TA_SMA_Update( NULL, sfClose[warm], &v ) );
+   SF_NULL_REJECT( "TA_SMA_Peek(NULL)",        TA_SMA_Peek( NULL, sfClose[warm], &v ) );
+   SF_NULL_REJECT( "TA_SMA_Value(NULL)",       TA_SMA_Value( NULL, &v ) );
+   SF_NULL_HELD( "SMA", v == SF_ADV_CANARY );
+   SF_NULL_REJECT( "TA_SMA_Update(out NULL)",  TA_SMA_Update( s, sfClose[warm], NULL ) );
+   SF_NULL_REJECT( "TA_SMA_Peek(out NULL)",    TA_SMA_Peek( s, sfClose[warm], NULL ) );
+   SF_NULL_REJECT( "TA_SMA_Value(out NULL)",   TA_SMA_Value( s, NULL ) );
+
+   b = n = SF_ADV_CANARY_I;
+   SF_NULL_REJECT( "TA_SMA_OutRange(NULL)",        TA_SMA_OutRange( NULL, &b, &n ) );
+   SF_NULL_REJECT( "TA_SMA_OutRange(begIdx NULL)", TA_SMA_OutRange( s, NULL, &n ) );
+   SF_NULL_REJECT( "TA_SMA_OutRange(count NULL)",  TA_SMA_OutRange( s, &b, NULL ) );
+   SF_NULL_HELD( "SMA OutRange", b == SF_ADV_CANARY_I && n == SF_ADV_CANARY_I );
+
+   SF_NULL_REJECT( "TA_SMA_Clone(clone NULL)", TA_SMA_Clone( s, NULL ) );
+   c = twin;   /* any non-NULL value: a failed Clone must not leave it standing */
+   SF_NULL_REJECT( "TA_SMA_Clone(NULL)",       TA_SMA_Clone( NULL, &c ) );
+   SF_NULL_HELD( "SMA Clone (*clone must come back NULL)", c == NULL );
+
+   u0 = u1 = u2 = SF_ADV_CANARY;
+   SF_NULL_REJECT( "TA_BBANDS_Value(NULL)",        TA_BBANDS_Value( NULL, &u0, &u1, &u2 ) );
+   SF_NULL_REJECT( "TA_BBANDS_Value(upper NULL)",  TA_BBANDS_Value( bb, NULL, &u1, &u2 ) );
+   SF_NULL_REJECT( "TA_BBANDS_Value(middle NULL)", TA_BBANDS_Value( bb, &u0, NULL, &u2 ) );
+   SF_NULL_REJECT( "TA_BBANDS_Value(lower NULL)",  TA_BBANDS_Value( bb, &u0, &u1, NULL ) );
+   SF_NULL_HELD( "BBANDS", u0 == SF_ADV_CANARY && u1 == SF_ADV_CANARY && u2 == SF_ADV_CANARY );
+
+   m = f = SF_ADV_CANARY;
+   SF_NULL_REJECT( "TA_MAMA_Value(outMAMA NULL)",  TA_MAMA_Value( mm, NULL, &f ) );
+   SF_NULL_REJECT( "TA_MAMA_Value(outFAMA NULL)",  TA_MAMA_Value( mm, &m, NULL ) );
+   SF_NULL_REJECT( "TA_MAMA_Update(outMAMA NULL)", TA_MAMA_Update( mm, sfClose[warm], NULL, &f ) );
+   SF_NULL_REJECT( "TA_MAMA_Update(outFAMA NULL)", TA_MAMA_Update( mm, sfClose[warm], &m, NULL ) );
+   SF_NULL_REJECT( "TA_MAMA_Peek(outFAMA NULL)",   TA_MAMA_Peek( mm, sfClose[warm], &m, NULL ) );
+   SF_NULL_HELD( "MAMA", m == SF_ADV_CANARY && f == SF_ADV_CANARY );
+   SF_NULL_HELD( "MAMA OutRange (a rejected Update counts no bar)",
+                 TA_MAMA_OutRange( mm, &mb1, &mn1 ) == TA_SUCCESS && mb1 == mb0 && mn1 == mn0 );
+
+   if( TA_SMA_Value( s, &v1 ) != TA_SUCCESS || TA_SMA_OutRange( s, &b1, &n1 ) != TA_SUCCESS ||
+       memcmp( &v0, &v1, sizeof(v0) ) != 0 || b0 != b1 || n0 != n1 ||
+       TA_SMA_Update( s, sfClose[warm], &va ) != TA_SUCCESS ||
+       TA_SMA_Update( twin, sfClose[warm], &vb ) != TA_SUCCESS ||
+       memcmp( &va, &vb, sizeof(va) ) != 0 )
+   {
+      printf( "  SMA: the rejected calls moved the handle they named\n" );
+      SF_NULL_CLOSE_ALL;
+      return TA_STREAM_NULL_ORIGINAL_MOVED;
+   }
+   sfNullOriginals++;
+
+   SF_NULL_CLOSE_ALL;
    return TA_TEST_PASS;
 }
 
@@ -796,11 +1143,17 @@ ErrorNumber test_func_stream_finite( TA_History *history )
     * every tier's warm-up, and values it can poison in place. */
    (void)history;
 
-   printf( "Testing streaming non-finite input rejection\n" );
+   /* Every opener below is sized for unstable period 0. */
+   TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 0 );
 
    sf_build_series();
    sfBarRejects = sfStateHolds = sfParamRejects = 0;
-   sfUfRejects = sfUfCommits = sfUfValues = sfUfCanaries = sfUfGuards = 0;
+   sfAdvRejects = sfAdvHolds = sfAdvResumes = sfAdvValues = sfAdvPeekStills = 0;
+   sfAdvValueHolds = sfAdvValueTracks = 0;
+   sfAdvSkips = sfAdvSkipHolds = 0;
+   sfAdvNullRejects = 0;
+   sfAdvCeilings = sfAdvCeilingRejects = sfAdvCeilingHolds = 0;
+   sfNullCloses = sfNullRejects = sfNullHolds = sfNullOriginals = 0;
 
    if( ( errNb = sf_sma()       ) != TA_TEST_PASS ) return errNb;
    if( ( errNb = sf_minus_di()  ) != TA_TEST_PASS ) return errNb;
@@ -810,20 +1163,8 @@ ErrorNumber test_func_stream_finite( TA_History *history )
    if( ( errNb = sf_stoch()     ) != TA_TEST_PASS ) return errNb;
    if( ( errNb = sf_cdldoji()   ) != TA_TEST_PASS ) return errNb;
 
-   if( ( errNb = sf_uf_sma()     ) != TA_TEST_PASS ) return errNb;
-   if( ( errNb = sf_uf_bbands()  ) != TA_TEST_PASS ) return errNb;
-   if( ( errNb = sf_uf_cdldoji() ) != TA_TEST_PASS ) return errNb;
-   if( ( errNb = sf_uf_ma()      ) != TA_TEST_PASS ) return errNb;
-   if( ( errNb = sf_uf_mavp()    ) != TA_TEST_PASS ) return errNb;
-   if( ( errNb = sf_uf_guards()  ) != TA_TEST_PASS ) return errNb;
-
-   printf( "  Streaming finite-input gate: %d bar rejection(s), "
-           "%d state-unchanged compare(s), %d NaN-parameter rejection(s)\n",
-           sfBarRejects, sfStateHolds, sfParamRejects );
-   printf( "  UpdateAndFill partial-commit gate: %d rejection(s), %d range "
-           "compare(s), %d value compare(s), %d untouched slot(s), "
-           "%d argument answer(s)\n",
-           sfUfRejects, sfUfCommits, sfUfValues, sfUfCanaries, sfUfGuards );
+   if( ( errNb = sf_advance()    ) != TA_TEST_PASS ) return errNb;
+   if( ( errNb = sf_null_arguments() ) != TA_TEST_PASS ) return errNb;
 
    /* Non-vacuity. The floors are literal, not derived from the loops above: a
     * count computed from the trip count moves with it, and would let half the
@@ -833,12 +1174,24 @@ ErrorNumber test_func_stream_finite( TA_History *history )
       printf( "  Failed: the gate ran fewer checks than it was written with\n" );
       return TA_STREAM_FINITE_VACUOUS;
    }
-   if( sfUfRejects < 18 || sfUfCommits < 23 || sfUfValues < 72 ||
-       sfUfCanaries < 78 || sfUfGuards < 7 )
+   if( sfAdvRejects < 24 || sfAdvHolds < 66 || sfAdvResumes < 24 ||
+       sfAdvValues < 33 || sfAdvPeekStills < 48 ||
+       sfAdvValueHolds < 33 || sfAdvValueTracks < 33 ||
+       sfAdvSkips < 24 || sfAdvSkipHolds < 33 ||
+       sfAdvNullRejects < 1 || sfAdvCeilings < 1 ||
+       sfAdvCeilingRejects < 1 || sfAdvCeilingHolds < 1 )
    {
-      printf( "  Failed: the UpdateAndFill gate ran fewer checks than it was "
-              "written with\n" );
-      return TA_STREAM_UFILL_VACUOUS;
+      printf( "  Failed: the rejected-Update advance gate ran fewer checks "
+              "than it was written with\n" );
+      return TA_STREAM_ADVANCE_VACUOUS;
+   }
+
+   if( sfNullCloses < 6 || sfNullRejects < 20 || sfNullHolds < 6 ||
+       sfNullOriginals < 1 )
+   {
+      printf( "  Failed: the absent-argument gate ran fewer checks than it "
+              "was written with\n" );
+      return TA_STREAM_NULL_VACUOUS;
    }
 
    return TA_TEST_PASS;

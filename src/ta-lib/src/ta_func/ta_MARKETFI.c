@@ -63,6 +63,13 @@ TA_LIB_API int TA_MARKETFI_Lookback( void )
    return 0;
 }
 
+TA_LIB_API int TA_MARKETFI_DisplayShift( int outputIdx )
+{
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
+}
+
 TA_LIB_API TA_RetCode TA_MARKETFI( int    startIdx,
                                    int    endIdx,
                                    const double inHigh[],
@@ -75,9 +82,9 @@ TA_LIB_API TA_RetCode TA_MARKETFI( int    startIdx,
    int outIdx;
    int i;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inHigh )
@@ -118,13 +125,7 @@ TA_LIB_API TA_RetCode TA_MARKETFI( int    startIdx,
        * unbounded volume scale. Same reasoning as the prevClose guard in
        * ta_codegen/input/nvi/nvi.c.
        */
-      if( inVolume[i] != 0.0 )
-      {
-         outReal[outIdx++] = (inHigh[i] - inLow[i]) / inVolume[i];
-      } else 
-      {
-         outReal[outIdx++] = 0.0;
-      }
+      outReal[outIdx++] = ((inVolume[i] != 0.0) ? ((inHigh[i] - inLow[i]) / inVolume[i]) : (0.0));
    }
    *outBegIdx= startIdx;
    *outNBElement= outIdx;
@@ -143,9 +144,9 @@ TA_RetCode TA_S_MARKETFI( int    startIdx,
    int outIdx;
    int i;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inHigh )
@@ -162,13 +163,7 @@ TA_RetCode TA_S_MARKETFI( int    startIdx,
    outIdx = 0;
    for( i = startIdx; i <= endIdx; i += 1 )
    {
-      if( (double)inVolume[i] != 0.0 )
-      {
-         outReal[outIdx++] = ((double)inHigh[i] - (double)inLow[i]) / (double)inVolume[i];
-      } else 
-      {
-         outReal[outIdx++] = 0.0;
-      }
+      outReal[outIdx++] = (((double)inVolume[i] != 0.0) ? (((double)inHigh[i] - (double)inLow[i]) / (double)inVolume[i]) : (0.0));
    }
    *outBegIdx= startIdx;
    *outNBElement= outIdx;
@@ -178,16 +173,16 @@ TA_RetCode TA_S_MARKETFI( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_MARKETFI_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_MARKETFI_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_MARKETFI_Value). */
+   double cur_outReal;
 };
 
 /* Private function, not in public API. */
 static void TA_MARKETFI_StepImpl( struct TA_MARKETFI_Stream *sp, double inHigh, double inLow, double inVolume, double *outReal )
 {
-   (void)sp;
    /* A zero-volume bar would divide by zero. Neither reference guards
     * it -- they emit +/-Inf, or NaN when the range is zero too -- but
     * issue #112 settled that a successful call never emits NaN or Inf,
@@ -205,31 +200,15 @@ static void TA_MARKETFI_StepImpl( struct TA_MARKETFI_Stream *sp, double inHigh, 
    {
       *outReal= 0.0;
    }
+   sp->cur_outReal = *outReal;
 }
 
-static TA_RetCode TA_MARKETFI_OpenImpl( struct TA_MARKETFI_Stream **stream, const double inHigh[], const double inLow[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_MARKETFI_OpenBody( struct TA_MARKETFI_Stream **stream, const double inHigh[], const double inLow[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_MARKETFI_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inHigh || !inLow || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int outIdx;
@@ -261,13 +240,7 @@ static TA_RetCode TA_MARKETFI_OpenImpl( struct TA_MARKETFI_Stream **stream, cons
           * unbounded volume scale. Same reasoning as the prevClose guard in
           * ta_codegen/input/nvi/nvi.c.
           */
-         if( inVolume[i] != 0.0 )
-         {
-            outReal[outIdx++ * outStride] = (inHigh[i] - inLow[i]) / inVolume[i];
-         } else 
-         {
-            outReal[outIdx++ * outStride] = 0.0;
-         }
+         outReal[outIdx++ * outStride] = ((inVolume[i] != 0.0) ? ((inHigh[i] - inLow[i]) / inVolume[i]) : (0.0));
       }
       *outBegIdx= startIdx;
       *outNBElement= outIdx;
@@ -278,21 +251,59 @@ static TA_RetCode TA_MARKETFI_OpenImpl( struct TA_MARKETFI_Stream **stream, cons
       memset( sp, 0, sizeof(*sp) );
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_MARKETFI_OpenFillFrame( struct TA_MARKETFI_Stream **stream, const double inHigh[], const double inLow[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_MARKETFI_OpenBody( stream, inHigh, inLow, inVolume, startIdx, historyLen, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_MARKETFI_OpenSinkFrame( struct TA_MARKETFI_Stream **stream, const double inHigh[], const double inLow[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_MARKETFI_OpenBody( stream, inHigh, inLow, inVolume, startIdx, historyLen, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_MARKETFI_OpenImpl( struct TA_MARKETFI_Stream **stream, const double inHigh[], const double inLow[], const double inVolume[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inHigh || !inLow || !inVolume || !outReal ) return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_MARKETFI_OpenFillFrame( stream, inHigh, inLow, inVolume, startIdx, historyLen, outBegIdx, outNBElement, outReal ) : TA_MARKETFI_OpenSinkFrame( stream, inHigh, inLow, inVolume, startIdx, historyLen, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
 TA_RetCode TA_MARKETFI_OpenInternal( struct TA_MARKETFI_Stream **stream, const double inHigh[], const double inLow[], const double inVolume[], int startIdx, int historyLen, double *outReal )
 {
    TA_RetCode retCode;
+   int begIdx;
    int dummyBegIdx = 0;
    int dummyNBElement = 0;
    double sink_outReal = 0.0;
-   retCode = TA_MARKETFI_OpenImpl( stream, inHigh, inLow, inVolume, startIdx, historyLen, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   retCode = TA_MARKETFI_OpenImpl( stream, inHigh, inLow, inVolume, startIdx + 1 < historyLen ? historyLen - 1 : startIdx, historyLen, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
    if( retCode == TA_SUCCESS )
    {
+      begIdx = TA_MARKETFI_Lookback(  );
+      if( begIdx < startIdx ) begIdx = startIdx;
+      (*stream)->outRangeBegIdx = begIdx;
+      (*stream)->outRangeCount = historyLen - begIdx;
       *outReal = sink_outReal;
    }
    return retCode;
@@ -302,8 +313,7 @@ TA_LIB_API TA_RetCode TA_MARKETFI_Open( TA_MARKETFI_Stream **stream, const doubl
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inVolume || !outReal ) return TA_BAD_PARAM;
    return TA_MARKETFI_OpenInternal( stream, inHigh, inLow, inVolume, 0, historyLen, outReal );
 }
@@ -312,8 +322,7 @@ TA_LIB_API TA_RetCode TA_MARKETFI_OpenAndFill( TA_MARKETFI_Stream **stream, cons
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inVolume || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
    return TA_MARKETFI_OpenAndFillInternal( stream, inHigh, inLow, inVolume, 0, historyLen, outBegIdx, outNBElement, outReal );
@@ -327,36 +336,36 @@ TA_RetCode TA_MARKETFI_OpenAndFillInternal( struct TA_MARKETFI_Stream **stream, 
 
 TA_LIB_API TA_RetCode TA_MARKETFI_Update( TA_MARKETFI_Stream *stream, double inHigh, double inLow, double inVolume, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
    TA_MARKETFI_StepImpl( stream, inHigh, inLow, inVolume, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_MARKETFI_Peek( const TA_MARKETFI_Stream *stream, double inHigh, double inLow, double inVolume, double *outReal )
 {
-   struct TA_MARKETFI_Stream scratch;
-
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_MARKETFI_StepImpl( &scratch, inHigh, inLow, inVolume, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_MARKETFI_UpdateAndFill( TA_MARKETFI_Stream *stream, const double inHigh[], const double inLow[], const double inVolume[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inHigh || !inLow || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   /* A zero-volume bar would divide by zero. Neither reference guards
+    * it -- they emit +/-Inf, or NaN when the range is zero too -- but
+    * issue #112 settled that a successful call never emits NaN or Inf,
+    * so an untraded bar facilitated no movement and reports 0.
+    *
+    * The comparison is an exact != 0.0 rather than TA_IS_ZERO, whose
+    * 1e-14 band is an absolute threshold and meaningless against an
+    * unbounded volume scale. Same reasoning as the prevClose guard in
+    * ta_codegen/input/nvi/nvi.c.
+    */
+   if( inVolume != 0.0 )
    {
-      if( !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inVolume[i] ) ) return TA_BAD_PARAM;
-      TA_MARKETFI_StepImpl( stream, inHigh[i], inLow[i], inVolume[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      *outReal= (inHigh - inLow) / inVolume;
+   } else 
+   {
+      *outReal= 0.0;
    }
    return TA_SUCCESS;
 }
@@ -364,6 +373,44 @@ TA_LIB_API TA_RetCode TA_MARKETFI_UpdateAndFill( TA_MARKETFI_Stream *stream, con
 TA_LIB_API TA_RetCode TA_MARKETFI_Close( TA_MARKETFI_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MARKETFI_Value( const TA_MARKETFI_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MARKETFI_OutRange( const TA_MARKETFI_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MARKETFI_Advance( TA_MARKETFI_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MARKETFI_Clone( const TA_MARKETFI_Stream *stream, TA_MARKETFI_Stream **clone )
+{
+   struct TA_MARKETFI_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_MARKETFI_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

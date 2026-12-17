@@ -39,6 +39,9 @@
 #include "ta_def_ui.h"
 
 /* WAD BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_WAD_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
 static const TA_InputParameterInfo    *TA_WAD_Inputs[]    =
 {
   &TA_DEF_UI_Input_Price_HLC,
@@ -47,7 +50,7 @@ static const TA_InputParameterInfo    *TA_WAD_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_WAD_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_WAD_Default,
   NULL
 };
 
@@ -60,6 +63,101 @@ DEF_FUNCTION( WAD,
               TA_FUNC_FLG_STREAM | TA_FUNC_FLG_PATH_DEP
              );
 /* WAD END */
+
+/* WAVETREND BEGIN */
+static const TA_IntegerRange TA_DEF_WAVETREND_ChannelPeriod =
+{
+   2,
+   100000,
+   2,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_WAVETREND_ChannelPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInChannelPeriod",
+   0,
+
+   "Channel Period",
+   (const void *)&TA_DEF_WAVETREND_ChannelPeriod,
+   10,
+   "Period of the price channel, used by both the average and the deviation",
+
+   NULL
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_WAVETREND_AveragePeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInAveragePeriod",
+   0,
+
+   "Average Period",
+   (const void *)&TA_DEF_TimePeriod_Positive,
+   21,
+   "Smoothing for the oscillator line",
+
+   NULL
+};
+
+static const TA_IntegerRange TA_DEF_WAVETREND_SignalPeriod =
+{
+   1,
+   100000,
+   1,
+   50,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_WAVETREND_SignalPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInSignalPeriod",
+   0,
+
+   "Signal Period",
+   (const void *)&TA_DEF_WAVETREND_SignalPeriod,
+   4,
+   "Simple average of the oscillator line, making the signal line",
+
+   NULL
+};
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_WAVETREND_outWT1 =
+                               { TA_Output_Real, "outWT1", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_WAVETREND_outWT2 =
+                               { TA_Output_Real, "outWT2", TA_OUT_DASH_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
+static const TA_InputParameterInfo    *TA_WAVETREND_Inputs[]    =
+{
+  &TA_DEF_UI_Input_Price_HLC,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_WAVETREND_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real_WAVETREND_outWT1,
+  &TA_DEF_UI_Output_Real_WAVETREND_outWT2,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_WAVETREND_OptInputs[] =
+{ &TA_DEF_UI_D_WAVETREND_ChannelPeriod,
+  &TA_DEF_UI_D_WAVETREND_AveragePeriod,
+  &TA_DEF_UI_D_WAVETREND_SignalPeriod,
+  NULL
+};
+
+DEF_FUNCTION_ATTRIBUTES( WAVETREND,
+                         TA_GroupId_MomentumIndicators,
+                         "WaveTrend Oscillator",
+                         TA_FUNC_FLG_STREAM,
+                         "{\"outputs\":{\"outWT1\":{\"levels\":[-60,-53,53,60]}}}"
+                       );
+/* WAVETREND END */
 
 /* WCLPRICE BEGIN */
 static const TA_InputParameterInfo    *TA_WCLPRICE_Inputs[]    =
@@ -85,6 +183,9 @@ DEF_FUNCTION( WCLPRICE,
 /* WCLPRICE END */
 
 /* WILLR BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_WILLR_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_NEGATIVE };
+
 static const TA_InputParameterInfo    *TA_WILLR_Inputs[]    =
 {
   &TA_DEF_UI_Input_Price_HLC,
@@ -93,7 +194,7 @@ static const TA_InputParameterInfo    *TA_WILLR_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_WILLR_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_WILLR_Default,
   NULL
 };
 
@@ -102,11 +203,12 @@ static const TA_OptInputParameterInfo *TA_WILLR_OptInputs[] =
   NULL
 };
 
-DEF_FUNCTION( WILLR,
-              TA_GroupId_MomentumIndicators,
-              "Williams' %R",
-              TA_FUNC_FLG_STREAM
-             );
+DEF_FUNCTION_ATTRIBUTES( WILLR,
+                         TA_GroupId_MomentumIndicators,
+                         "Williams' %R",
+                         TA_FUNC_FLG_STREAM,
+                         "{\"outputs\":{\"outReal\":{\"levels\":[-80,-20]}}}"
+                       );
 /* WILLR END */
 
 /* WMA BEGIN */
@@ -141,6 +243,7 @@ DEF_FUNCTION( WMA,
 const TA_FuncDef *TA_DEF_TableW[] =
 {
    ADD_TO_TABLE(WAD),
+   ADD_TO_TABLE(WAVETREND),
    ADD_TO_TABLE(WCLPRICE),
    ADD_TO_TABLE(WILLR),
    ADD_TO_TABLE(WMA),

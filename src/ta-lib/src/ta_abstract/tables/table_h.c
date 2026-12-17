@@ -38,6 +38,44 @@
 #include "ta_abstract.h"
 #include "ta_def_ui.h"
 
+/* HA BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HA_outHAOpen =
+                               { TA_Output_Real, "outHAOpen", TA_OUT_LINE };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HA_outHAHigh =
+                               { TA_Output_Real, "outHAHigh", TA_OUT_LINE | TA_OUT_UPPER_LIMIT };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HA_outHALow =
+                               { TA_Output_Real, "outHALow", TA_OUT_LINE | TA_OUT_LOWER_LIMIT };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HA_outHAClose =
+                               { TA_Output_Real, "outHAClose", TA_OUT_LINE };
+
+static const TA_InputParameterInfo    *TA_HA_Inputs[]    =
+{
+  &TA_DEF_UI_Input_Price_OHLC,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_HA_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real_HA_outHAOpen,
+  &TA_DEF_UI_Output_Real_HA_outHAHigh,
+  &TA_DEF_UI_Output_Real_HA_outHALow,
+  &TA_DEF_UI_Output_Real_HA_outHAClose,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_HA_OptInputs[] =
+{ NULL };
+
+DEF_FUNCTION( HA,
+              TA_GroupId_PriceTransform,
+              "Heikin-Ashi Candles",
+              TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM
+             );
+/* HA END */
+
 /* HMA BEGIN */
 static const TA_OptInputParameterInfo TA_DEF_UI_D_HMA_TimePeriod =
 {
@@ -78,6 +116,9 @@ DEF_FUNCTION( HMA,
 /* HMA END */
 
 /* HT_DCPERIOD BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HT_DCPERIOD_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_HT_DCPERIOD_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real,
@@ -86,7 +127,7 @@ static const TA_InputParameterInfo    *TA_HT_DCPERIOD_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_HT_DCPERIOD_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_HT_DCPERIOD_Default,
   NULL
 };
 
@@ -96,11 +137,14 @@ static const TA_OptInputParameterInfo *TA_HT_DCPERIOD_OptInputs[] =
 DEF_FUNCTION( HT_DCPERIOD,
               TA_GroupId_CycleIndicators,
               "Hilbert Transform - Dominant Cycle Period",
-              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* HT_DCPERIOD END */
 
 /* HT_DCPHASE BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HT_DCPHASE_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
 static const TA_InputParameterInfo    *TA_HT_DCPHASE_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real,
@@ -109,7 +153,7 @@ static const TA_InputParameterInfo    *TA_HT_DCPHASE_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_HT_DCPHASE_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_HT_DCPHASE_Default,
   NULL
 };
 
@@ -119,16 +163,16 @@ static const TA_OptInputParameterInfo *TA_HT_DCPHASE_OptInputs[] =
 DEF_FUNCTION( HT_DCPHASE,
               TA_GroupId_CycleIndicators,
               "Hilbert Transform - Dominant Cycle Phase",
-              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* HT_DCPHASE END */
 
 /* HT_PHASOR BEGIN */
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HT_PHASOR_outInPhase =
-                               { TA_Output_Real, "outInPhase", TA_OUT_LINE };
+                               { TA_Output_Real, "outInPhase", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HT_PHASOR_outQuadrature =
-                               { TA_Output_Real, "outQuadrature", TA_OUT_DASH_LINE };
+                               { TA_Output_Real, "outQuadrature", TA_OUT_DASH_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 static const TA_InputParameterInfo    *TA_HT_PHASOR_Inputs[]    =
 {
@@ -149,16 +193,16 @@ static const TA_OptInputParameterInfo *TA_HT_PHASOR_OptInputs[] =
 DEF_FUNCTION( HT_PHASOR,
               TA_GroupId_CycleIndicators,
               "Hilbert Transform - Phasor Components",
-              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* HT_PHASOR END */
 
 /* HT_SINE BEGIN */
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HT_SINE_outSine =
-                               { TA_Output_Real, "outSine", TA_OUT_LINE };
+                               { TA_Output_Real, "outSine", TA_OUT_LINE | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_HT_SINE_outLeadSine =
-                               { TA_Output_Real, "outLeadSine", TA_OUT_DASH_LINE };
+                               { TA_Output_Real, "outLeadSine", TA_OUT_DASH_LINE | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 static const TA_InputParameterInfo    *TA_HT_SINE_Inputs[]    =
 {
@@ -179,7 +223,7 @@ static const TA_OptInputParameterInfo *TA_HT_SINE_OptInputs[] =
 DEF_FUNCTION( HT_SINE,
               TA_GroupId_CycleIndicators,
               "Hilbert Transform - SineWave",
-              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* HT_SINE END */
 
@@ -202,7 +246,7 @@ static const TA_OptInputParameterInfo *TA_HT_TRENDLINE_OptInputs[] =
 DEF_FUNCTION( HT_TRENDLINE,
               TA_GroupId_OverlapStudies,
               "Hilbert Transform - Instantaneous Trendline",
-              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* HT_TRENDLINE END */
 
@@ -225,7 +269,7 @@ static const TA_OptInputParameterInfo *TA_HT_TRENDMODE_OptInputs[] =
 DEF_FUNCTION( HT_TRENDMODE,
               TA_GroupId_CycleIndicators,
               "Hilbert Transform - Trend vs Cycle Mode",
-              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* HT_TRENDMODE END */
 
@@ -235,6 +279,7 @@ DEF_FUNCTION( HT_TRENDMODE,
  ****************************************************************************/
 const TA_FuncDef *TA_DEF_TableH[] =
 {
+   ADD_TO_TABLE(HA),
    ADD_TO_TABLE(HMA),
    ADD_TO_TABLE(HT_DCPERIOD),
    ADD_TO_TABLE(HT_DCPHASE),

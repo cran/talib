@@ -4,53 +4,47 @@
 #' @title Kicking - bull/bear determined by the longer marubozu
 #' @templateVar .title Kicking - bull/bear determined by the longer marubozu
 #' @templateVar .author Serkan Korkmaz
-#' @templateVar .fun kicking_baby_length
+#' @templateVar .fun kicking_by_length
 #' @templateVar .family Pattern Recognition
 #' @templateVar .formula ~open + high + low + close
 #'
-#' @returns
-#' An object of same [class] and [length] of `x`:
+#' @description
+#' \[DESCRIPTION OF THE INDICATOR\]
 #'
-#' \describe{
-#'  \item{CDLKICKINGBYLENGTH}{[integer]}
-#' }
+#' @section Formula:
+#' \[DESCRIPTION OF THE FORMULA\]
 #'
-#' Pattern codes depend on `options(talib.normalize)`:
-#'
-#' * If `TRUE`: `1` = identified pattern; `-1` = identified bearish pattern.
-#' * If `FALSE`: `100` = identified pattern; `-100` = identified bearish pattern.
-#' * `0` = no pattern.
 #'
 #' @template description
 #' @template candlestick
-kicking_baby_length <- function(
+kicking_by_length <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
 	...
 ) {
-	UseMethod("kicking_baby_length")
+	UseMethod("kicking_by_length")
 }
 
 #' @export
 #' @usage NULL
-#' @rdname kicking_baby_length
+#' @rdname kicking_by_length
 #'
-#' @aliases kicking_baby_length
-CDLKICKINGBYLENGTH <- kicking_baby_length
+#' @aliases kicking_by_length
+CDLKICKINGBYLENGTH <- kicking_by_length
 
 #' @export
 #' @usage NULL
-#' @rdname kicking_baby_length
+#' @rdname kicking_by_length
 #'
-#' @aliases kicking_baby_length
-kickingBabyLength <- kicking_baby_length
+#' @aliases kicking_by_length
+kickingByLength <- kicking_by_length
 
 #' @usage NULL
-#' @aliases kicking_baby_length
+#' @aliases kicking_by_length
 #'
 #' @export
-kicking_baby_length.default <- function(
+kicking_by_length.default <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
@@ -101,7 +95,7 @@ kicking_baby_length.default <- function(
 	)
 
 	## add column name
-	colnames(x) <- "CDLKICKINGBYLENGTH"
+	colnames(x) <- "KickingByLength"
 
 	## readd rownames
 	set_index(x, x_names)
@@ -111,17 +105,17 @@ kicking_baby_length.default <- function(
 }
 
 #' @usage NULL
-#' @aliases kicking_baby_length
+#' @aliases kicking_by_length
 #'
 #' @export
-kicking_baby_length.data.frame <- function(
+kicking_by_length.data.frame <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
 	...
 ) {
 	as.data.frame(
-		kicking_baby_length.default(
+		kicking_by_length.default(
 			x = x,
 			cols = cols,
 			na.bridge = na.bridge,
@@ -131,17 +125,17 @@ kicking_baby_length.data.frame <- function(
 }
 
 #' @usage NULL
-#' @aliases kicking_baby_length
+#' @aliases kicking_by_length
 #'
 #' @export
-kicking_baby_length.matrix <- function(
+kicking_by_length.matrix <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
 	...
 ) {
 	as.matrix(
-		kicking_baby_length.default(
+		kicking_by_length.default(
 			x = x,
 			cols = cols,
 			na.bridge = na.bridge,
@@ -151,10 +145,10 @@ kicking_baby_length.matrix <- function(
 }
 
 #' @usage NULL
-#' @aliases kicking_baby_length
+#' @aliases kicking_by_length
 #'
 #' @export
-kicking_baby_length.xts <- function(
+kicking_by_length.xts <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
@@ -163,7 +157,7 @@ kicking_baby_length.xts <- function(
 	assert_xts()
 
 	as.xts(
-		kicking_baby_length.default(
+		kicking_by_length.default(
 			x = x,
 			cols = cols,
 			na.bridge = na.bridge,
@@ -174,7 +168,7 @@ kicking_baby_length.xts <- function(
 
 
 #' @usage NULL
-CDLKICKINGBYLENGTH_lookback <- kickingBabyLength_lookback <- kicking_baby_length_lookback <- function(
+CDLKICKINGBYLENGTH_lookback <- kickingByLength_lookback <- kicking_by_length_lookback <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
@@ -183,121 +177,4 @@ CDLKICKINGBYLENGTH_lookback <- kickingBabyLength_lookback <- kicking_baby_length
 	.Call(
 		C_impl_ta_CDLKICKINGBYLENGTH_lookback
 	)
-}
-
-#' @usage NULL
-#' @aliases kicking_baby_length
-#'
-#' @export
-kicking_baby_length.plotly <- function(
-	x,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check that input value
-	## 'x' is <plotly>-object
-	assert_plotly_object(x)
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {plotly}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~ open + high + low + close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- kicking_baby_length(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		na.bridge = na.bridge
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {plotly}-object
-	state <- .chart_state()
-	plotly_object <- pattern_ly(
-		p = state[["main"]],
-		x = constructed_indicator,
-		high = constructed_series[[2]],
-		low = constructed_series[[3]],
-		pattern_name = "kicking_baby_length",
-		agnostic = TRUE
-	)
-	state[["main"]] <- plotly_object
-
-	plotly_object
-}
-
-#' @usage NULL
-#' @aliases kicking_baby_length
-#'
-#' @export
-kicking_baby_length.ggplot <- function(
-	x,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check ggplot2 availability
-	assert_ggplot2()
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {ggplot}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~ open + high + low + close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- kicking_baby_length(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		na.bridge = na.bridge
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {ggplot2}-object
-	state <- .chart_state()
-	ggplot_object <- pattern_gg(
-		p = state[["main"]],
-		x = constructed_indicator,
-		high = constructed_series[[2]],
-		low = constructed_series[[3]],
-		pattern_name = "kicking_baby_length",
-		agnostic = TRUE
-	)
-	state[["main"]] <- ggplot_object
-
-	ggplot_object
 }

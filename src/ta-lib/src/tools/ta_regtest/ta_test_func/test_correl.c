@@ -65,6 +65,9 @@
  *     sumX2-(sumX*sumX)/n form, so it is co-wrong on exactly the windows these
  *     probes target. An external certified value and a fresh two-pass are the
  *     only referees that can see this class.
+ *
+ *     SERVER_VERIFY: every call routed, and a new one must be; CORREL is
+ *     ref-value-exempt (#242), so no sweep compares its values.
  */
 
 /**** Headers ****/
@@ -75,6 +78,7 @@
 #include "ta_test_priv.h"
 #include "ta_test_func.h"
 #include "ta_utility.h"
+#include "server_verify.h"
 #include "ta_test_reference.h"
 
 /**** External functions declarations. ****/
@@ -96,6 +100,8 @@ static ErrorNumber test_correl_exact_identity( void );
 static ErrorNumber test_correl_affine_invariance( void );
 static ErrorNumber test_correl_range_invariant( void );
 static ErrorNumber test_correl_degenerate( void );
+static ErrorNumber test_correl_small_scale( void );
+static ErrorNumber test_correl_peg_history( void );
 
 /**** Local variables definitions.     ****/
 static double cr_out[4096];
@@ -119,6 +125,10 @@ ErrorNumber test_func_correl( TA_History *history )
    if( retValue != TA_TEST_PASS ) { printf( "%s Failed CORREL range invariant (#242) (Code=%d)\n", __FILE__, retValue ); return retValue; }
    retValue = test_correl_degenerate();
    if( retValue != TA_TEST_PASS ) { printf( "%s Failed CORREL degenerate contract (#242) (Code=%d)\n", __FILE__, retValue ); return retValue; }
+   retValue = test_correl_small_scale();
+   if( retValue != TA_TEST_PASS ) { printf( "%s Failed CORREL small-scale product (#395) (Code=%d)\n", __FILE__, retValue ); return retValue; }
+   retValue = test_correl_peg_history();
+   if( retValue != TA_TEST_PASS ) { printf( "%s Failed CORREL peg history (#434) (Code=%d)\n", __FILE__, retValue ); return retValue; }
 
    return TA_TEST_PASS;
 }
@@ -152,6 +162,26 @@ static ErrorNumber cr_check_vs_twopass( const char *label, const double *x, cons
    {
       printf( "CORREL #242 oracle[%s]: rc=%d\n", label, (int)rc );
       return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+   }
+   if( server_verify_active() )
+   {
+      double optIn[1];
+      ErrorNumber e;
+      int cmpBefore = server_verify_comparisons();
+
+      optIn[0] = (double)period;
+      e = server_verify( "CORREL", 0, n-1, n,
+                         rc, begIdx, nbElement,
+                         (const TA_Real*[]){ x, y, NULL },
+                         optIn, 1,
+                         (const TA_Real*[]){ cr_out, NULL }, NULL );
+      if( e != TA_TEST_PASS ) return e;
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "CORREL #427 two-pass leg[%s]: compared no server despite live pipes\n",
+                 label );
+         return TA_SV_ROUTED_VACUOUS;
+      }
    }
    for( k = 0; k < (int)nbElement; k++ )
    {
@@ -214,6 +244,26 @@ static ErrorNumber cr_check_vs_golden( const char *label, const double *x, const
       printf( "CORREL #251 golden[%s]: rc=%d nb=%d (expected SUCCESS,%d)\n",
               label, (int)rc, (int)nbElement, nbGolden );
       return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+   }
+   if( server_verify_active() )
+   {
+      double optIn[1];
+      ErrorNumber e;
+      int cmpBefore = server_verify_comparisons();
+
+      optIn[0] = (double)period;
+      e = server_verify( "CORREL", 0, n-1, n,
+                         rc, begIdx, nbElement,
+                         (const TA_Real*[]){ x, y, NULL },
+                         optIn, 1,
+                         (const TA_Real*[]){ cr_out, NULL }, NULL );
+      if( e != TA_TEST_PASS ) return e;
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "CORREL #427 golden leg[%s]: compared no server despite live pipes\n",
+                 label );
+         return TA_SV_ROUTED_VACUOUS;
+      }
    }
    for( k = 0; k < nbGolden; k++ )
    {
@@ -356,6 +406,25 @@ static ErrorNumber test_correl_nist_norris( void )
       printf( "CORREL #242 NIST Norris: rc=%d nb=%d\n", (int)rc, (int)nbElement );
       return TA_TESTUTIL_TFRR_BAD_CALCULATION;
    }
+   if( server_verify_active() )
+   {
+      double optIn[1];
+      ErrorNumber e;
+      int cmpBefore = server_verify_comparisons();
+
+      optIn[0] = 36.0;
+      e = server_verify( "CORREL", 0, TA_TEST_REF_NORRIS_N-1, TA_TEST_REF_NORRIS_N,
+                         rc, begIdx, nbElement,
+                         (const TA_Real*[]){ nx, ny, NULL },
+                         optIn, 1,
+                         (const TA_Real*[]){ cr_out, NULL }, NULL );
+      if( e != TA_TEST_PASS ) return e;
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "CORREL #427 NIST Norris leg: compared no server despite live pipes\n" );
+         return TA_SV_ROUTED_VACUOUS;
+      }
+   }
    d = fabs( cr_out[0] - certified );
    if( d > 1.0e-13 )
    {
@@ -392,6 +461,26 @@ static ErrorNumber cr_identity( const char *label, const double *x, int n, int p
    {
       printf( "CORREL #242 identity[%s]: rc=%d\n", label, (int)rc );
       return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+   }
+   if( server_verify_active() )
+   {
+      double optIn[1];
+      ErrorNumber e;
+      int cmpBefore = server_verify_comparisons();
+
+      optIn[0] = (double)period;
+      e = server_verify( "CORREL", 0, n-1, n,
+                         rc, begIdx, nbElement,
+                         (const TA_Real*[]){ x, y, NULL },
+                         optIn, 1,
+                         (const TA_Real*[]){ cr_out, NULL }, NULL );
+      if( e != TA_TEST_PASS ) return e;
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "CORREL #427 identity leg[%s]: compared no server despite live pipes\n",
+                 label );
+         return TA_SV_ROUTED_VACUOUS;
+      }
    }
    for( k = 0; k < (int)nbElement; k++ )
    {
@@ -511,6 +600,26 @@ static ErrorNumber test_correl_range_invariant( void )
             printf( "CORREL #242 range: rc=%d\n", (int)rc );
             return TA_TESTUTIL_TFRR_BAD_CALCULATION;
          }
+         if( server_verify_active() )
+         {
+            double optIn[1];
+            ErrorNumber e;
+            int cmpBefore = server_verify_comparisons();
+
+            optIn[0] = 30.0;
+            e = server_verify( "CORREL", 0, 59, 60,
+                               rc, begIdx, nbElement,
+                               (const TA_Real*[]){ x, y, NULL },
+                               optIn, 1,
+                               (const TA_Real*[]){ cr_out, NULL }, NULL );
+            if( e != TA_TEST_PASS ) return e;
+            if( server_verify_comparisons() == cmpBefore )
+            {
+               printf( "CORREL #427 range leg: level=%g tick=%.0e compared no server "
+                       "despite live pipes\n", levels[L], ticks[k] );
+               return TA_SV_ROUTED_VACUOUS;
+            }
+         }
          for( i = 0; i < (int)nbElement; i++ )
             if( !( cr_out[i] >= -1.0 && cr_out[i] <= 1.0 ) )
             {
@@ -546,6 +655,26 @@ static ErrorNumber test_correl_degenerate( void )
          printf( "CORREL #242 degenerate[%s]: rc=%d\n", k ? "const/varying" : "const/const", (int)rc );
          return TA_TESTUTIL_TFRR_BAD_CALCULATION;
       }
+      if( server_verify_active() )
+      {
+         double optIn[1];
+         ErrorNumber e;
+         int cmpBefore = server_verify_comparisons();
+
+         optIn[0] = 30.0;
+         e = server_verify( "CORREL", 0, 59, 60,
+                            rc, begIdx, nbElement,
+                            (const TA_Real*[]){ x, y, NULL },
+                            optIn, 1,
+                            (const TA_Real*[]){ cr_out, NULL }, NULL );
+         if( e != TA_TEST_PASS ) return e;
+         if( server_verify_comparisons() == cmpBefore )
+         {
+            printf( "CORREL #427 degenerate leg[%s]: compared no server despite live pipes\n",
+                    k ? "const/varying" : "const/const" );
+            return TA_SV_ROUTED_VACUOUS;
+         }
+      }
       for( i = 0; i < (int)nbElement; i++ )
          if( cr_out[i] != 0.0 )
          {
@@ -553,6 +682,189 @@ static ErrorNumber test_correl_degenerate( void )
                     k ? "const/varying" : "const/const", (int)begIdx + i, cr_out[i] );
             return TA_TESTUTIL_TFRR_BAD_CALCULATION;
          }
+   }
+   return TA_TEST_PASS;
+}
+
+/* (C7) Issue #395: the guard tested ssX and ssY separately, so it could not see
+ * their PRODUCT leave the double range. `ssX*ssY` underflows to exactly 0.0
+ * while both factors are ordinary normals carrying all 53 bits, and the [-1,1]
+ * clamp could not catch what came back: NaN passes both comparisons
+ * (NaN > 1.0 is false), and an infinity was rewritten to exactly +/-1.0 -- a
+ * perfect correlation reported from a degenerate window, which nothing
+ * downstream can tell from a genuine one.
+ *
+ * Testing the product makes such a window degenerate, so it takes the same
+ * exact 0.0 arm C6 pins for a constant series -- which is what correl.md
+ * promises ("the output is 0 rather than an error or NaN").
+ *
+ * Exact fixture: at 2^-283 the sums of squares are ~2e-170, normal doubles,
+ * while their product is 0.0. Pre-fix the three bars came back NaN, -1 and +1. */
+static ErrorNumber test_correl_small_scale( void )
+{
+   static const double xs[6] = { 0.0, 1.0, 2.0, 3.0, 4.0, 5.0 };
+   static const double ys[6] = { 0.0, 1.0, 1.0, 0.0, 1.0, 1.0 };
+   double x[6], y[6], scale;
+   TA_Integer begIdx, nbElement;
+   TA_RetCode rc;
+   int i;
+
+   scale = ldexp( 1.0, -283 );
+   for( i = 0; i < 6; i++ )
+   {
+      x[i] = xs[i] * scale;
+      y[i] = ys[i] * scale;
+   }
+
+   rc = TA_CORREL( 0, 5, x, y, 4, &begIdx, &nbElement, cr_out );
+   if( rc != TA_SUCCESS || nbElement != 3 )
+   {
+      printf( "CORREL #395 small-scale: rc=%d nbElement=%d\n",
+              (int)rc, (int)nbElement );
+      return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+   }
+   if( server_verify_active() )
+   {
+      double optIn[1];
+      ErrorNumber e;
+      int cmpBefore = server_verify_comparisons();
+
+      optIn[0] = 4.0;
+      e = server_verify( "CORREL", 0, 5, 6,
+                         rc, begIdx, nbElement,
+                         (const TA_Real*[]){ x, y, NULL },
+                         optIn, 1,
+                         (const TA_Real*[]){ cr_out, NULL }, NULL );
+      if( e != TA_TEST_PASS ) return e;
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "CORREL #427 small-scale leg: compared no server despite live pipes\n" );
+         return TA_SV_ROUTED_VACUOUS;
+      }
+   }
+   for( i = 0; i < (int)nbElement; i++ )
+   {
+      if( cr_out[i] != cr_out[i] || cr_out[i] != 0.0 )
+      {
+         printf( "CORREL #395 small-scale: bar=%d val=%.17g want exact 0\n",
+                 (int)begIdx + i, cr_out[i] );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+   }
+   return TA_TEST_PASS;
+}
+
+/* #434: an EMA settling back onto a peg, against a walk that keeps moving. The
+ * EMA side's rolling sum of squares drains far below its peak while the window
+ * sits on the level it was last anchored on. Every window must agree with the
+ * double-double reference, both argument orders, a window with either side made
+ * of identical values must be exactly 0, and the stream must match batch bit for
+ * bit through Peek and Update.
+ */
+static ErrorNumber test_correl_peg_history( void )
+{
+   static const int periods[4] = { 14, 20, 50, 200 };
+   static double peg[TA_TEST_REF_PEG_N], walk[TA_TEST_REF_PEG_N];
+   TA_Integer b, nb;
+   TA_RetCode rc;
+   ErrorNumber e;
+   int pi, o, k, s, period, flatCmp = 0, refCmp = 0, streamCmp = 0, bad, worstBar;
+   double ref, d, worst, v, pv;
+   TA_CORREL_Stream *cs;
+   const double *x, *y;
+
+   ta_test_ref_peg_ema( peg, walk );
+
+   for( pi = 0; pi < 4; pi++ )
+   for( o = 0; o < 2; o++ )
+   {
+      period = periods[pi];
+      x = o ? walk : peg;
+      y = o ? peg : walk;
+      rc = TA_CORREL( 0, TA_TEST_REF_PEG_N-1, x, y, period, &b, &nb, cr_out );
+      if( rc != TA_SUCCESS )
+      {
+         printf( "CORREL #434 peg: rc=%d period=%d\n", (int)rc, period );
+         return TA_TESTUTIL_TFRR_BAD_RETCODE;
+      }
+      if( server_verify_active() )
+      {
+         int cmpBefore = server_verify_comparisons();
+         e = server_verify( "CORREL", 0, TA_TEST_REF_PEG_N-1, TA_TEST_REF_PEG_N,
+                            rc, b, nb,
+                            (const TA_Real*[]){ x, y, NULL },
+                            (double[]){ (double)period }, 1,
+                            (const TA_Real*[]){ cr_out, NULL }, NULL );
+         if( e != TA_TEST_PASS ) return e;
+         if( server_verify_comparisons() == cmpBefore )
+         {
+            printf( "CORREL #434 peg: compared no server despite live pipes\n" );
+            return TA_SV_ROUTED_VACUOUS;
+         }
+      }
+      bad = 0;
+      worst = 0.0;
+      worstBar = -1;
+      for( k = 0; k < (int)nb; k++ )
+      {
+         s = (int)b + k - ( period - 1 );
+         if( ta_test_ref_window_is_constant( x, s, period )
+             || ta_test_ref_window_is_constant( y, s, period ) )
+         {
+            flatCmp++;
+            d = cr_out[k] == 0.0 ? 0.0 : HUGE_VAL;
+         }
+         else
+         {
+            ref = ta_test_ref_corr( x, y, s, period );
+            refCmp++;
+            d = fabs( cr_out[k] - ref );
+         }
+         if( !( d <= 1.0e-8 ) ) bad++;
+         if( !( d <= worst ) ) { worst = d; worstBar = (int)b + k; }
+      }
+      if( bad )
+      {
+         printf( "CORREL #434 peg: period=%d order=%d, %d windows over 1e-8 "
+                 "(inf = nonzero with a side of identical values), worst %.3g "
+                 "at bar %d\n", period, o, bad, worst, worstBar );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+
+      cs = NULL;
+      rc = TA_CORREL_Open( &cs, x, y, period, period, &v );
+      if( rc != TA_SUCCESS || memcmp( &v, &cr_out[0], sizeof(double) ) != 0 )
+      {
+         printf( "CORREL #434 peg stream: period=%d order=%d Open rc=%d "
+                 "val=%.17g, batch %.17g\n", period, o, (int)rc, v, cr_out[0] );
+         if( cs ) TA_CORREL_Close( cs );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+      for( k = period; k < TA_TEST_REF_PEG_N; k++ )
+      {
+         rc = TA_CORREL_Peek( cs, x[k], y[k], &pv );
+         if( rc == TA_SUCCESS )
+            rc = TA_CORREL_Update( cs, x[k], y[k], &v );
+         streamCmp++;
+         if( rc != TA_SUCCESS
+             || memcmp( &pv, &v, sizeof(double) ) != 0
+             || memcmp( &v, &cr_out[k-(period-1)], sizeof(double) ) != 0 )
+         {
+            printf( "CORREL #434 peg stream: period=%d order=%d bar=%d rc=%d "
+                    "Peek %.17g Update %.17g batch %.17g\n", period, o, k,
+                    (int)rc, pv, v, cr_out[k-(period-1)] );
+            TA_CORREL_Close( cs );
+            return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+         }
+      }
+      TA_CORREL_Close( cs );
+   }
+
+   if( flatCmp == 0 || refCmp == 0 || streamCmp == 0 )
+   {
+      printf( "CORREL #434 peg: %d flat, %d reference and %d stream comparisons, "
+              "all must be nonzero\n", flatCmp, refCmp, streamCmp );
+      return TA_TESTUTIL_TFRR_BAD_CALCULATION;
    }
    return TA_TEST_PASS;
 }

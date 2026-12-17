@@ -5,22 +5,32 @@ endif (CMAKE_VERSION VERSION_LESS "3.30" AND WIN32)
 
 project(ta-lib)
 
+# Written by scripts/sync.py from VERSION; do not edit.
 set(TA_LIB_VERSION_MAJOR 0)
 set(TA_LIB_VERSION_MINOR 8)
-set(TA_LIB_VERSION_PATCH 1)
+set(TA_LIB_VERSION_PATCH 5)
 
 set(PROJECT_VERSION "${TA_LIB_VERSION_MAJOR}.${TA_LIB_VERSION_MINOR}.${TA_LIB_VERSION_PATCH}")
 
 set(CMAKE_C_STANDARD 11)
 
-# Option to build development tools (enabled by default)
-option(BUILD_DEV_TOOLS "Build ta_regtest (verifies the library on a given setup; packagers run it)" ON)
-message(STATUS "BUILD_DEV_TOOLS: ${BUILD_DEV_TOOLS}")
-# Separate from BUILD_DEV_TOOLS on purpose. ta_regtest has a user-facing job, so
-# it is ON; the benchmarks are for people working ON TA-Lib and nobody else, so
-# they are OFF and a plain `cmake ..` from a clone does not compile them.
-option(BUILD_BENCHMARKS "Build ta_bench/ta_bench_direct (TA-Lib developers only)" OFF)
-message(STATUS "BUILD_BENCHMARKS: ${BUILD_BENCHMARKS}")
+# ta_regtest (BUILD_TESTING, declared once the library selection is known) and
+# the benchmarks are top-level only: a project embedding TA-Lib through
+# add_subdirectory/FetchContent compiles neither, and its own BUILD_TESTING or
+# BUILD_BENCHMARKS never turns ours on. PROJECT_IS_TOP_LEVEL needs CMake 3.21.
+if(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)
+	set(_TA_TOP_LEVEL ON)
+	# For people working on TA-Lib only; the release tarball has no benchmark sources.
+	option(BUILD_BENCHMARKS "Build ta_bench/ta_bench_direct/ta_bench_icount (TA-Lib developers only)" OFF)
+	message(STATUS "BUILD_BENCHMARKS: ${BUILD_BENCHMARKS}")
+else()
+	set(_TA_TOP_LEVEL OFF)
+endif()
+# Under the 3.18 minimum, CMP0158 is OLD: a set CROSSCOMPILING_EMULATOR would
+# also wrap the test on a native build.
+if(POLICY CMP0158)
+	cmake_policy(SET CMP0158 NEW)
+endif()
 
 # Optional AddressSanitizer + UndefinedBehaviorSanitizer instrumentation (issue
 # #94). Builds the library and the C tools so that out-of-bounds / uninitialized
@@ -34,10 +44,10 @@ if(ENABLE_SANITIZERS)
     endif()
     # Must be set before any target is defined so the flags apply to the
     # library and the tools alike (compile AND link).
-    set(TA_SANITIZER_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer)
+    set(TA_SANITIZER_FLAGS -fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all -fno-omit-frame-pointer)
     add_compile_options(${TA_SANITIZER_FLAGS})
     add_link_options(${TA_SANITIZER_FLAGS})
-    message(STATUS "ENABLE_SANITIZERS: ON (-fsanitize=address,undefined -fno-sanitize-recover=all)")
+    message(STATUS "ENABLE_SANITIZERS: ON (-fsanitize=address,undefined,float-cast-overflow -fno-sanitize-recover=all)")
 endif()
 
 # FMA numerical contract (PR #96): indicators use explicit fma(); fused ones are
@@ -48,14 +58,23 @@ if(NOT MSVC)
     add_compile_options(-ffp-contract=off)
 endif()
 
+# Warnings, never -Werror: MSVC and the i386 GCC cross-build ship from here and
+# their warning sets differ. One CI job holds the line instead.
+#   -Wno-unused-parameter  the uniform OHLCV signature is public API; some
+#                          indicators legitimately read only part of it.
+#   -Wno-unknown-pragmas   `#pragma STDC FP_CONTRACT OFF` (fuzz_data.h) is
+#                          honored by clang/MSVC, ignored by GCC (issue #150).
+if(NOT MSVC)
+    add_compile_options(-Wall -Wextra -Wno-unused-parameter -Wno-unknown-pragmas)
+endif()
+
 # -fno-math-errno (issue #192): sqrt() is one machine instruction, but ISO C
 # requires it to set errno on a domain error, so without this GCC keeps it
 # scalar and out of every vectorized loop. The library never reads errno and
 # never documents setting it. This is the ONE part of -ffast-math that cannot
 # change a value: no reassociation, no finite-math assumptions — sqrt returns
 # the same correctly-rounded double either way, and sqrtpd is sqrtsd per lane.
-# Verified bit-identical across all 168 functions; -ffp-contract=off is
-# unaffected and still applies.
+# -ffp-contract=off is unaffected and still applies.
 #
 # Probed rather than added outright, unlike -ffp-contract=off above, and the
 # asymmetry is deliberate: that flag is load-bearing for the FMA contract, so a
@@ -92,6 +111,23 @@ if(NOT MSVC)
     endif()
 endif()
 
+# -falign-functions=64 -falign-loops=64 (issue #437): every function, and every
+# hot loop gcc enters by falling through, starts a 64-byte line. A function's code
+# layout then depends only on its own code after inlining, so a relink no longer
+# moves it; without the flags a relink alone moves a small-window scan by up to
+# 45%. Performance knobs that change no value. They pin
+# each function at one layout, not always the fastest one, and grow .text ~8%.
+# x86 only, where they were measured. Clang drops -falign-loops under LTO.
+if(NOT MSVC AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64|x86|i[3-6]86")
+    foreach(flag -falign-functions=64 -falign-loops=64)
+        string(MAKE_C_IDENTIFIER "TA_HAS${flag}" has_flag)
+        check_c_compiler_flag(${flag} ${has_flag})
+        if(${has_flag})
+            add_compile_options(${flag})
+        endif()
+    endforeach()
+endif()
+
 # Default to Release config
 if(NOT CMAKE_BUILD_TYPE OR CMAKE_BUILD_TYPE STREQUAL "")
     set(CMAKE_BUILD_TYPE "Release" CACHE STRING "Build type" FORCE)
@@ -113,51 +149,9 @@ if(WIN32)
 	if(DEFINED ENV{Platform})
     	set(PLATFORM_ENV $ENV{Platform})
     	message(STATUS "Platform environment variable: ${PLATFORM_ENV}")
-	else()
-    	message(FATAL_ERROR "Platform env variable not set. Did you forget to do vcvarsall.bat?")
 	endif()
 endif()
 message(STATUS "Installation Directory: ${CMAKE_INSTALL_PREFIX}")
-
-# Attempt to set SOURCE_DATE_EPOCH to the last commit timestamp of include/ta_common.h
-# If not possible, use a fallback. Controlling the SOURCE_DATE_EPOCH "might" help producing
-# consistent binaries when there is no source code change.
-function(set_fallback_source_date_epoch)
-    # Generate a unique timestamp based on version numbers
-    math(EXPR UNIQUE_TIMESTAMP "(${TA_LIB_VERSION_MAJOR} * 1000000) + (${TA_LIB_VERSION_MINOR} * 1000) + ${TA_LIB_VERSION_PATCH}")
-    set(ENV{SOURCE_DATE_EPOCH} ${UNIQUE_TIMESTAMP})
-	message(STATUS "SOURCE_DATE_EPOCH: $ENV{SOURCE_DATE_EPOCH} (${PROJECT_VERSION})")
-endfunction()
-
-if(NOT DEFINED ENV{SOURCE_DATE_EPOCH})
-    # Check if the current directory is a Git repository
-    execute_process(
-        COMMAND git rev-parse --is-inside-work-tree
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-        OUTPUT_VARIABLE IS_GIT_REPO
-        OUTPUT_STRIP_TRAILING_WHITESPACE
-        ERROR_QUIET
-    )
-    if(IS_GIT_REPO AND IS_GIT_REPO STREQUAL "true")
-        execute_process(
-            COMMAND git log -1 --format=%ct -- include/ta_common.h
-            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
-            OUTPUT_VARIABLE GIT_COMMIT_TIMESTAMP
-            OUTPUT_STRIP_TRAILING_WHITESPACE
-            ERROR_QUIET
-        )
-        if(GIT_COMMIT_TIMESTAMP)
-            set(ENV{SOURCE_DATE_EPOCH} ${GIT_COMMIT_TIMESTAMP})
-            message(STATUS "SOURCE_DATE_EPOCH: $ENV{SOURCE_DATE_EPOCH}")
-        else()
-            message(WARNING "include/ta_common.h not found. Using fallback SOURCE_DATE_EPOCH.")
-            set_fallback_source_date_epoch()
-        endif()
-    else()
-        message(WARNING "Not a Git repository. Using fallback SOURCE_DATE_EPOCH.")
-        set_fallback_source_date_epoch()
-    endif()
-endif()
 
 message(STATUS "CMAKE_BUILD_TYPE: ${CMAKE_BUILD_TYPE}")
 message(STATUS "CMAKE_GENERATOR: ${CMAKE_GENERATOR}")
@@ -224,57 +218,6 @@ endforeach()
 ###############################
 # Shared and static libraries #
 ###############################
-include(CheckIncludeFiles)
-include(CheckFunctionExists)
-include(CheckTypeSize)
-include(CheckSymbolExists)
-check_include_files(float.h HAVE_FLOAT_H)
-check_include_files(inttypes.h HAVE_INTTYPES_H)
-check_include_files(limits.h HAVE_LIMITS_H)
-check_include_files(locale.h HAVE_LOCALE_H)
-check_include_files(stddef.h HAVE_STDDEF_H)
-check_include_files(stdint.h HAVE_STDINT_H)
-check_include_files(stdlib.h HAVE_STDLIB_H)
-check_include_files(string.h HAVE_STRING_H)
-check_include_files(unistd.h HAVE_UNISTD_H)
-check_include_files(wchar.h HAVE_WCHAR_H)
-check_include_files(wctype.h HAVE_WCTYPE_H)
-check_function_exists(floor HAVE_FLOOR)
-check_function_exists(isascii HAVE_ISASCII)
-check_function_exists(localeconv HAVE_LOCALECONV)
-check_function_exists(mblen HAVE_MBLEN)
-check_function_exists(memmove HAVE_MEMMOVE)
-check_function_exists(memset HAVE_MEMSET)
-check_function_exists(modf HAVE_MODF)
-check_function_exists(pow HAVE_POW)
-check_function_exists(sqrt HAVE_SQRT)
-check_function_exists(strcasecmp HAVE_STRCASECMP)
-check_function_exists(strchr HAVE_STRCHR)
-check_function_exists(strerror HAVE_STRERROR)
-check_function_exists(strncasecmp HAVE_STRNCASECMP)
-check_function_exists(strrchr HAVE_STRRCHR)
-check_function_exists(strstr HAVE_STRSTR)
-check_function_exists(strtol HAVE_STRTOL)
-check_function_exists(strtoul HAVE_STRTOUL)
-check_function_exists(strcoll HAVE_STRCOLL)
-check_function_exists(strftime HAVE_STRFTIME)
-check_function_exists(vprintf HAVE_VPRINTF)
-check_type_size(ptrdiff_t SIZEOF_PTRDIFF_T)
-if(HAVE_SIZEOF_PTRDIFF_T)
-	set(HAVE_PTRDIFF_T 1)
-else()
-	set(HAVE_PTRDIFF_T 0)
-endif()
-check_type_size(size_t SIZEOF_SIZE_T)
-if(HAVE_SIZEOF_SIZE_T)
-	set(HAVE_SIZE_T 1)
-else()
-	set(HAVE_SIZE_T 0)
-	set(size_t "unsigned")
-endif()
-check_symbol_exists("struct tm" "sys/time.h" TM_IN_SYS_TIME)
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/include/ta_config.h.cmake" "${CMAKE_CURRENT_SOURCE_DIR}/include/ta_config.h")
-
 include_directories(
 	"${CMAKE_CURRENT_SOURCE_DIR}/include"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_abstract"
@@ -292,18 +235,23 @@ set(LIB_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_AD.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ADD.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ADOSC.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ADR.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ADX.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ADXR.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ALLIGATOR.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ALMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_AO.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_APO.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_AROON.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_AROONOSC.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ASI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ASIN.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ATAN.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ATR.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_AVGDEV.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_AVGPRICE.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_BBANDS.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_BBW.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_BETA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_BOP.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CCI.c"
@@ -368,20 +316,43 @@ set(LIB_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CDLUNIQUE3RIVER.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CDLUPSIDEGAP2CROWS.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CDLXSIDEGAP3METHODS.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CE.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CEIL.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CG.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CHOP.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CHOPTR.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CKSP.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CMF.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CMO.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CMOU.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_COPPOCK.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CORREL.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_COS.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_COSH.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CPR.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CRSI.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CTI.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CUMSUM.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_CVI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_DEMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_DIV.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_DONCHIAN.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_DOSC.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_DPO.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_DX.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_EFI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_EMA.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_EMV.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ER.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ERI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_EXP.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_FISHER.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_FLOOR.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_FOSC.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_FRACTAL.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_FRAMA.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_GATOR.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_HA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_HMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_HT_DCPERIOD.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_HT_DCPHASE.c"
@@ -389,8 +360,16 @@ set(LIB_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_HT_SINE.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_HT_TRENDLINE.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_HT_TRENDMODE.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_IBS.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ICHIMOKU.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_IMI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_KAMA.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_KC.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_KDJ.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_KST.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_KSTEXT.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_KURTOSIS.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_KVO.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_LINEARREG.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_LINEARREG_ANGLE.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_LINEARREG_INTERCEPT.c"
@@ -401,11 +380,16 @@ set(LIB_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MACD.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MACDEXT.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MACDFIX.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MACDV.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MAENV.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MAMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MARKETFI.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MASSI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MAVP.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MAX.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MAXINDEX.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MCGD.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MEDIAN.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MEDPRICE.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MFI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_MIDPOINT.c"
@@ -421,30 +405,54 @@ set(LIB_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_NATR.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_NVI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_OBV.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PERCENTB.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PERCENTILE.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PERCENTRANK.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PLUS_DI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PLUS_DM.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PPO.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PSO.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PSY.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PVI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PVO.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_PVT.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_QSTICK.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_RMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ROC.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ROCP.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ROCR.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ROCR100.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ROGERSSATCHELL.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_RSI.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_RVI.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_RVIR.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_RVOL.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SAR.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SAREXT.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SHARPE.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SIN.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SINH.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SKEW.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SMI.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SORTINO.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SQRT.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SQZMOM.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SSF.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_STC.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_STDDEV.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_STOCH.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_STOCHF.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_STOCHRSI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SUB.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SUM.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SUPERTREND.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SWAK_2PHP.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SWAK_BP.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SWAK_BUTTER.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SWAK_GAUSS.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_SWAK_HP.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_T3.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_TAN.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_TANH.c"
@@ -453,15 +461,24 @@ set(LIB_SOURCES
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_TRIMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_TRIX.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_TSF.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_TSI.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_TYPPRICE.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ULCER.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ULCER_ROLL.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ULTOSC.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_VAR.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_VHF.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_VIDYA.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_VORTEX.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_VWAP.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_VWMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_WAD.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_WAVETREND.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_WCLPRICE.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_WILLR.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_WMA.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ZIGZAG.c"
+	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_func/ta_ZLEMA.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_abstract/frames/ta_frame.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_abstract/ta_func_api.c"
 	"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_abstract/ta_group_idx.c"
@@ -491,20 +508,76 @@ message(STATUS "BUILD_SHARED_LIBS: ${BUILD_SHARED_LIBS}  BUILD_STATIC_LIBS: ${BU
 # library needs its own DT_NEEDED libm and the static archive must propagate the
 # dependency to consumers. Windows math is in the CRT, macOS in libSystem, so 'm'
 # is linked only on non-Windows. PRIVATE: libm is an implementation detail.
+# The ABI generation is declared ONCE, in configure.ac, and parsed here — the two
+# build systems ship the same library and a soname they disagree about is a
+# library that resolves differently depending on which one built it. libtool's
+# arithmetic: soname suffix is `current - age`, file version `<soname>.age.revision`.
+# Without this the ABI generation can change and an EXISTING build tree keeps
+# stamping the old soname: `cmake --build` alone never re-reads configure.ac.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
+             "${CMAKE_CURRENT_SOURCE_DIR}/configure.ac")
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/configure.ac" TA_ABI_LINE
+     REGEX "^TALIB_LIBRARY_VERSION=[0-9]+:[0-9]+:[0-9]+$")
+if(NOT TA_ABI_LINE)
+	message(FATAL_ERROR "no TALIB_LIBRARY_VERSION=c:r:a in configure.ac — the ABI generation is declared there")
+endif()
+string(REGEX REPLACE "^TALIB_LIBRARY_VERSION=([0-9]+):([0-9]+):([0-9]+)$" "\\1;\\2;\\3"
+       TA_ABI_TRIPLE "${TA_ABI_LINE}")
+list(GET TA_ABI_TRIPLE 0 TA_ABI_CURRENT)
+list(GET TA_ABI_TRIPLE 1 TA_ABI_REVISION)
+list(GET TA_ABI_TRIPLE 2 TA_ABI_AGE)
+math(EXPR TA_SOVERSION "${TA_ABI_CURRENT} - ${TA_ABI_AGE}")
+set(TA_ABI_FILE_VERSION "${TA_SOVERSION}.${TA_ABI_AGE}.${TA_ABI_REVISION}")
+# libtool's darwin arithmetic, so both build systems stamp the same dylib versions.
+math(EXPR TA_MACHO_COMPAT "${TA_ABI_CURRENT} + 1")
+
 if(BUILD_SHARED_LIBS)
 	add_library(ta-lib SHARED ${LIB_SOURCES})
 	set_target_properties(ta-lib PROPERTIES
-		SOVERSION ${PROJECT_VERSION}
+		VERSION ${TA_ABI_FILE_VERSION}
+		SOVERSION ${TA_SOVERSION}
+		MACHO_COMPATIBILITY_VERSION ${TA_MACHO_COMPAT}
+		MACHO_CURRENT_VERSION ${TA_MACHO_COMPAT}.${TA_ABI_REVISION}
 		DEFINE_SYMBOL TA_LIB_SHARED
+		C_VISIBILITY_PRESET hidden
 		OUTPUT_NAME "ta-lib"
 	)
-	target_include_directories(ta-lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+
+	# Hidden-by-default is what makes TA_LIB_API mean the same thing on ELF that
+	# __declspec(dllexport) already means on Windows. Set as a target property,
+	# not from CMAKE_C_VISIBILITY_PRESET, so a consumer's cache cannot widen the
+	# shipped surface. The map handles what the flag cannot -- see src/libta-lib.map.
+	# --no-undefined-version makes a map naming a symbol that no longer exists a
+	# link error; GNU ld accepts one silently otherwise. Apple's ld understands
+	# neither flag and needs no map: target_clones is glibc-only, so no resolver
+	# is emitted there.
+	if(NOT WIN32 AND NOT APPLE)
+		set(TA_VERSION_SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/src/libta-lib.map")
+		target_link_options(ta-lib PRIVATE
+			"LINKER:--version-script,${TA_VERSION_SCRIPT}"
+			"LINKER:--no-undefined-version")
+		# Without this a regenerated map does not relink and the stale export
+		# table survives an incremental build.
+		set_target_properties(ta-lib PROPERTIES LINK_DEPENDS "${TA_VERSION_SCRIPT}")
+	endif()
+	# Both spellings are supported, so both are exported. With only include/ta-lib
+	# here, <ta-lib/ta_libc.h> still compiles at a system prefix by resolving
+	# against ANOTHER TA-Lib on the default search path.
+	target_include_directories(ta-lib PUBLIC
+		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+		$<INSTALL_INTERFACE:include/ta-lib>
+		$<INSTALL_INTERFACE:include>)
 	if(NOT WIN32)
 		target_link_libraries(ta-lib PRIVATE m)
 	endif()
 endif()
 if(BUILD_STATIC_LIBS)
 	add_library(ta-lib-static STATIC ${LIB_SOURCES})
+	# Same visibility as the shared build, so a consumer who links this archive
+	# into their own shared library re-exports the TA_LIB_API surface and nothing
+	# else. Static LINKING is unaffected: a hidden symbol still resolves at link
+	# time, which is how the dev tools reach TA_Globals.
+	set_target_properties(ta-lib-static PROPERTIES C_VISIBILITY_PRESET hidden)
 
 	if(UNIX)
 		set_target_properties(ta-lib-static PROPERTIES OUTPUT_NAME ta-lib)
@@ -512,13 +585,15 @@ if(BUILD_STATIC_LIBS)
 
 	if(WIN32)
 		# Note: WIN32 is defined regardless of 32 or 64 bits host.
-		# Keep the -static suffix so it does not collide with the shared import
-		# library ta-lib.lib; the vcpkg port renames it to ta-lib.lib for the
-		# static triplet.
+		# Keep the -static suffix so it does not collide with the shared build's
+		# import library.
 		set_target_properties(ta-lib-static PROPERTIES OUTPUT_NAME ta-lib-static)
 	endif(WIN32)
 
-	target_include_directories(ta-lib-static PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+	target_include_directories(ta-lib-static PUBLIC
+		$<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+		$<INSTALL_INTERFACE:include/ta-lib>
+		$<INSTALL_INTERFACE:include>)
 	if(NOT WIN32)
 		target_link_libraries(ta-lib-static PRIVATE m)
 	endif()
@@ -540,8 +615,14 @@ if(BUILD_STATIC_LIBS)
     list(APPEND TA_LIB_INSTALL_TARGETS ta-lib-static)
 endif()
 
+# vcpkg builds one linkage per triplet, so ta-lib::ta-lib has to name whichever
+# library exists or its static and dynamic triplets export different names.
+if(NOT BUILD_SHARED_LIBS)
+    set_target_properties(ta-lib-static PROPERTIES EXPORT_NAME ta-lib)
+endif()
+
 if(WIN32)
-    install(TARGETS ${TA_LIB_INSTALL_TARGETS}
+    install(TARGETS ${TA_LIB_INSTALL_TARGETS} EXPORT ta-lib-targets
 	    RUNTIME DESTINATION bin  # For shared libraries (DLLs on Windows)
         LIBRARY DESTINATION lib  # For import library
         ARCHIVE DESTINATION lib  # For static libraries
@@ -551,7 +632,7 @@ if(WIN32)
         DESTINATION include/ta-lib
     )
 else()
-    install(TARGETS ${TA_LIB_INSTALL_TARGETS}
+    install(TARGETS ${TA_LIB_INSTALL_TARGETS} EXPORT ta-lib-targets
         LIBRARY DESTINATION lib  # For shared libraries (.so on Linux)
         ARCHIVE DESTINATION lib  # For static libraries
     )
@@ -559,6 +640,20 @@ else()
         DESTINATION include/ta-lib
     )
 endif()
+
+install(EXPORT ta-lib-targets
+    NAMESPACE ta-lib::
+    FILE ta-lib-config.cmake
+    DESTINATION lib/cmake/ta-lib)
+include(CMakePackageConfigHelpers)
+# configure.ac owns the ABI generation and moves it independently of this
+# version, so a stricter rule here rejects installs that are ABI-compatible.
+write_basic_package_version_file(
+    "${CMAKE_CURRENT_BINARY_DIR}/ta-lib-config-version.cmake"
+    VERSION ${PROJECT_VERSION}
+    COMPATIBILITY SameMajorVersion)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/ta-lib-config-version.cmake"
+    DESTINATION lib/cmake/ta-lib)
 
 # Warn when another TA-Lib installation could shadow this
 # one (pre-0.6.0 "ta_lib" libs, headers directly under include/, or a ta-lib
@@ -570,19 +665,57 @@ if(UNIX)
 		@ONLY
 	)
 	install(SCRIPT "${CMAKE_BINARY_DIR}/warn-stale-installs.cmake")
+
+    # The .pc must describe where these files END UP. A CPack package stages
+    # under CPACK_PACKAGING_INSTALL_PREFIX (/usr for DEB) rather than here, so a
+    # packaging build has to be configured with a matching CMAKE_INSTALL_PREFIX
+    # -- scripts/package.py passes it, and verify_deb_payload fails the run if
+    # the shipped .pc and the shipped payload ever disagree again. Quoted: an
+    # unquoted prefix containing a space becomes a CMake list, and `libdir` then
+    # reads `/opt/ta;lib/lib`.
+    set(prefix "${CMAKE_INSTALL_PREFIX}")
+    set(exec_prefix "${prefix}")
+    set(libdir "${prefix}/lib")
+    set(includedir "${prefix}/include")
+    set(PACKAGE_VERSION ${PROJECT_VERSION})
+    if(NOT WIN32)
+        set(LIBM "-lm")
+    else()
+        set(LIBM "")
+    endif()
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/ta-lib.pc.in"
+        "${CMAKE_BINARY_DIR}/ta-lib.pc" @ONLY)
+    install(FILES ${CMAKE_BINARY_DIR}/ta-lib.pc DESTINATION lib/pkgconfig)
 endif()
 
-# The dev tools use internal, non-exported library symbols, so they need the
-# STATIC library. On Linux/macOS the shared library also exports every symbol, so
-# the tools can fall back to it there; on Windows the DLL exports only the public
-# TA_LIB_API surface, so a shared-only build cannot link the tools -- skip them
-# (a shared-only build is a packaging request; the dev tools are not needed).
-set(_TA_BUILD_TOOLS ${BUILD_DEV_TOOLS})
-if(BUILD_DEV_TOOLS AND WIN32 AND NOT BUILD_STATIC_LIBS)
-	message(WARNING "BUILD_DEV_TOOLS is ON but the dev tools require the static library "
-		"on Windows (BUILD_STATIC_LIBS=OFF); skipping ta_regtest and the benchmarks. "
-		"Set BUILD_STATIC_LIBS=ON to build them.")
-	set(_TA_BUILD_TOOLS OFF)
+# The tools reach TA_Globals, which no installed header declares. The
+# ELF/Mach-O library still exports it (src/ta_common/ta_global.h says why), so
+# the tools can fall back to the shared library there; the Windows DLL never
+# has, so a Windows shared-only build cannot link them and tests nothing by
+# default.
+if(WIN32 AND NOT BUILD_STATIC_LIBS)
+	set(_TA_TOOLS_LINKABLE OFF)
+else()
+	set(_TA_TOOLS_LINKABLE ON)
+endif()
+set(_TA_BUILD_TOOLS OFF)
+if(_TA_TOP_LEVEL)
+	set(_TA_TESTING_DEFAULT ${_TA_TOOLS_LINKABLE})
+	# Deprecated alias. OFF only seeds the default, so an explicit BUILD_TESTING wins.
+	if(DEFINED BUILD_DEV_TOOLS AND NOT BUILD_DEV_TOOLS)
+		message(DEPRECATION "BUILD_DEV_TOOLS is deprecated; use -DBUILD_TESTING=OFF instead.")
+		set(_TA_TESTING_DEFAULT OFF)
+	endif()
+	option(BUILD_TESTING "Build ta_regtest and register it with CTest" ${_TA_TESTING_DEFAULT})
+	message(STATUS "BUILD_TESTING: ${BUILD_TESTING}")
+	if(NOT _TA_TOOLS_LINKABLE AND (BUILD_TESTING OR BUILD_BENCHMARKS))
+		message(FATAL_ERROR "ta_regtest and the benchmarks need the static library on "
+			"Windows: set BUILD_STATIC_LIBS=ON, or BUILD_TESTING=OFF and BUILD_BENCHMARKS=OFF.")
+	endif()
+	if(BUILD_TESTING OR BUILD_BENCHMARKS)
+		set(_TA_BUILD_TOOLS ON)
+	endif()
 endif()
 
 if(_TA_BUILD_TOOLS)
@@ -600,6 +733,7 @@ if(_TA_BUILD_TOOLS)
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_bbands.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_imi.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ma.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_median.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_macd.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_minmax.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_rolling_extremum.c"
@@ -615,6 +749,7 @@ if(_TA_BUILD_TOOLS)
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_sar.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_stddev.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_correl.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_cti.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_beta.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_linearreg.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_wma.c"
@@ -626,20 +761,89 @@ if(_TA_BUILD_TOOLS)
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_mavp.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_s_overflow.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_div_zero.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_flat_decay.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_stream_finite.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_open_contract.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_composite1.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_composite2.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_marketfi.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_dosc.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_fisher.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_kvo.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ichimoku.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_sqzmom.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_zigzag.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_pso.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_rogerssatchell.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_emv.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_kst.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_kstext.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_chop.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_vwap.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_cmf.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_alligator.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_gator.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_kc.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_maenv.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_cpr.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_kurtosis.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_skew.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_sharpe.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_sortino.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_donchian.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_rma.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_cksp.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ce.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_macdv.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_supertrend.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_mfi.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_cmou.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_vortex.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_eri.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_cumsum.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_zlema.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_wavetrend.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_vhf.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_rvi.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_rvir.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ibs.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_frama.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_mcgd.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_vidya.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_alma.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_stc.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_auto_stabilization.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_transcendental_ref.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ssf.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_swak.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_fractal.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ha.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_tsi.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_kdj.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_fosc.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_dpo.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_percentrank.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_crsi.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_bbw.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_cg.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_percentb.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_si.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_percentile.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_cvi.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_massi.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ema_variation.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_adr.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_rvol.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ulcer_roll.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_ulcer.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_psy.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_func/test_variants.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/ta_test_legacy.c"
 
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/codegen_pipe.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/test_codegen.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/test_util.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/meta_ride.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/test_data.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/test_abstract.c"
 		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/server_verify.c"
@@ -648,14 +852,16 @@ if(_TA_BUILD_TOOLS)
 	)
 
 	# Link the static lib (built alongside by default); on a non-Windows
-	# shared-only build fall back to the shared lib, which exports all symbols.
-	# (The Windows shared-only case never reaches here -- see _TA_BUILD_TOOLS.)
+	# shared-only build fall back to the shared lib, which still exports the one
+	# internal these tools need.
+	# (A Windows shared-only build never gets here.)
 	if(BUILD_STATIC_LIBS)
 		set(TA_LIB_TOOL_TARGET ta-lib-static)
 	else()
 		set(TA_LIB_TOOL_TARGET ta-lib)
 	endif()
 
+	if(BUILD_TESTING)
 	add_executable(ta_regtest ${TA_REGTEST_SOURCES})
 
 	# Set the include directories for ta_regtest
@@ -678,6 +884,58 @@ if(_TA_BUILD_TOOLS)
 	set_target_properties(ta_regtest PROPERTIES
 		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
 	)
+
+	##############
+	# ta_refdata #
+	##############
+	# Writes the reference CSVs behind the function pages (scripts/build.py
+	# refdata). Developer-only: the released source tarball does not carry
+	# src/tools/ta_refdata, so the target exists only where the source does.
+	# It compiles ta_regtest's test_data.c to assert the committed corpus still
+	# equals the hard-coded arrays.
+	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_refdata/ta_refdata.c")
+	add_executable(ta_refdata
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_refdata/ta_refdata.c"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest/test_data.c"
+	)
+	target_include_directories(ta_refdata PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}/include"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_common"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_regtest"
+	)
+	if(WIN32)
+		target_link_libraries(ta_refdata PRIVATE ${TA_LIB_TOOL_TARGET})
+	else()
+		target_link_libraries(ta_refdata PRIVATE ${TA_LIB_TOOL_TARGET} m)
+	endif()
+	set_target_properties(ta_refdata PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+	)
+	endif() # ta_refdata source present
+
+	###############
+	# ta_examples #
+	###############
+	# Every function page's C sample, compiled and run on the synthetic series
+	# (generated by ta_codegen; registered with CTest below). Developer-only
+	# like ta_refdata: the released tarball does not carry src/tools/ta_examples.
+	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_examples/ta_examples.c")
+	add_executable(ta_examples
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_examples/ta_examples.c"
+	)
+	target_include_directories(ta_examples PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}/include"
+	)
+	if(WIN32)
+		target_link_libraries(ta_examples PRIVATE ${TA_LIB_TOOL_TARGET})
+	else()
+		target_link_libraries(ta_examples PRIVATE ${TA_LIB_TOOL_TARGET} m)
+	endif()
+	set_target_properties(ta_examples PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+	)
+	endif() # ta_examples source present
+	endif() # BUILD_TESTING
 
 	############
 	# ta_bench #
@@ -733,6 +991,38 @@ if(_TA_BUILD_TOOLS)
 		target_compile_options(ta_bench_direct PRIVATE -O3)
 	endif()
 
+	####################
+	# ta_bench_icount #
+	####################
+	# The nightly instruction-count suite (scripts/bench_icount.py). Generated
+	# by ta_codegen, but built HERE rather than by cargo like the other two
+	# generated benches, because it must link the shipped library: the single-TU
+	# -flto builds let gcc re-decide inlining corpus-wide, which moves hundreds
+	# of unrelated rows on an unrelated commit.
+	add_executable(ta_bench_icount
+		"${CMAKE_CURRENT_SOURCE_DIR}/ta_codegen/output/c/tools/ta_bench_icount.c"
+	)
+	target_include_directories(ta_bench_icount PRIVATE
+		"${CMAKE_CURRENT_SOURCE_DIR}/include"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/ta_common"
+		"${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_bench"
+	)
+	if(WIN32)
+		target_link_libraries(ta_bench_icount PRIVATE ${TA_LIB_TOOL_TARGET})
+	else()
+		target_link_libraries(ta_bench_icount PRIVATE ${TA_LIB_TOOL_TARGET} m)
+	endif()
+	set_target_properties(ta_bench_icount PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+	)
+	if(NOT MSVC)
+		# -g is not for symbol attribution (the counts come from callgrind client
+		# requests, not from the call graph); it is so callgrind_annotate can name
+		# a line when someone follows a regression by hand.
+		target_compile_options(ta_bench_icount PRIVATE -O3 -g)
+	endif()
+
 	# Stage the benches into bin/, which is where the docs and the perf skill
 	# invoke them, and where ta_bench_direct must find ./ta_bench_cg (cargo puts
 	# the two generated benches there).
@@ -750,10 +1040,14 @@ if(_TA_BUILD_TOOLS)
 		COMMAND ${CMAKE_COMMAND} -E copy_if_different
 		"$<TARGET_FILE:ta_bench_direct>"
 		"${CMAKE_CURRENT_SOURCE_DIR}/bin/$<TARGET_FILE_NAME:ta_bench_direct>"
-		DEPENDS ta_bench ta_bench_direct
+		COMMAND ${CMAKE_COMMAND} -E copy_if_different
+		"$<TARGET_FILE:ta_bench_icount>"
+		"${CMAKE_CURRENT_SOURCE_DIR}/bin/$<TARGET_FILE_NAME:ta_bench_icount>"
+		DEPENDS ta_bench ta_bench_direct ta_bench_icount
 	)
 	endif() # BUILD_BENCHMARKS
 
+	if(BUILD_TESTING)
 	# Add a custom target to ensure ta_regtest is copied to ta-lib/bin directory
 	# ta_regtest is a USER-facing tool — downstream packagers (brew) run it to
 	# verify the library behaves on their setup — so it is an ALL target and is
@@ -767,35 +1061,63 @@ if(_TA_BUILD_TOOLS)
 		DEPENDS ta_regtest
 	)
 
-endif()
-
-# --- Convenience test targets (run the C ta_regtest binary) ---
-# make test           - C reference tests only
-# make regtest        - cross-language codegen verification (C, Java, C#, Rust)
-#
-# These run the already-built C ta_regtest binary; building ta_codegen and the
-# language servers is the developer build script's job (scripts/build.py — run
-# `scripts/build.py servers` first). CMake itself never invokes cargo.
-#
-# Pass extra args: cmake --build . --target regtest -- REGTEST_ARGS="--function=SMA"
-
-if(_TA_BUILD_TOOLS)
-	# C reference tests only
-	add_custom_target(test
-		COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/bin"
-			./ta_regtest
-		DEPENDS ensure_ta_regtest_in_bin
-		COMMENT "Running C reference regression tests"
-	)
-
-	# Cross-language codegen verification (requires the servers to be pre-built
-	# via `scripts/build.py servers`).
+	# Cross-language codegen verification; needs the servers from
+	# `scripts/build.py servers` (CMake itself never invokes cargo).
 	add_custom_target(regtest
 		COMMAND ${CMAKE_COMMAND} -E chdir "${CMAKE_CURRENT_SOURCE_DIR}/bin"
-			./ta_regtest --codegen --language=c,java,csharp,rust
+			./ta_regtest --codegen --language=c,java,csharp,rust,ts,go
 		DEPENDS ensure_ta_regtest_in_bin
-		COMMENT "Running cross-language regression tests (C, Java, C#, Rust)"
+		COMMENT "Running cross-language regression tests (C, Java, C#, Rust, TypeScript, Go)"
 	)
+	endif() # BUILD_TESTING
+
+endif()
+
+###########
+# ta_fuzz #
+###########
+# Opt-in and developer-only like the benchmarks: the release tarball does not
+# carry src/tools/ta_fuzz. The harness links its own copy of the library,
+# built with the same instrumentation: AddressSanitizer sees only accesses made
+# by instrumented code, and libFuzzer steers only on edges it can count.
+if(_TA_TOP_LEVEL)
+	option(BUILD_FUZZ "Build the ta_fuzz libFuzzer harness (clang only, TA-Lib developers only)" OFF)
+endif()
+if(_TA_TOP_LEVEL AND BUILD_FUZZ)
+	if(NOT CMAKE_C_COMPILER_ID STREQUAL "Clang" OR MSVC)
+		message(FATAL_ERROR "BUILD_FUZZ needs LLVM clang, which ships libFuzzer; the C compiler is "
+			"${CMAKE_C_COMPILER_ID}. Configure a new build directory with -DCMAKE_C_COMPILER=clang.")
+	endif()
+	if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_fuzz/ta_fuzz.c")
+		message(FATAL_ERROR "BUILD_FUZZ: src/tools/ta_fuzz/ta_fuzz.c is not in this source tree.")
+	endif()
+	message(STATUS "BUILD_FUZZ: ON")
+	set(TA_FUZZ_FLAGS -fsanitize=address,undefined -fno-sanitize-recover=undefined
+		-fno-omit-frame-pointer -g)
+	add_library(ta-lib-fuzz STATIC ${LIB_SOURCES})
+	target_compile_options(ta-lib-fuzz PRIVATE -fsanitize=fuzzer-no-link ${TA_FUZZ_FLAGS})
+	target_include_directories(ta-lib-fuzz PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+	target_link_libraries(ta-lib-fuzz PUBLIC m)
+	add_executable(ta_fuzz "${CMAKE_CURRENT_SOURCE_DIR}/src/tools/ta_fuzz/ta_fuzz.c")
+	target_compile_options(ta_fuzz PRIVATE -fsanitize=fuzzer ${TA_FUZZ_FLAGS})
+	target_link_options(ta_fuzz PRIVATE -fsanitize=fuzzer ${TA_FUZZ_FLAGS})
+	target_link_libraries(ta_fuzz PRIVATE ta-lib-fuzz)
+	set_target_properties(ta_fuzz PROPERTIES
+		RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/bin"
+	)
+endif()
+
+# Keep enable_testing() in this top-level file: called from a subdirectory, a
+# ctest run at the build root finds no test and exits 0.
+if(_TA_TOP_LEVEL AND BUILD_TESTING)
+	enable_testing()
+	# The target name, not a path: it resolves the per-config output and takes
+	# the cross-compiling emulator. No TIMEOUT: a packager's --timeout must win
+	# on slow or emulated hosts.
+	add_test(NAME ta_regtest COMMAND ta_regtest)
+	if(TARGET ta_examples)
+		add_test(NAME ta_examples COMMAND ta_examples)
+	endif()
 endif()
 
 #############
@@ -811,7 +1133,7 @@ set(CPACK_BUILD_CONFIG "${CMAKE_BUILD_TYPE}")
 # Set common package metadata
 set(CPACK_PACKAGE_VERSION_MAJOR ${TA_LIB_VERSION_MAJOR})
 set(CPACK_PACKAGE_VERSION_MINOR ${TA_LIB_VERSION_MINOR})
-set(CPACK_PACKAGE_VERSION_PATCH ${TA_LIB_VERSION_BUILD})
+set(CPACK_PACKAGE_VERSION_PATCH ${TA_LIB_VERSION_PATCH})
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
 
 set(CPACK_PACKAGE_VENDOR "ta-lib.org")
@@ -859,7 +1181,13 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64")
 	  elseif(PLATFORM_ENV STREQUAL "x64")
 	    set(MSI_HOST_ARCH "x86_64")
 	  else()
-	    status(FATAL_ERROR "Unsupported vcvarsall target: ${PLATFORM_ENV}")
+	    # Platform is unset outside a vcvarsall shell and can hold an unrelated OEM
+	    # value; only the MSI package name reads this, so never fail configure on it.
+	    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+	      set(MSI_HOST_ARCH "x86_64")
+	    else()
+	      set(MSI_HOST_ARCH "x86_32")
+	    endif()
       endif()
     else()
 	  set(DEB_HOST_ARCH "amd64")

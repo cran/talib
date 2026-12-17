@@ -89,6 +89,9 @@ DEF_FUNCTION( T3,
 /* T3 END */
 
 /* TAN BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_TAN_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
 static const TA_InputParameterInfo    *TA_TAN_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real,
@@ -97,7 +100,7 @@ static const TA_InputParameterInfo    *TA_TAN_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_TAN_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_TAN_Default,
   NULL
 };
 
@@ -107,11 +110,14 @@ static const TA_OptInputParameterInfo *TA_TAN_OptInputs[] =
 DEF_FUNCTION( TAN,
               TA_GroupId_MathTransform,
               "Vector Trigonometric Tan",
-              TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* TAN END */
 
 /* TANH BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_TANH_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
 static const TA_InputParameterInfo    *TA_TANH_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real,
@@ -120,7 +126,7 @@ static const TA_InputParameterInfo    *TA_TANH_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_TANH_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_TANH_Default,
   NULL
 };
 
@@ -130,7 +136,7 @@ static const TA_OptInputParameterInfo *TA_TANH_OptInputs[] =
 DEF_FUNCTION( TANH,
               TA_GroupId_MathTransform,
               "Vector Trigonometric Tanh",
-              TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* TANH END */
 
@@ -160,6 +166,9 @@ DEF_FUNCTION( TEMA,
 /* TEMA END */
 
 /* TRANGE BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_TRANGE_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_TRANGE_Inputs[]    =
 {
   &TA_DEF_UI_Input_Price_HLC,
@@ -168,7 +177,7 @@ static const TA_InputParameterInfo    *TA_TRANGE_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_TRANGE_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_TRANGE_Default,
   NULL
 };
 
@@ -208,15 +217,21 @@ DEF_FUNCTION( TRIMA,
 /* TRIMA END */
 
 /* TRIX BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_TRIX_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
+static const TA_InputParameterInfo TA_TRIX_Input0 =
+                               { TA_Input_Real, "inReal", TA_IN_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_TRIX_Inputs[]    =
 {
-  &TA_DEF_UI_Input_Real,
+  &TA_TRIX_Input0,
   NULL
 };
 
 static const TA_OutputParameterInfo   *TA_TRIX_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_TRIX_Default,
   NULL
 };
 
@@ -228,7 +243,7 @@ static const TA_OptInputParameterInfo *TA_TRIX_OptInputs[] =
 DEF_FUNCTION( TRIX,
               TA_GroupId_MomentumIndicators,
               "1-day Rate-Of-Change (ROC) of a Triple Smooth EMA",
-              TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_STREAM | TA_FUNC_FLG_POSITIVE_INPUT
              );
 /* TRIX END */
 
@@ -256,6 +271,81 @@ DEF_FUNCTION( TSF,
               TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM
              );
 /* TSF END */
+
+/* TSI BEGIN */
+static const TA_IntegerRange TA_DEF_TSI_FirstPeriod =
+{
+   2,
+   100000,
+   2,
+   100,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_TSI_FirstPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInFirstPeriod",
+   0,
+
+   "First Smoothing Period",
+   (const void *)&TA_DEF_TSI_FirstPeriod,
+   25,
+   "Period of the first smoothing, applied to the raw momentum",
+
+   NULL
+};
+
+static const TA_IntegerRange TA_DEF_TSI_SecondPeriod =
+{
+   2,
+   100000,
+   2,
+   50,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_TSI_SecondPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInSecondPeriod",
+   0,
+
+   "Second Smoothing Period",
+   (const void *)&TA_DEF_TSI_SecondPeriod,
+   13,
+   "Period of the second smoothing, applied to the first",
+
+   NULL
+};
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_TSI_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
+static const TA_InputParameterInfo    *TA_TSI_Inputs[]    =
+{
+  &TA_DEF_UI_Input_Real,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_TSI_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real_TSI_Default,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_TSI_OptInputs[] =
+{ &TA_DEF_UI_D_TSI_FirstPeriod,
+  &TA_DEF_UI_D_TSI_SecondPeriod,
+  NULL
+};
+
+DEF_FUNCTION( TSI,
+              TA_GroupId_MomentumIndicators,
+              "True Strength Index",
+              TA_FUNC_FLG_STREAM
+             );
+/* TSI END */
 
 /* TYPPRICE BEGIN */
 static const TA_InputParameterInfo    *TA_TYPPRICE_Inputs[]    =
@@ -294,6 +384,7 @@ const TA_FuncDef *TA_DEF_TableT[] =
    ADD_TO_TABLE(TRIMA),
    ADD_TO_TABLE(TRIX),
    ADD_TO_TABLE(TSF),
+   ADD_TO_TABLE(TSI),
    ADD_TO_TABLE(TYPPRICE),
    NULL
 };

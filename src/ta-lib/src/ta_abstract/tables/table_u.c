@@ -38,6 +38,108 @@
 #include "ta_abstract.h"
 #include "ta_def_ui.h"
 
+/* ULCER BEGIN */
+static const TA_IntegerRange TA_DEF_ULCER_TimePeriod =
+{
+   2,
+   10000,
+   4,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_ULCER_TimePeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInTimePeriod",
+   0,
+
+   "Time Period",
+   (const void *)&TA_DEF_ULCER_TimePeriod,
+   14,
+   "Time period",
+
+   NULL
+};
+
+static const TA_InputParameterInfo TA_ULCER_Input0 =
+                               { TA_Input_Real, "inReal", TA_IN_POSITIVE };
+
+static const TA_InputParameterInfo    *TA_ULCER_Inputs[]    =
+{
+  &TA_ULCER_Input0,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_ULCER_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_ULCER_OptInputs[] =
+{ &TA_DEF_UI_D_ULCER_TimePeriod,
+  NULL
+};
+
+DEF_FUNCTION( ULCER,
+              TA_GroupId_VolatilityIndicators,
+              "Ulcer Index",
+              TA_FUNC_FLG_STREAM | TA_FUNC_FLG_POSITIVE_INPUT
+             );
+/* ULCER END */
+
+/* ULCER_ROLL BEGIN */
+static const TA_IntegerRange TA_DEF_ULCER_ROLL_TimePeriod =
+{
+   2,
+   10000,
+   4,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_ULCER_ROLL_TimePeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInTimePeriod",
+   0,
+
+   "Time Period",
+   (const void *)&TA_DEF_ULCER_ROLL_TimePeriod,
+   14,
+   "Time period",
+
+   NULL
+};
+
+static const TA_InputParameterInfo TA_ULCER_ROLL_Input0 =
+                               { TA_Input_Real, "inReal", TA_IN_POSITIVE };
+
+static const TA_InputParameterInfo    *TA_ULCER_ROLL_Inputs[]    =
+{
+  &TA_ULCER_ROLL_Input0,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_ULCER_ROLL_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_ULCER_ROLL_OptInputs[] =
+{ &TA_DEF_UI_D_ULCER_ROLL_TimePeriod,
+  NULL
+};
+
+DEF_FUNCTION( ULCER_ROLL,
+              TA_GroupId_VolatilityIndicators,
+              "Ulcer Index, rolling high",
+              TA_FUNC_FLG_STREAM | TA_FUNC_FLG_POSITIVE_INPUT
+             );
+/* ULCER_ROLL END */
+
 /* ULTOSC BEGIN */
 static const TA_OptInputParameterInfo TA_DEF_UI_D_ULTOSC_TimePeriod1 =
 {
@@ -81,6 +183,9 @@ static const TA_OptInputParameterInfo TA_DEF_UI_D_ULTOSC_TimePeriod3 =
    NULL
 };
 
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_ULTOSC_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_ULTOSC_Inputs[]    =
 {
   &TA_DEF_UI_Input_Price_HLC,
@@ -89,7 +194,7 @@ static const TA_InputParameterInfo    *TA_ULTOSC_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_ULTOSC_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_ULTOSC_Default,
   NULL
 };
 
@@ -100,11 +205,12 @@ static const TA_OptInputParameterInfo *TA_ULTOSC_OptInputs[] =
   NULL
 };
 
-DEF_FUNCTION( ULTOSC,
-              TA_GroupId_MomentumIndicators,
-              "Ultimate Oscillator",
-              TA_FUNC_FLG_STREAM
-             );
+DEF_FUNCTION_ATTRIBUTES( ULTOSC,
+                         TA_GroupId_MomentumIndicators,
+                         "Ultimate Oscillator",
+                         TA_FUNC_FLG_STREAM,
+                         "{\"outputs\":{\"outReal\":{\"levels\":[30,70]}}}"
+                       );
 /* ULTOSC END */
 
 /****************************************************************************
@@ -113,6 +219,8 @@ DEF_FUNCTION( ULTOSC,
  ****************************************************************************/
 const TA_FuncDef *TA_DEF_TableU[] =
 {
+   ADD_TO_TABLE(ULCER),
+   ADD_TO_TABLE(ULCER_ROLL),
    ADD_TO_TABLE(ULTOSC),
    NULL
 };

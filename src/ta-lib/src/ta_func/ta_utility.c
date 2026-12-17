@@ -47,26 +47,22 @@
  *  071926 MF,CC  Remove dead .NET/Java preprocessor branches (plain C only)
  *  072726 MF,CC  Bound TA_Set/GetUnstablePeriod below as well as above (#144)
  *  072826 MF,CC  Range-check against TA_FUNC_UNST_COUNT; ALL is now INT_MAX
- *  082126 MF,CC  TA_StreamOutRange: the range every stream handle carries (#241)
+ *  112726 MF,CC  TA_SetEMAVariation / TA_GetEMAVariation (#622)
  *
  */
-
-#include <string.h>
 
 #include "ta_utility.h"
 #include "ta_func.h"
 #include "ta_memory.h"
-#include "ta_func_stream_private.h"
 
 TA_RetCode TA_SetUnstablePeriod( TA_FuncUnstId id,
                                  unsigned int  unstablePeriod )
 {
    int i;
 
-   /* The wildcard is INT_MAX, far above every id, so it is tested by value and
+   /* The wildcard sits far above every id, so it is tested by value and
     * everything else must land inside the table. The unsigned compare wraps a
-    * negative id past the count instead of indexing behind the array -- an
-    * out-of-bounds write onto the adjacent TA_Globals->compatibility (#144) --
+    * negative id past the count instead of indexing behind the array (#144),
     * and stays correct whether the compiler gives the enum a signed or unsigned
     * underlying type (any width up to unsigned int).
     */
@@ -76,14 +72,17 @@ TA_RetCode TA_SetUnstablePeriod( TA_FuncUnstId id,
 
    /* The period is added to a lookback which is then used as an index, so an
     * unbounded one overflows that lookback NEGATIVE and the function indexes
-    * far past the end of its input. TA_MAX_INDEX is the ceiling the index space
+    * far past the end of its input. TA_INDEX_MAX is the ceiling the index space
     * already enforces on startIdx/endIdx; a warm-up longer than the largest
     * addressable series could never produce output, so nothing legitimate is
     * refused. Guarding here rather than in each lookback keeps the invariant in
     * one place -- every unstable-period function derives its lookback from this
-    * value.
+    * value. An Auto level is stored as itself and resolved to a count by each
+    * lookback (TA_GLOBALS_UNSTABLE).
     */
-   if( unstablePeriod > (unsigned int)TA_MAX_INDEX )
+   if( unstablePeriod > (unsigned int)TA_INDEX_MAX &&
+       unstablePeriod != (unsigned int)TA_UNSTABLE_AUTO_PREC_4 &&
+       unstablePeriod != (unsigned int)TA_UNSTABLE_AUTO_PREC_8 )
       return TA_BAD_PARAM;
 
    if( id == TA_FUNC_UNST_ALL )
@@ -113,43 +112,35 @@ unsigned int TA_GetUnstablePeriod( TA_FuncUnstId id )
    return TA_Globals->unstablePeriod[id];
 }
 
-TA_RetCode TA_SetCompatibility( TA_Compatibility value )
+TA_RetCode TA_SetEMAVariation( TA_EMAVariation value )
 {
-   /* Reject a value outside the enum rather than latching it. Without this the
-    * setter accepted anything and the getter echoed it back, so a caller had no
-    * way to tell a typo from a setting (open item 10 of
-    * docs/error-handling-spec.md). The function is deprecated; this is the whole
-    * fix, not a step toward a larger one.
-    */
-   if( value != TA_COMPATIBILITY_DEFAULT && value != TA_COMPATIBILITY_METASTOCK )
+   /* Unsigned, for the reason TA_SetUnstablePeriod gives. */
+   if( (unsigned int)value > (unsigned int)TA_EMAVariation_FIRST_BAR_SEED )
       return TA_BAD_PARAM;
 
-   TA_GLOBALS_COMPATIBILITY = value;
+   TA_Globals->emaVariation = value;
    return TA_SUCCESS;
 }
 
-TA_Compatibility TA_GetCompatibility( void )
+TA_EMAVariation TA_GetEMAVariation( void )
 {
-   return TA_GLOBALS_COMPATIBILITY;
+   return TA_Globals->emaVariation;
 }
 
-TA_RetCode TA_StreamOutRange( const void *stream,
-                              int *outBegIdx,
-                              int *outNBElement )
+/* DEPRECATED and inert since 0.8.1: there is no compatibility state left to
+ * set. The pair is kept so existing sources still compile and link -- the
+ * setter accepts any value and changes nothing, and the getter reports the only
+ * behaviour the library has. TA_LibcPriv carries no field for this on purpose:
+ * a body that tried to store the value would not compile.
+ */
+TA_LIB_API TA_RetCode TA_SetCompatibility( TA_Compatibility value )
 {
-   /* Every generated TA_<N>_Stream leads with TA_StreamRangeHead's two members,
-    * in its order — the C stream backend emits both from one field list. The
-    * structs themselves are private to the translation unit that defines them,
-    * so this reads the head out by object representation rather than through a
-    * type the caller could not name anyway.
-    */
-   TA_StreamRangeHead head;
-
-   if( !stream || !outBegIdx || !outNBElement )
-      return TA_BAD_PARAM;
-
-   memcpy( &head, stream, sizeof(head) );
-   *outBegIdx = head.outRangeBegIdx;
-   *outNBElement = head.outRangeCount;
+   (void)value;
    return TA_SUCCESS;
 }
+
+TA_LIB_API TA_Compatibility TA_GetCompatibility( void )
+{
+   return TA_COMPATIBILITY_DEFAULT;
+}
+

@@ -74,7 +74,7 @@ typedef enum {
 } TA_VOptKind;
 
 /* Members of the widest enum any optional parameter uses, from enums.yaml. */
-#define TA_V_MAX_ENUM_MEMBERS 12
+#define TA_V_MAX_ENUM_MEMBERS 17
 
 /* Concrete (never-sentinel) bounds for one optional parameter. */
 typedef struct {
@@ -375,6 +375,47 @@ static const TA_VOptSpec TA_VOpt_ADOSC[] = {
    { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
 };
 
+static TA_RetCode TA_ADR_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ADR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_ADR_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ADR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ADR[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_ADR[] = { 0 };
+static const TA_VOptSpec TA_VOpt_ADR[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 14.0 },
+};
+
 static TA_RetCode TA_ADX_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -461,6 +502,111 @@ static const TA_VOptSpec TA_VOpt_ADXR[] = {
    { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
 };
 
+static TA_RetCode TA_ALLIGATOR_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ALLIGATOR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInJawPeriod */,
+               (int)optIn[1] /* optInJawShift */,
+               (int)optIn[2] /* optInTeethPeriod */,
+               (int)optIn[3] /* optInTeethShift */,
+               (int)optIn[4] /* optInLipsPeriod */,
+               (int)optIn[5] /* optInLipsShift */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outJaw */,
+               outReal[1] /* outTeeth */,
+               outReal[2] /* outLips */
+               );
+}
+static TA_RetCode TA_ALLIGATOR_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ALLIGATOR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInJawPeriod */,
+               (int)optIn[1] /* optInJawShift */,
+               (int)optIn[2] /* optInTeethPeriod */,
+               (int)optIn[3] /* optInTeethShift */,
+               (int)optIn[4] /* optInLipsPeriod */,
+               (int)optIn[5] /* optInLipsShift */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outJaw */,
+               outReal[1] /* outTeeth */,
+               outReal[2] /* outLips */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ALLIGATOR[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_ALLIGATOR[] = { 0, 0, 0 };
+static const TA_VOptSpec TA_VOpt_ALLIGATOR[] = {
+   { "optInJawPeriod", TA_VOPT_INT, 1.0, 100000.0, 13.0 },
+   { "optInJawShift", TA_VOPT_INT, 0.0, 100000.0, 8.0 },
+   { "optInTeethPeriod", TA_VOPT_INT, 1.0, 100000.0, 8.0 },
+   { "optInTeethShift", TA_VOPT_INT, 0.0, 100000.0, 5.0 },
+   { "optInLipsPeriod", TA_VOPT_INT, 1.0, 100000.0, 5.0 },
+   { "optInLipsShift", TA_VOPT_INT, 0.0, 100000.0, 3.0 },
+};
+
+static TA_RetCode TA_ALMA_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ALMA(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInSigma */,
+               optIn[2] /* optInOffset */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_ALMA_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ALMA(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInSigma */,
+               optIn[2] /* optInOffset */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ALMA[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_ALMA[] = { 0 };
+static const TA_VOptSpec TA_VOpt_ALMA[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 9.0 },
+   { "optInSigma", TA_VOPT_REAL, 1.00000000000000002e-2, 3.00000000000000022e37, 6.0 },
+   { "optInOffset", TA_VOPT_REAL, 0.0, 1.0, 8.49999999999999978e-1 },
+};
+
 static TA_RetCode TA_AO_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -545,9 +691,9 @@ static TA_RetCode TA_APO_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_APO[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_APO[] = { 0 };
 static const TA_VOptSpec TA_VOpt_APO[] = {
-   { "optInFastPeriod", TA_VOPT_INT, 2.0, 100000.0, 12.0 },
-   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 26.0 },
-   { "optInMAType", TA_VOPT_ENUM, 0.0, 11.0, 1.0 },
+   { "optInFastPeriod", TA_VOPT_INT, 2.0, 10000.0, 12.0 },
+   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 10000.0, 26.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 1.0 },
 };
 
 static TA_RetCode TA_AROON_VFrameD( int startIdx, int endIdx,
@@ -632,6 +778,51 @@ static const TA_VInputKind TA_VIn_AROONOSC[] = { TA_VIN_HIGH, TA_VIN_LOW };
 static const int TA_VOutIsInt_AROONOSC[] = { 0 };
 static const TA_VOptSpec TA_VOpt_AROONOSC[] = {
    { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
+};
+
+static TA_RetCode TA_ASI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ASI(
+               startIdx,
+               endIdx,
+               in[0] /* inOpen */,
+               in[1] /* inHigh */,
+               in[2] /* inLow */,
+               in[3] /* inClose */,
+               optIn[0] /* optInLimitMove */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_ASI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ASI(
+               startIdx,
+               endIdx,
+               in[0] /* inOpen */,
+               in[1] /* inHigh */,
+               in[2] /* inLow */,
+               in[3] /* inClose */,
+               optIn[0] /* optInLimitMove */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ASI[] = { TA_VIN_OPEN, TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_ASI[] = { 0 };
+static const TA_VOptSpec TA_VOpt_ASI[] = {
+   { "optInLimitMove", TA_VOPT_REAL, 1.00000000000000002e-8, 3.00000000000000022e37, 3.0 },
 };
 
 static TA_RetCode TA_ASIN_VFrameD( int startIdx, int endIdx,
@@ -876,10 +1067,58 @@ static TA_RetCode TA_BBANDS_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_BBANDS[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_BBANDS[] = { 0, 0, 0 };
 static const TA_VOptSpec TA_VOpt_BBANDS[] = {
-   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 20.0 },
    { "optInNbDevUp", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 2.0 },
    { "optInNbDevDn", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 2.0 },
-   { "optInMAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
+};
+
+static TA_RetCode TA_BBW_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_BBW(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInNbDevUp */,
+               optIn[2] /* optInNbDevDn */,
+               (TA_MAType)(int)optIn[3] /* optInMAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_BBW_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_BBW(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInNbDevUp */,
+               optIn[2] /* optInNbDevDn */,
+               (TA_MAType)(int)optIn[3] /* optInMAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_BBW[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_BBW[] = { 0 };
+static const TA_VOptSpec TA_VOpt_BBW[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 20.0 },
+   { "optInNbDevUp", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 2.0 },
+   { "optInNbDevDn", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 2.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
 };
 
 static TA_RetCode TA_BETA_VFrameD( int startIdx, int endIdx,
@@ -3591,6 +3830,54 @@ static TA_RetCode TA_CDLXSIDEGAP3METHODS_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_CDLXSIDEGAP3METHODS[] = { TA_VIN_OPEN, TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
 static const int TA_VOutIsInt_CDLXSIDEGAP3METHODS[] = { 1 };
 
+static TA_RetCode TA_CE_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_CE(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInMultiplier */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealLong */,
+               outReal[1] /* outRealShort */
+               );
+}
+static TA_RetCode TA_CE_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_CE(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInMultiplier */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealLong */,
+               outReal[1] /* outRealShort */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CE[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_CE[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_CE[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 22.0 },
+   { "optInMultiplier", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 3.0 },
+};
+
 static TA_RetCode TA_CEIL_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -3626,6 +3913,182 @@ static TA_RetCode TA_CEIL_VFrameS( int startIdx, int endIdx,
 
 static const TA_VInputKind TA_VIn_CEIL[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_CEIL[] = { 0 };
+
+static TA_RetCode TA_CG_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_CG(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_CG_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_CG(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CG[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_CG[] = { 0 };
+static const TA_VOptSpec TA_VOpt_CG[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+};
+
+static TA_RetCode TA_CHOP_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_CHOP(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_CHOP_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_CHOP(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CHOP[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_CHOP[] = { 0 };
+static const TA_VOptSpec TA_VOpt_CHOP[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
+};
+
+static TA_RetCode TA_CHOPTR_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_CHOPTR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_CHOPTR_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_CHOPTR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CHOPTR[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_CHOPTR[] = { 0 };
+static const TA_VOptSpec TA_VOpt_CHOPTR[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
+};
+
+static TA_RetCode TA_CKSP_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_CKSP(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInMultiplier */,
+               (int)optIn[2] /* optInStopPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outHighStop */,
+               outReal[1] /* outLowStop */
+               );
+}
+static TA_RetCode TA_CKSP_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_CKSP(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInMultiplier */,
+               (int)optIn[2] /* optInStopPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outHighStop */,
+               outReal[1] /* outLowStop */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CKSP[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_CKSP[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_CKSP[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+   { "optInMultiplier", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 1.0 },
+   { "optInStopPeriod", TA_VOPT_INT, 1.0, 100000.0, 9.0 },
+};
 
 static TA_RetCode TA_CMF_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
@@ -3750,6 +4213,51 @@ static const TA_VOptSpec TA_VOpt_CMOU[] = {
    { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
 };
 
+static TA_RetCode TA_COPPOCK_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_COPPOCK(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInWMAPeriod */,
+               (int)optIn[1] /* optInROC1Period */,
+               (int)optIn[2] /* optInROC2Period */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_COPPOCK_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_COPPOCK(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInWMAPeriod */,
+               (int)optIn[1] /* optInROC1Period */,
+               (int)optIn[2] /* optInROC2Period */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_COPPOCK[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_COPPOCK[] = { 0 };
+static const TA_VOptSpec TA_VOpt_COPPOCK[] = {
+   { "optInWMAPeriod", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+   { "optInROC1Period", TA_VOPT_INT, 1.0, 100000.0, 11.0 },
+   { "optInROC2Period", TA_VOPT_INT, 1.0, 100000.0, 14.0 },
+};
+
 static TA_RetCode TA_CORREL_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -3863,6 +4371,214 @@ static TA_RetCode TA_COSH_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_COSH[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_COSH[] = { 0 };
 
+static TA_RetCode TA_CPR_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_CPR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealUpperBand */,
+               outReal[1] /* outRealMiddleBand */,
+               outReal[2] /* outRealLowerBand */
+               );
+}
+static TA_RetCode TA_CPR_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_S_CPR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealUpperBand */,
+               outReal[1] /* outRealMiddleBand */,
+               outReal[2] /* outRealLowerBand */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CPR[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_CPR[] = { 0, 0, 0 };
+
+static TA_RetCode TA_CRSI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_CRSI(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInStreakPeriod */,
+               (int)optIn[2] /* optInRankPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_CRSI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_CRSI(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInStreakPeriod */,
+               (int)optIn[2] /* optInRankPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CRSI[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_CRSI[] = { 0 };
+static const TA_VOptSpec TA_VOpt_CRSI[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 3.0 },
+   { "optInStreakPeriod", TA_VOPT_INT, 2.0, 100000.0, 2.0 },
+   { "optInRankPeriod", TA_VOPT_INT, 2.0, 10000.0, 100.0 },
+};
+
+static TA_RetCode TA_CTI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_CTI(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_CTI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_CTI(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CTI[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_CTI[] = { 0 };
+static const TA_VOptSpec TA_VOpt_CTI[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+};
+
+static TA_RetCode TA_CUMSUM_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_CUMSUM(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_CUMSUM_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_S_CUMSUM(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CUMSUM[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_CUMSUM[] = { 0 };
+
+static TA_RetCode TA_CVI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_CVI(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInROCPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_CVI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_CVI(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInROCPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_CVI[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_CVI[] = { 0 };
+static const TA_VOptSpec TA_VOpt_CVI[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+   { "optInROCPeriod", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+};
+
 static TA_RetCode TA_DEMA_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -3939,6 +4655,138 @@ static TA_RetCode TA_DIV_VFrameS( int startIdx, int endIdx,
 
 static const TA_VInputKind TA_VIn_DIV[] = { TA_VIN_REAL, TA_VIN_REAL };
 static const int TA_VOutIsInt_DIV[] = { 0 };
+
+static TA_RetCode TA_DONCHIAN_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_DONCHIAN(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealUpperBand */,
+               outReal[1] /* outRealMiddleBand */,
+               outReal[2] /* outRealLowerBand */
+               );
+}
+static TA_RetCode TA_DONCHIAN_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_DONCHIAN(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealUpperBand */,
+               outReal[1] /* outRealMiddleBand */,
+               outReal[2] /* outRealLowerBand */
+               );
+}
+
+static const TA_VInputKind TA_VIn_DONCHIAN[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_DONCHIAN[] = { 0, 0, 0 };
+static const TA_VOptSpec TA_VOpt_DONCHIAN[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+};
+
+static TA_RetCode TA_DOSC_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_DOSC(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInFirstPeriod */,
+               (int)optIn[2] /* optInSecondPeriod */,
+               (int)optIn[3] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_DOSC_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_DOSC(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInFirstPeriod */,
+               (int)optIn[2] /* optInSecondPeriod */,
+               (int)optIn[3] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_DOSC[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_DOSC[] = { 0 };
+static const TA_VOptSpec TA_VOpt_DOSC[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
+   { "optInFirstPeriod", TA_VOPT_INT, 2.0, 100000.0, 5.0 },
+   { "optInSecondPeriod", TA_VOPT_INT, 2.0, 100000.0, 3.0 },
+   { "optInSignalPeriod", TA_VOPT_INT, 2.0, 100000.0, 9.0 },
+};
+
+static TA_RetCode TA_DPO_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_DPO(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_DPO_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_DPO(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_DPO[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_DPO[] = { 0 };
+static const TA_VOptSpec TA_VOpt_DPO[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+};
 
 static TA_RetCode TA_DX_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
@@ -4063,6 +4911,136 @@ static const TA_VOptSpec TA_VOpt_EMA[] = {
    { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
 };
 
+static TA_RetCode TA_EMV_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_EMV(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inVolume */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInVolumeDivisor */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_EMV_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_EMV(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inVolume */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInVolumeDivisor */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_EMV[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_VOLUME };
+static const int TA_VOutIsInt_EMV[] = { 0 };
+static const TA_VOptSpec TA_VOpt_EMV[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 14.0 },
+   { "optInVolumeDivisor", TA_VOPT_REAL, 1.0, 3.00000000000000022e37, 10000.0 },
+};
+
+static TA_RetCode TA_ER_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ER(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_ER_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ER(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ER[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_ER[] = { 0 };
+static const TA_VOptSpec TA_VOpt_ER[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+};
+
+static TA_RetCode TA_ERI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ERI(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outBullPower */,
+               outReal[1] /* outBearPower */
+               );
+}
+static TA_RetCode TA_ERI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ERI(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outBullPower */,
+               outReal[1] /* outBearPower */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ERI[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_ERI[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_ERI[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 13.0 },
+};
+
 static TA_RetCode TA_EXP_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -4099,6 +5077,49 @@ static TA_RetCode TA_EXP_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_EXP[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_EXP[] = { 0 };
 
+static TA_RetCode TA_FISHER_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_FISHER(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outFisher */,
+               outReal[1] /* outTrigger */
+               );
+}
+static TA_RetCode TA_FISHER_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_FISHER(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outFisher */,
+               outReal[1] /* outTrigger */
+               );
+}
+
+static const TA_VInputKind TA_VIn_FISHER[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_FISHER[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_FISHER[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+};
+
 static TA_RetCode TA_FLOOR_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -4134,6 +5155,238 @@ static TA_RetCode TA_FLOOR_VFrameS( int startIdx, int endIdx,
 
 static const TA_VInputKind TA_VIn_FLOOR[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_FLOOR[] = { 0 };
+
+static TA_RetCode TA_FOSC_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_FOSC(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_FOSC_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_FOSC(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_FOSC[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_FOSC[] = { 0 };
+static const TA_VOptSpec TA_VOpt_FOSC[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 5.0 },
+};
+
+static TA_RetCode TA_FRACTAL_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outReal;
+   return TA_FRACTAL(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInLeftBars */,
+               (int)optIn[1] /* optInRightBars */,
+               outBegIdx,
+               outNBElement,
+               outInteger[0] /* outSwingHigh */,
+               outInteger[1] /* outSwingLow */
+               );
+}
+static TA_RetCode TA_FRACTAL_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outReal;
+   return TA_S_FRACTAL(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInLeftBars */,
+               (int)optIn[1] /* optInRightBars */,
+               outBegIdx,
+               outNBElement,
+               outInteger[0] /* outSwingHigh */,
+               outInteger[1] /* outSwingLow */
+               );
+}
+
+static const TA_VInputKind TA_VIn_FRACTAL[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_FRACTAL[] = { 1, 1 };
+static const TA_VOptSpec TA_VOpt_FRACTAL[] = {
+   { "optInLeftBars", TA_VOPT_INT, 1.0, 100000.0, 2.0 },
+   { "optInRightBars", TA_VOPT_INT, 1.0, 100000.0, 2.0 },
+};
+
+static TA_RetCode TA_FRAMA_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_FRAMA(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_FRAMA_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_FRAMA(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_FRAMA[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_FRAMA[] = { 0 };
+static const TA_VOptSpec TA_VOpt_FRAMA[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 16.0 },
+};
+
+static TA_RetCode TA_GATOR_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_GATOR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInJawPeriod */,
+               (int)optIn[1] /* optInJawShift */,
+               (int)optIn[2] /* optInTeethPeriod */,
+               (int)optIn[3] /* optInTeethShift */,
+               (int)optIn[4] /* optInLipsPeriod */,
+               (int)optIn[5] /* optInLipsShift */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outUpper */,
+               outReal[1] /* outLower */
+               );
+}
+static TA_RetCode TA_GATOR_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_GATOR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInJawPeriod */,
+               (int)optIn[1] /* optInJawShift */,
+               (int)optIn[2] /* optInTeethPeriod */,
+               (int)optIn[3] /* optInTeethShift */,
+               (int)optIn[4] /* optInLipsPeriod */,
+               (int)optIn[5] /* optInLipsShift */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outUpper */,
+               outReal[1] /* outLower */
+               );
+}
+
+static const TA_VInputKind TA_VIn_GATOR[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_GATOR[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_GATOR[] = {
+   { "optInJawPeriod", TA_VOPT_INT, 1.0, 100000.0, 13.0 },
+   { "optInJawShift", TA_VOPT_INT, 0.0, 100000.0, 8.0 },
+   { "optInTeethPeriod", TA_VOPT_INT, 1.0, 100000.0, 8.0 },
+   { "optInTeethShift", TA_VOPT_INT, 0.0, 100000.0, 5.0 },
+   { "optInLipsPeriod", TA_VOPT_INT, 1.0, 100000.0, 5.0 },
+   { "optInLipsShift", TA_VOPT_INT, 0.0, 100000.0, 3.0 },
+};
+
+static TA_RetCode TA_HA_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_HA(
+               startIdx,
+               endIdx,
+               in[0] /* inOpen */,
+               in[1] /* inHigh */,
+               in[2] /* inLow */,
+               in[3] /* inClose */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outHAOpen */,
+               outReal[1] /* outHAHigh */,
+               outReal[2] /* outHALow */,
+               outReal[3] /* outHAClose */
+               );
+}
+static TA_RetCode TA_HA_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_S_HA(
+               startIdx,
+               endIdx,
+               in[0] /* inOpen */,
+               in[1] /* inHigh */,
+               in[2] /* inLow */,
+               in[3] /* inClose */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outHAOpen */,
+               outReal[1] /* outHAHigh */,
+               outReal[2] /* outHALow */,
+               outReal[3] /* outHAClose */
+               );
+}
+
+static const TA_VInputKind TA_VIn_HA[] = { TA_VIN_OPEN, TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_HA[] = { 0, 0, 0, 0 };
 
 static TA_RetCode TA_HMA_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
@@ -4394,6 +5647,99 @@ static TA_RetCode TA_HT_TRENDMODE_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_HT_TRENDMODE[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_HT_TRENDMODE[] = { 1 };
 
+static TA_RetCode TA_IBS_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_IBS(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_IBS_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_S_IBS(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_IBS[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_IBS[] = { 0 };
+
+static TA_RetCode TA_ICHIMOKU_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ICHIMOKU(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTenkanPeriod */,
+               (int)optIn[1] /* optInKijunPeriod */,
+               (int)optIn[2] /* optInSenkouBPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outTenkanSen */,
+               outReal[1] /* outKijunSen */,
+               outReal[2] /* outSenkouSpanA */,
+               outReal[3] /* outSenkouSpanB */
+               );
+}
+static TA_RetCode TA_ICHIMOKU_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ICHIMOKU(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTenkanPeriod */,
+               (int)optIn[1] /* optInKijunPeriod */,
+               (int)optIn[2] /* optInSenkouBPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outTenkanSen */,
+               outReal[1] /* outKijunSen */,
+               outReal[2] /* outSenkouSpanA */,
+               outReal[3] /* outSenkouSpanB */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ICHIMOKU[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_ICHIMOKU[] = { 0, 0, 0, 0 };
+static const TA_VOptSpec TA_VOpt_ICHIMOKU[] = {
+   { "optInTenkanPeriod", TA_VOPT_INT, 2.0, 100000.0, 9.0 },
+   { "optInKijunPeriod", TA_VOPT_INT, 2.0, 100000.0, 26.0 },
+   { "optInSenkouBPeriod", TA_VOPT_INT, 2.0, 100000.0, 52.0 },
+};
+
 static TA_RetCode TA_IMI_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -4472,6 +5818,346 @@ static const TA_VInputKind TA_VIn_KAMA[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_KAMA[] = { 0 };
 static const TA_VOptSpec TA_VOpt_KAMA[] = {
    { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
+};
+
+static TA_RetCode TA_KC_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_KC(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInATRPeriod */,
+               optIn[2] /* optInNbDev */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealUpperBand */,
+               outReal[1] /* outRealMiddleBand */,
+               outReal[2] /* outRealLowerBand */
+               );
+}
+static TA_RetCode TA_KC_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_KC(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInATRPeriod */,
+               optIn[2] /* optInNbDev */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealUpperBand */,
+               outReal[1] /* outRealMiddleBand */,
+               outReal[2] /* outRealLowerBand */
+               );
+}
+
+static const TA_VInputKind TA_VIn_KC[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_KC[] = { 0, 0, 0 };
+static const TA_VOptSpec TA_VOpt_KC[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+   { "optInATRPeriod", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+   { "optInNbDev", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 2.0 },
+};
+
+static TA_RetCode TA_KDJ_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_KDJ(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInFastK_Period */,
+               (int)optIn[1] /* optInSlowK_Period */,
+               (TA_MAType)(int)optIn[2] /* optInSlowK_MAType */,
+               (int)optIn[3] /* optInSlowD_Period */,
+               (TA_MAType)(int)optIn[4] /* optInSlowD_MAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outK */,
+               outReal[1] /* outD */,
+               outReal[2] /* outJ */
+               );
+}
+static TA_RetCode TA_KDJ_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_KDJ(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInFastK_Period */,
+               (int)optIn[1] /* optInSlowK_Period */,
+               (TA_MAType)(int)optIn[2] /* optInSlowK_MAType */,
+               (int)optIn[3] /* optInSlowD_Period */,
+               (TA_MAType)(int)optIn[4] /* optInSlowD_MAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outK */,
+               outReal[1] /* outD */,
+               outReal[2] /* outJ */
+               );
+}
+
+static const TA_VInputKind TA_VIn_KDJ[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_KDJ[] = { 0, 0, 0 };
+static const TA_VOptSpec TA_VOpt_KDJ[] = {
+   { "optInFastK_Period", TA_VOPT_INT, 1.0, 100000.0, 9.0 },
+   { "optInSlowK_Period", TA_VOPT_INT, 1.0, 10000.0, 3.0 },
+   { "optInSlowK_MAType", TA_VOPT_ENUM, 0.0, 16.0, 13.0 },
+   { "optInSlowD_Period", TA_VOPT_INT, 1.0, 10000.0, 3.0 },
+   { "optInSlowD_MAType", TA_VOPT_ENUM, 0.0, 16.0, 13.0 },
+};
+
+static TA_RetCode TA_KST_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_KST(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInROC1Period */,
+               (int)optIn[1] /* optInROC2Period */,
+               (int)optIn[2] /* optInROC3Period */,
+               (int)optIn[3] /* optInROC4Period */,
+               (int)optIn[4] /* optInSMA1Period */,
+               (int)optIn[5] /* optInSMA2Period */,
+               (int)optIn[6] /* optInSMA3Period */,
+               (int)optIn[7] /* optInSMA4Period */,
+               (int)optIn[8] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outKST */,
+               outReal[1] /* outKSTSignal */
+               );
+}
+static TA_RetCode TA_KST_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_KST(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInROC1Period */,
+               (int)optIn[1] /* optInROC2Period */,
+               (int)optIn[2] /* optInROC3Period */,
+               (int)optIn[3] /* optInROC4Period */,
+               (int)optIn[4] /* optInSMA1Period */,
+               (int)optIn[5] /* optInSMA2Period */,
+               (int)optIn[6] /* optInSMA3Period */,
+               (int)optIn[7] /* optInSMA4Period */,
+               (int)optIn[8] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outKST */,
+               outReal[1] /* outKSTSignal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_KST[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_KST[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_KST[] = {
+   { "optInROC1Period", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+   { "optInROC2Period", TA_VOPT_INT, 1.0, 100000.0, 15.0 },
+   { "optInROC3Period", TA_VOPT_INT, 1.0, 100000.0, 20.0 },
+   { "optInROC4Period", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
+   { "optInSMA1Period", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+   { "optInSMA2Period", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+   { "optInSMA3Period", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+   { "optInSMA4Period", TA_VOPT_INT, 1.0, 100000.0, 15.0 },
+   { "optInSignalPeriod", TA_VOPT_INT, 1.0, 100000.0, 9.0 },
+};
+
+static TA_RetCode TA_KSTEXT_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_KSTEXT(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInROC1Period */,
+               (int)optIn[1] /* optInROC2Period */,
+               (int)optIn[2] /* optInROC3Period */,
+               (int)optIn[3] /* optInROC4Period */,
+               (int)optIn[4] /* optInMA1Period */,
+               (int)optIn[5] /* optInMA2Period */,
+               (int)optIn[6] /* optInMA3Period */,
+               (int)optIn[7] /* optInMA4Period */,
+               (int)optIn[8] /* optInSignalPeriod */,
+               (TA_MAType)(int)optIn[9] /* optInROCMAType */,
+               (TA_MAType)(int)optIn[10] /* optInSignalMAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outKST */,
+               outReal[1] /* outKSTSignal */
+               );
+}
+static TA_RetCode TA_KSTEXT_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_KSTEXT(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInROC1Period */,
+               (int)optIn[1] /* optInROC2Period */,
+               (int)optIn[2] /* optInROC3Period */,
+               (int)optIn[3] /* optInROC4Period */,
+               (int)optIn[4] /* optInMA1Period */,
+               (int)optIn[5] /* optInMA2Period */,
+               (int)optIn[6] /* optInMA3Period */,
+               (int)optIn[7] /* optInMA4Period */,
+               (int)optIn[8] /* optInSignalPeriod */,
+               (TA_MAType)(int)optIn[9] /* optInROCMAType */,
+               (TA_MAType)(int)optIn[10] /* optInSignalMAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outKST */,
+               outReal[1] /* outKSTSignal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_KSTEXT[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_KSTEXT[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_KSTEXT[] = {
+   { "optInROC1Period", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+   { "optInROC2Period", TA_VOPT_INT, 1.0, 100000.0, 15.0 },
+   { "optInROC3Period", TA_VOPT_INT, 1.0, 100000.0, 20.0 },
+   { "optInROC4Period", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
+   { "optInMA1Period", TA_VOPT_INT, 1.0, 10000.0, 10.0 },
+   { "optInMA2Period", TA_VOPT_INT, 1.0, 10000.0, 10.0 },
+   { "optInMA3Period", TA_VOPT_INT, 1.0, 10000.0, 10.0 },
+   { "optInMA4Period", TA_VOPT_INT, 1.0, 10000.0, 15.0 },
+   { "optInSignalPeriod", TA_VOPT_INT, 1.0, 10000.0, 9.0 },
+   { "optInROCMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
+   { "optInSignalMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
+};
+
+static TA_RetCode TA_KURTOSIS_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_KURTOSIS(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_KURTOSIS_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_KURTOSIS(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_KURTOSIS[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_KURTOSIS[] = { 0 };
+static const TA_VOptSpec TA_VOpt_KURTOSIS[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 4.0, 10000.0, 30.0 },
+};
+
+static TA_RetCode TA_KVO_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_KVO(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               in[3] /* inVolume */,
+               (int)optIn[0] /* optInFastPeriod */,
+               (int)optIn[1] /* optInSlowPeriod */,
+               (int)optIn[2] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outKVO */,
+               outReal[1] /* outKVOSignal */
+               );
+}
+static TA_RetCode TA_KVO_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_KVO(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               in[3] /* inVolume */,
+               (int)optIn[0] /* optInFastPeriod */,
+               (int)optIn[1] /* optInSlowPeriod */,
+               (int)optIn[2] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outKVO */,
+               outReal[1] /* outKVOSignal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_KVO[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE, TA_VIN_VOLUME };
+static const int TA_VOutIsInt_KVO[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_KVO[] = {
+   { "optInFastPeriod", TA_VOPT_INT, 2.0, 100000.0, 34.0 },
+   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 55.0 },
+   { "optInSignalPeriod", TA_VOPT_INT, 2.0, 100000.0, 13.0 },
 };
 
 static TA_RetCode TA_LINEARREG_VFrameD( int startIdx, int endIdx,
@@ -4740,8 +6426,8 @@ static TA_RetCode TA_MA_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_MA[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_MA[] = { 0 };
 static const TA_VOptSpec TA_VOpt_MA[] = {
-   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
-   { "optInMAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 10000.0, 30.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
 };
 
 static TA_RetCode TA_MACD_VFrameD( int startIdx, int endIdx,
@@ -4843,12 +6529,12 @@ static TA_RetCode TA_MACDEXT_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_MACDEXT[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_MACDEXT[] = { 0, 0, 0 };
 static const TA_VOptSpec TA_VOpt_MACDEXT[] = {
-   { "optInFastPeriod", TA_VOPT_INT, 2.0, 100000.0, 12.0 },
-   { "optInFastMAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
-   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 26.0 },
-   { "optInSlowMAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
-   { "optInSignalPeriod", TA_VOPT_INT, 1.0, 100000.0, 9.0 },
-   { "optInSignalMAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
+   { "optInFastPeriod", TA_VOPT_INT, 2.0, 10000.0, 12.0 },
+   { "optInFastMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
+   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 10000.0, 26.0 },
+   { "optInSlowMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
+   { "optInSignalPeriod", TA_VOPT_INT, 1.0, 10000.0, 9.0 },
+   { "optInSignalMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
 };
 
 static TA_RetCode TA_MACDFIX_VFrameD( int startIdx, int endIdx,
@@ -4892,6 +6578,111 @@ static const TA_VInputKind TA_VIn_MACDFIX[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_MACDFIX[] = { 0, 0, 0 };
 static const TA_VOptSpec TA_VOpt_MACDFIX[] = {
    { "optInSignalPeriod", TA_VOPT_INT, 1.0, 100000.0, 9.0 },
+};
+
+static TA_RetCode TA_MACDV_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_MACDV(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInFastPeriod */,
+               (int)optIn[1] /* optInSlowPeriod */,
+               (int)optIn[2] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outMACDV */,
+               outReal[1] /* outMACDVSignal */,
+               outReal[2] /* outMACDVHist */
+               );
+}
+static TA_RetCode TA_MACDV_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_MACDV(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInFastPeriod */,
+               (int)optIn[1] /* optInSlowPeriod */,
+               (int)optIn[2] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outMACDV */,
+               outReal[1] /* outMACDVSignal */,
+               outReal[2] /* outMACDVHist */
+               );
+}
+
+static const TA_VInputKind TA_VIn_MACDV[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_MACDV[] = { 0, 0, 0 };
+static const TA_VOptSpec TA_VOpt_MACDV[] = {
+   { "optInFastPeriod", TA_VOPT_INT, 2.0, 100000.0, 12.0 },
+   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 26.0 },
+   { "optInSignalPeriod", TA_VOPT_INT, 1.0, 100000.0, 9.0 },
+};
+
+static TA_RetCode TA_MAENV_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_MAENV(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInPercentUp */,
+               optIn[2] /* optInPercentDn */,
+               (TA_MAType)(int)optIn[3] /* optInMAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealUpperBand */,
+               outReal[1] /* outRealMiddleBand */,
+               outReal[2] /* outRealLowerBand */
+               );
+}
+static TA_RetCode TA_MAENV_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_MAENV(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInPercentUp */,
+               optIn[2] /* optInPercentDn */,
+               (TA_MAType)(int)optIn[3] /* optInMAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outRealUpperBand */,
+               outReal[1] /* outRealMiddleBand */,
+               outReal[2] /* outRealLowerBand */
+               );
+}
+
+static const TA_VInputKind TA_VIn_MAENV[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_MAENV[] = { 0, 0, 0 };
+static const TA_VOptSpec TA_VOpt_MAENV[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 10000.0, 20.0 },
+   { "optInPercentUp", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 10.0 },
+   { "optInPercentDn", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 10.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
 };
 
 static TA_RetCode TA_MAMA_VFrameD( int startIdx, int endIdx,
@@ -4978,6 +6769,50 @@ static TA_RetCode TA_MARKETFI_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_MARKETFI[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_VOLUME };
 static const int TA_VOutIsInt_MARKETFI[] = { 0 };
 
+static TA_RetCode TA_MASSI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_MASSI(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInFastPeriod */,
+               (int)optIn[1] /* optInSlowPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_MASSI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_MASSI(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInFastPeriod */,
+               (int)optIn[1] /* optInSlowPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_MASSI[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_MASSI[] = { 0 };
+static const TA_VOptSpec TA_VOpt_MASSI[] = {
+   { "optInFastPeriod", TA_VOPT_INT, 2.0, 100000.0, 9.0 },
+   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 25.0 },
+};
+
 static TA_RetCode TA_MAVP_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -5020,9 +6855,9 @@ static TA_RetCode TA_MAVP_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_MAVP[] = { TA_VIN_REAL, TA_VIN_PERIODS };
 static const int TA_VOutIsInt_MAVP[] = { 0 };
 static const TA_VOptSpec TA_VOpt_MAVP[] = {
-   { "optInMinPeriod", TA_VOPT_INT, 1.0, 100000.0, 2.0 },
-   { "optInMaxPeriod", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
-   { "optInMAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
+   { "optInMinPeriod", TA_VOPT_INT, 1.0, 10000.0, 2.0 },
+   { "optInMaxPeriod", TA_VOPT_INT, 1.0, 10000.0, 30.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
 };
 
 static TA_RetCode TA_MAX_VFrameD( int startIdx, int endIdx,
@@ -5101,6 +6936,84 @@ static const TA_VInputKind TA_VIn_MAXINDEX[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_MAXINDEX[] = { 1 };
 static const TA_VOptSpec TA_VOpt_MAXINDEX[] = {
    { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 30.0 },
+};
+
+static TA_RetCode TA_MCGD_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_MCGD(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_MCGD_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_MCGD(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_MCGD[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_MCGD[] = { 0 };
+static const TA_VOptSpec TA_VOpt_MCGD[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
+};
+
+static TA_RetCode TA_MEDIAN_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_MEDIAN(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_MEDIAN_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_MEDIAN(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_MEDIAN[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_MEDIAN[] = { 0 };
+static const TA_VOptSpec TA_VOpt_MEDIAN[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 30.0 },
 };
 
 static TA_RetCode TA_MEDPRICE_VFrameD( int startIdx, int endIdx,
@@ -5706,6 +7619,135 @@ static TA_RetCode TA_OBV_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_OBV[] = { TA_VIN_REAL, TA_VIN_VOLUME };
 static const int TA_VOutIsInt_OBV[] = { 0 };
 
+static TA_RetCode TA_PERCENTB_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_PERCENTB(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInNbDevUp */,
+               optIn[2] /* optInNbDevDn */,
+               (TA_MAType)(int)optIn[3] /* optInMAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_PERCENTB_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_PERCENTB(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInNbDevUp */,
+               optIn[2] /* optInNbDevDn */,
+               (TA_MAType)(int)optIn[3] /* optInMAType */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_PERCENTB[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_PERCENTB[] = { 0 };
+static const TA_VOptSpec TA_VOpt_PERCENTB[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 20.0 },
+   { "optInNbDevUp", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 2.0 },
+   { "optInNbDevDn", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 2.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
+};
+
+static TA_RetCode TA_PERCENTILE_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_PERCENTILE(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInPercentile */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_PERCENTILE_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_PERCENTILE(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInPercentile */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_PERCENTILE[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_PERCENTILE[] = { 0 };
+static const TA_VOptSpec TA_VOpt_PERCENTILE[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 100.0 },
+   { "optInPercentile", TA_VOPT_REAL, 0.0, 100.0, 50.0 },
+};
+
+static TA_RetCode TA_PERCENTRANK_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_PERCENTRANK(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_PERCENTRANK_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_PERCENTRANK(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_PERCENTRANK[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_PERCENTRANK[] = { 0 };
+static const TA_VOptSpec TA_VOpt_PERCENTRANK[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 100.0 },
+};
+
 static TA_RetCode TA_PLUS_DI_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -5830,9 +7872,94 @@ static TA_RetCode TA_PPO_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_PPO[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_PPO[] = { 0 };
 static const TA_VOptSpec TA_VOpt_PPO[] = {
-   { "optInFastPeriod", TA_VOPT_INT, 2.0, 100000.0, 12.0 },
-   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 26.0 },
-   { "optInMAType", TA_VOPT_ENUM, 0.0, 11.0, 1.0 },
+   { "optInFastPeriod", TA_VOPT_INT, 2.0, 10000.0, 12.0 },
+   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 10000.0, 26.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 1.0 },
+};
+
+static TA_RetCode TA_PSO_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_PSO(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInFastK_Period */,
+               (int)optIn[1] /* optInEMAPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_PSO_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_PSO(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInFastK_Period */,
+               (int)optIn[1] /* optInEMAPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_PSO[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_PSO[] = { 0 };
+static const TA_VOptSpec TA_VOpt_PSO[] = {
+   { "optInFastK_Period", TA_VOPT_INT, 1.0, 100000.0, 8.0 },
+   { "optInEMAPeriod", TA_VOPT_INT, 1.0, 100000.0, 5.0 },
+};
+
+static TA_RetCode TA_PSY_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_PSY(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_PSY_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_PSY(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_PSY[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_PSY[] = { 0 };
+static const TA_VOptSpec TA_VOpt_PSY[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 12.0 },
 };
 
 static TA_RetCode TA_PVI_VFrameD( int startIdx, int endIdx,
@@ -5913,10 +8040,48 @@ static TA_RetCode TA_PVO_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_PVO[] = { TA_VIN_VOLUME };
 static const int TA_VOutIsInt_PVO[] = { 0 };
 static const TA_VOptSpec TA_VOpt_PVO[] = {
-   { "optInFastPeriod", TA_VOPT_INT, 2.0, 100000.0, 12.0 },
-   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 26.0 },
-   { "optInMAType", TA_VOPT_ENUM, 0.0, 11.0, 1.0 },
+   { "optInFastPeriod", TA_VOPT_INT, 2.0, 10000.0, 12.0 },
+   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 10000.0, 26.0 },
+   { "optInMAType", TA_VOPT_ENUM, 0.0, 16.0, 1.0 },
 };
+
+static TA_RetCode TA_PVT_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_PVT(
+               startIdx,
+               endIdx,
+               in[0] /* inClose */,
+               in[1] /* inVolume */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_PVT_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)optIn;
+   (void)outInteger;
+   return TA_S_PVT(
+               startIdx,
+               endIdx,
+               in[0] /* inClose */,
+               in[1] /* inVolume */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_PVT[] = { TA_VIN_CLOSE, TA_VIN_VOLUME };
+static const int TA_VOutIsInt_PVT[] = { 0 };
 
 static TA_RetCode TA_QSTICK_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
@@ -5957,6 +8122,45 @@ static const TA_VInputKind TA_VIn_QSTICK[] = { TA_VIN_OPEN, TA_VIN_CLOSE };
 static const int TA_VOutIsInt_QSTICK[] = { 0 };
 static const TA_VOptSpec TA_VOpt_QSTICK[] = {
    { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+};
+
+static TA_RetCode TA_RMA_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_RMA(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_RMA_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_RMA(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_RMA[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_RMA[] = { 0 };
+static const TA_VOptSpec TA_VOpt_RMA[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
 };
 
 static TA_RetCode TA_ROC_VFrameD( int startIdx, int endIdx,
@@ -6115,6 +8319,54 @@ static const TA_VOptSpec TA_VOpt_ROCR100[] = {
    { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
 };
 
+static TA_RetCode TA_ROGERSSATCHELL_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ROGERSSATCHELL(
+               startIdx,
+               endIdx,
+               in[0] /* inOpen */,
+               in[1] /* inHigh */,
+               in[2] /* inLow */,
+               in[3] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInAnnualization */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_ROGERSSATCHELL_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ROGERSSATCHELL(
+               startIdx,
+               endIdx,
+               in[0] /* inOpen */,
+               in[1] /* inHigh */,
+               in[2] /* inLow */,
+               in[3] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInAnnualization */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ROGERSSATCHELL[] = { TA_VIN_OPEN, TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_ROGERSSATCHELL[] = { 0 };
+static const TA_VOptSpec TA_VOpt_ROGERSSATCHELL[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 10.0 },
+   { "optInAnnualization", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 252.0 },
+};
+
 static TA_RetCode TA_RSI_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -6152,6 +8404,131 @@ static const TA_VInputKind TA_VIn_RSI[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_RSI[] = { 0 };
 static const TA_VOptSpec TA_VOpt_RSI[] = {
    { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
+};
+
+static TA_RetCode TA_RVI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_RVI(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInStdDevPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_RVI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_RVI(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInStdDevPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_RVI[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_RVI[] = { 0 };
+static const TA_VOptSpec TA_VOpt_RVI[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 14.0 },
+   { "optInStdDevPeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+};
+
+static TA_RetCode TA_RVIR_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_RVIR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInStdDevPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_RVIR_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_RVIR(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInStdDevPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_RVIR[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_RVIR[] = { 0 };
+static const TA_VOptSpec TA_VOpt_RVIR[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 14.0 },
+   { "optInStdDevPeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+};
+
+static TA_RetCode TA_RVOL_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_RVOL(
+               startIdx,
+               endIdx,
+               in[0] /* inVolume */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_RVOL_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_RVOL(
+               startIdx,
+               endIdx,
+               in[0] /* inVolume */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_RVOL[] = { TA_VIN_VOLUME };
+static const int TA_VOutIsInt_RVOL[] = { 0 };
+static const TA_VOptSpec TA_VOpt_RVOL[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 20.0 },
 };
 
 static TA_RetCode TA_SAR_VFrameD( int startIdx, int endIdx,
@@ -6260,6 +8637,96 @@ static const TA_VOptSpec TA_VOpt_SAREXT[] = {
    { "optInAccelerationMaxShort", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 2.00000000000000011e-1 },
 };
 
+static TA_RetCode TA_SHARPE_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SHARPE(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInRiskFreeRate */,
+               optIn[2] /* optInAnnualization */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SHARPE_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SHARPE(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInRiskFreeRate */,
+               optIn[2] /* optInAnnualization */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SHARPE[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SHARPE[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SHARPE[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+   { "optInRiskFreeRate", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 0.0 },
+   { "optInAnnualization", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 252.0 },
+};
+
+static TA_RetCode TA_SI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SI(
+               startIdx,
+               endIdx,
+               in[0] /* inOpen */,
+               in[1] /* inHigh */,
+               in[2] /* inLow */,
+               in[3] /* inClose */,
+               optIn[0] /* optInLimitMove */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SI(
+               startIdx,
+               endIdx,
+               in[0] /* inOpen */,
+               in[1] /* inHigh */,
+               in[2] /* inLow */,
+               in[3] /* inClose */,
+               optIn[0] /* optInLimitMove */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SI[] = { TA_VIN_OPEN, TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_SI[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SI[] = {
+   { "optInLimitMove", TA_VOPT_REAL, 1.00000000000000002e-8, 3.00000000000000022e37, 3.0 },
+};
+
 static TA_RetCode TA_SIN_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -6331,6 +8798,45 @@ static TA_RetCode TA_SINH_VFrameS( int startIdx, int endIdx,
 
 static const TA_VInputKind TA_VIn_SINH[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_SINH[] = { 0 };
+
+static TA_RetCode TA_SKEW_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SKEW(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SKEW_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SKEW(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SKEW[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SKEW[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SKEW[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 3.0, 100000.0, 30.0 },
+};
 
 static TA_RetCode TA_SMA_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
@@ -6425,6 +8931,51 @@ static const TA_VOptSpec TA_VOpt_SMI[] = {
    { "optInSignalPeriod", TA_VOPT_INT, 2.0, 100000.0, 9.0 },
 };
 
+static TA_RetCode TA_SORTINO_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SORTINO(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInMAR */,
+               optIn[2] /* optInAnnualization */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SORTINO_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SORTINO(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInMAR */,
+               optIn[2] /* optInAnnualization */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SORTINO[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SORTINO[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SORTINO[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+   { "optInMAR", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 0.0 },
+   { "optInAnnualization", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 252.0 },
+};
+
 static TA_RetCode TA_SQRT_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -6460,6 +9011,148 @@ static TA_RetCode TA_SQRT_VFrameS( int startIdx, int endIdx,
 
 static const TA_VInputKind TA_VIn_SQRT[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_SQRT[] = { 0 };
+
+static TA_RetCode TA_SQZMOM_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   return TA_SQZMOM(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInBBPeriod */,
+               optIn[1] /* optInNbDev */,
+               (int)optIn[2] /* optInKCPeriod */,
+               optIn[3] /* optInFactorWide */,
+               optIn[4] /* optInFactorNormal */,
+               optIn[5] /* optInFactorNarrow */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outMomentum */,
+               outInteger[1] /* outSqueeze */
+               );
+}
+static TA_RetCode TA_SQZMOM_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   return TA_S_SQZMOM(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInBBPeriod */,
+               optIn[1] /* optInNbDev */,
+               (int)optIn[2] /* optInKCPeriod */,
+               optIn[3] /* optInFactorWide */,
+               optIn[4] /* optInFactorNormal */,
+               optIn[5] /* optInFactorNarrow */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outMomentum */,
+               outInteger[1] /* outSqueeze */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SQZMOM[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_SQZMOM[] = { 0, 1 };
+static const TA_VOptSpec TA_VOpt_SQZMOM[] = {
+   { "optInBBPeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+   { "optInNbDev", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 2.0 },
+   { "optInKCPeriod", TA_VOPT_INT, 2.0, 100000.0, 20.0 },
+   { "optInFactorWide", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 2.0 },
+   { "optInFactorNormal", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 1.50000000000000000e0 },
+   { "optInFactorNarrow", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 1.0 },
+};
+
+static TA_RetCode TA_SSF_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SSF(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SSF_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SSF(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SSF[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SSF[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SSF[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 10000.0, 10.0 },
+};
+
+static TA_RetCode TA_STC_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_STC(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInFastPeriod */,
+               (int)optIn[1] /* optInSlowPeriod */,
+               (int)optIn[2] /* optInCyclePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_STC_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_STC(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInFastPeriod */,
+               (int)optIn[1] /* optInSlowPeriod */,
+               (int)optIn[2] /* optInCyclePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_STC[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_STC[] = { 0 };
+static const TA_VOptSpec TA_VOpt_STC[] = {
+   { "optInFastPeriod", TA_VOPT_INT, 2.0, 100000.0, 23.0 },
+   { "optInSlowPeriod", TA_VOPT_INT, 2.0, 100000.0, 50.0 },
+   { "optInCyclePeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+};
 
 static TA_RetCode TA_STDDEV_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
@@ -6554,10 +9247,10 @@ static const TA_VInputKind TA_VIn_STOCH[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CL
 static const int TA_VOutIsInt_STOCH[] = { 0, 0 };
 static const TA_VOptSpec TA_VOpt_STOCH[] = {
    { "optInFastK_Period", TA_VOPT_INT, 1.0, 100000.0, 5.0 },
-   { "optInSlowK_Period", TA_VOPT_INT, 1.0, 100000.0, 3.0 },
-   { "optInSlowK_MAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
-   { "optInSlowD_Period", TA_VOPT_INT, 1.0, 100000.0, 3.0 },
-   { "optInSlowD_MAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
+   { "optInSlowK_Period", TA_VOPT_INT, 1.0, 10000.0, 3.0 },
+   { "optInSlowK_MAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
+   { "optInSlowD_Period", TA_VOPT_INT, 1.0, 10000.0, 3.0 },
+   { "optInSlowD_MAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
 };
 
 static TA_RetCode TA_STOCHF_VFrameD( int startIdx, int endIdx,
@@ -6607,8 +9300,8 @@ static const TA_VInputKind TA_VIn_STOCHF[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_C
 static const int TA_VOutIsInt_STOCHF[] = { 0, 0 };
 static const TA_VOptSpec TA_VOpt_STOCHF[] = {
    { "optInFastK_Period", TA_VOPT_INT, 1.0, 100000.0, 5.0 },
-   { "optInFastD_Period", TA_VOPT_INT, 1.0, 100000.0, 3.0 },
-   { "optInFastD_MAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
+   { "optInFastD_Period", TA_VOPT_INT, 1.0, 10000.0, 3.0 },
+   { "optInFastD_MAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
 };
 
 static TA_RetCode TA_STOCHRSI_VFrameD( int startIdx, int endIdx,
@@ -6657,8 +9350,8 @@ static const int TA_VOutIsInt_STOCHRSI[] = { 0, 0 };
 static const TA_VOptSpec TA_VOpt_STOCHRSI[] = {
    { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
    { "optInFastK_Period", TA_VOPT_INT, 1.0, 100000.0, 5.0 },
-   { "optInFastD_Period", TA_VOPT_INT, 1.0, 100000.0, 3.0 },
-   { "optInFastD_MAType", TA_VOPT_ENUM, 0.0, 11.0, 0.0 },
+   { "optInFastD_Period", TA_VOPT_INT, 1.0, 10000.0, 3.0 },
+   { "optInFastD_MAType", TA_VOPT_ENUM, 0.0, 16.0, 0.0 },
 };
 
 static TA_RetCode TA_SUB_VFrameD( int startIdx, int endIdx,
@@ -6736,6 +9429,250 @@ static const TA_VInputKind TA_VIn_SUM[] = { TA_VIN_REAL };
 static const int TA_VOutIsInt_SUM[] = { 0 };
 static const TA_VOptSpec TA_VOpt_SUM[] = {
    { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 30.0 },
+};
+
+static TA_RetCode TA_SUPERTREND_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   return TA_SUPERTREND(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInMultiplier */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outSupertrend */,
+               outInteger[1] /* outTrend */
+               );
+}
+static TA_RetCode TA_SUPERTREND_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   return TA_S_SUPERTREND(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInMultiplier */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outSupertrend */,
+               outInteger[1] /* outTrend */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SUPERTREND[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_SUPERTREND[] = { 0, 1 };
+static const TA_VOptSpec TA_VOpt_SUPERTREND[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+   { "optInMultiplier", TA_VOPT_REAL, 0.0, 3.00000000000000022e37, 3.0 },
+};
+
+static TA_RetCode TA_SWAK_2PHP_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SWAK_2PHP(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SWAK_2PHP_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SWAK_2PHP(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SWAK_2PHP[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SWAK_2PHP[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SWAK_2PHP[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 20.0 },
+};
+
+static TA_RetCode TA_SWAK_BP_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SWAK_BP(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInDelta */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SWAK_BP_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SWAK_BP(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               optIn[1] /* optInDelta */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SWAK_BP[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SWAK_BP[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SWAK_BP[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 5.0, 2000.0, 20.0 },
+   { "optInDelta", TA_VOPT_REAL, 5.00000000000000028e-2, 5.00000000000000000e-1, 1.00000000000000006e-1 },
+};
+
+static TA_RetCode TA_SWAK_BUTTER_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SWAK_BUTTER(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SWAK_BUTTER_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SWAK_BUTTER(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SWAK_BUTTER[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SWAK_BUTTER[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SWAK_BUTTER[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 20.0 },
+};
+
+static TA_RetCode TA_SWAK_GAUSS_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SWAK_GAUSS(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SWAK_GAUSS_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SWAK_GAUSS(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SWAK_GAUSS[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SWAK_GAUSS[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SWAK_GAUSS[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 20.0 },
+};
+
+static TA_RetCode TA_SWAK_HP_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_SWAK_HP(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_SWAK_HP_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_SWAK_HP(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_SWAK_HP[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_SWAK_HP[] = { 0 };
+static const TA_VOptSpec TA_VOpt_SWAK_HP[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 5.0, 100000.0, 20.0 },
 };
 
 static TA_RetCode TA_T3_VFrameD( int startIdx, int endIdx,
@@ -7048,6 +9985,48 @@ static const TA_VOptSpec TA_VOpt_TSF[] = {
    { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 14.0 },
 };
 
+static TA_RetCode TA_TSI_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_TSI(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInFirstPeriod */,
+               (int)optIn[1] /* optInSecondPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_TSI_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_TSI(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInFirstPeriod */,
+               (int)optIn[1] /* optInSecondPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_TSI[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_TSI[] = { 0 };
+static const TA_VOptSpec TA_VOpt_TSI[] = {
+   { "optInFirstPeriod", TA_VOPT_INT, 2.0, 100000.0, 25.0 },
+   { "optInSecondPeriod", TA_VOPT_INT, 2.0, 100000.0, 13.0 },
+};
+
 static TA_RetCode TA_TYPPRICE_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -7087,6 +10066,84 @@ static TA_RetCode TA_TYPPRICE_VFrameS( int startIdx, int endIdx,
 
 static const TA_VInputKind TA_VIn_TYPPRICE[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
 static const int TA_VOutIsInt_TYPPRICE[] = { 0 };
+
+static TA_RetCode TA_ULCER_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ULCER(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_ULCER_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ULCER(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ULCER[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_ULCER[] = { 0 };
+static const TA_VOptSpec TA_VOpt_ULCER[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 14.0 },
+};
+
+static TA_RetCode TA_ULCER_ROLL_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ULCER_ROLL(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_ULCER_ROLL_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ULCER_ROLL(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ULCER_ROLL[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_ULCER_ROLL[] = { 0 };
+static const TA_VOptSpec TA_VOpt_ULCER_ROLL[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 10000.0, 14.0 },
+};
 
 static TA_RetCode TA_ULTOSC_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
@@ -7177,6 +10234,132 @@ static const int TA_VOutIsInt_VAR[] = { 0 };
 static const TA_VOptSpec TA_VOpt_VAR[] = {
    { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 5.0 },
    { "optInNbDev", TA_VOPT_REAL, -3.00000000000000022e37, 3.00000000000000022e37, 1.0 },
+};
+
+static TA_RetCode TA_VHF_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_VHF(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_VHF_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_VHF(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_VHF[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_VHF[] = { 0 };
+static const TA_VOptSpec TA_VOpt_VHF[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 2.0, 100000.0, 28.0 },
+};
+
+static TA_RetCode TA_VIDYA_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_VIDYA(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInCMOPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_VIDYA_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_VIDYA(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               (int)optIn[1] /* optInCMOPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_VIDYA[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_VIDYA[] = { 0 };
+static const TA_VOptSpec TA_VOpt_VIDYA[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 12.0 },
+   { "optInCMOPeriod", TA_VOPT_INT, 2.0, 100000.0, 9.0 },
+};
+
+static TA_RetCode TA_VORTEX_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_VORTEX(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outPlusVI */,
+               outReal[1] /* outMinusVI */
+               );
+}
+static TA_RetCode TA_VORTEX_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_VORTEX(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outPlusVI */,
+               outReal[1] /* outMinusVI */
+               );
+}
+
+static const TA_VInputKind TA_VIn_VORTEX[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_VORTEX[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_VORTEX[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 14.0 },
 };
 
 static TA_RetCode TA_VWAP_VFrameD( int startIdx, int endIdx,
@@ -7302,6 +10485,57 @@ static TA_RetCode TA_WAD_VFrameS( int startIdx, int endIdx,
 static const TA_VInputKind TA_VIn_WAD[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
 static const int TA_VOutIsInt_WAD[] = { 0 };
 
+static TA_RetCode TA_WAVETREND_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_WAVETREND(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInChannelPeriod */,
+               (int)optIn[1] /* optInAveragePeriod */,
+               (int)optIn[2] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outWT1 */,
+               outReal[1] /* outWT2 */
+               );
+}
+static TA_RetCode TA_WAVETREND_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_WAVETREND(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               in[2] /* inClose */,
+               (int)optIn[0] /* optInChannelPeriod */,
+               (int)optIn[1] /* optInAveragePeriod */,
+               (int)optIn[2] /* optInSignalPeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outWT1 */,
+               outReal[1] /* outWT2 */
+               );
+}
+
+static const TA_VInputKind TA_VIn_WAVETREND[] = { TA_VIN_HIGH, TA_VIN_LOW, TA_VIN_CLOSE };
+static const int TA_VOutIsInt_WAVETREND[] = { 0, 0 };
+static const TA_VOptSpec TA_VOpt_WAVETREND[] = {
+   { "optInChannelPeriod", TA_VOPT_INT, 2.0, 100000.0, 10.0 },
+   { "optInAveragePeriod", TA_VOPT_INT, 1.0, 100000.0, 21.0 },
+   { "optInSignalPeriod", TA_VOPT_INT, 1.0, 100000.0, 4.0 },
+};
+
 static TA_RetCode TA_WCLPRICE_VFrameD( int startIdx, int endIdx,
                   const double *const in[], const double optIn[],
                   int *outBegIdx, int *outNBElement,
@@ -7424,6 +10658,91 @@ static const TA_VOptSpec TA_VOpt_WMA[] = {
    { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
 };
 
+static TA_RetCode TA_ZIGZAG_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   return TA_ZIGZAG(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               optIn[0] /* optInSensitivity */,
+               (int)optIn[1] /* optInMinTrendLength */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outZigZag */,
+               outInteger[1] /* outTrend */,
+               outInteger[2] /* outPivotIdx */
+               );
+}
+static TA_RetCode TA_ZIGZAG_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   return TA_S_ZIGZAG(
+               startIdx,
+               endIdx,
+               in[0] /* inHigh */,
+               in[1] /* inLow */,
+               optIn[0] /* optInSensitivity */,
+               (int)optIn[1] /* optInMinTrendLength */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outZigZag */,
+               outInteger[1] /* outTrend */,
+               outInteger[2] /* outPivotIdx */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ZIGZAG[] = { TA_VIN_HIGH, TA_VIN_LOW };
+static const int TA_VOutIsInt_ZIGZAG[] = { 0, 1, 1 };
+static const TA_VOptSpec TA_VOpt_ZIGZAG[] = {
+   { "optInSensitivity", TA_VOPT_REAL, 0.0, 100.0, 5.0 },
+   { "optInMinTrendLength", TA_VOPT_INT, 1.0, 100000.0, 1.0 },
+};
+
+static TA_RetCode TA_ZLEMA_VFrameD( int startIdx, int endIdx,
+                  const double *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_ZLEMA(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+static TA_RetCode TA_ZLEMA_VFrameS( int startIdx, int endIdx,
+                  const float *const in[], const double optIn[],
+                  int *outBegIdx, int *outNBElement,
+                  double *const outReal[], int *const outInteger[] )
+{
+   (void)outInteger;
+   return TA_S_ZLEMA(
+               startIdx,
+               endIdx,
+               in[0] /* inReal */,
+               (int)optIn[0] /* optInTimePeriod */,
+               outBegIdx,
+               outNBElement,
+               outReal[0] /* outReal */
+               );
+}
+
+static const TA_VInputKind TA_VIn_ZLEMA[] = { TA_VIN_REAL };
+static const int TA_VOutIsInt_ZLEMA[] = { 0 };
+static const TA_VOptSpec TA_VOpt_ZLEMA[] = {
+   { "optInTimePeriod", TA_VOPT_INT, 1.0, 100000.0, 30.0 },
+};
+
 static const TA_VariantEntry TA_VariantTable[] = {
    { "AC", TA_AC_VFrameD, TA_AC_VFrameS,
      2, TA_VIn_AC, 3, TA_VOpt_AC, 1, TA_VOutIsInt_AC, 0 },
@@ -7437,10 +10756,16 @@ static const TA_VariantEntry TA_VariantTable[] = {
      2, TA_VIn_ADD, 0, NULL, 1, TA_VOutIsInt_ADD, 0 },
    { "ADOSC", TA_ADOSC_VFrameD, TA_ADOSC_VFrameS,
      4, TA_VIn_ADOSC, 2, TA_VOpt_ADOSC, 1, TA_VOutIsInt_ADOSC, 0 },
+   { "ADR", TA_ADR_VFrameD, TA_ADR_VFrameS,
+     2, TA_VIn_ADR, 1, TA_VOpt_ADR, 1, TA_VOutIsInt_ADR, 0 },
    { "ADX", TA_ADX_VFrameD, TA_ADX_VFrameS,
      3, TA_VIn_ADX, 1, TA_VOpt_ADX, 1, TA_VOutIsInt_ADX, 0 },
    { "ADXR", TA_ADXR_VFrameD, TA_ADXR_VFrameS,
      3, TA_VIn_ADXR, 1, TA_VOpt_ADXR, 1, TA_VOutIsInt_ADXR, 0 },
+   { "ALLIGATOR", TA_ALLIGATOR_VFrameD, TA_ALLIGATOR_VFrameS,
+     2, TA_VIn_ALLIGATOR, 6, TA_VOpt_ALLIGATOR, 3, TA_VOutIsInt_ALLIGATOR, 0 },
+   { "ALMA", TA_ALMA_VFrameD, TA_ALMA_VFrameS,
+     1, TA_VIn_ALMA, 3, TA_VOpt_ALMA, 1, TA_VOutIsInt_ALMA, 0 },
    { "AO", TA_AO_VFrameD, TA_AO_VFrameS,
      2, TA_VIn_AO, 2, TA_VOpt_AO, 1, TA_VOutIsInt_AO, 0 },
    { "APO", TA_APO_VFrameD, TA_APO_VFrameS,
@@ -7449,6 +10774,8 @@ static const TA_VariantEntry TA_VariantTable[] = {
      2, TA_VIn_AROON, 1, TA_VOpt_AROON, 2, TA_VOutIsInt_AROON, 0 },
    { "AROONOSC", TA_AROONOSC_VFrameD, TA_AROONOSC_VFrameS,
      2, TA_VIn_AROONOSC, 1, TA_VOpt_AROONOSC, 1, TA_VOutIsInt_AROONOSC, 0 },
+   { "ASI", TA_ASI_VFrameD, TA_ASI_VFrameS,
+     4, TA_VIn_ASI, 1, TA_VOpt_ASI, 1, TA_VOutIsInt_ASI, 0 },
    { "ASIN", TA_ASIN_VFrameD, TA_ASIN_VFrameS,
      1, TA_VIn_ASIN, 0, NULL, 1, TA_VOutIsInt_ASIN, 0 },
    { "ATAN", TA_ATAN_VFrameD, TA_ATAN_VFrameS,
@@ -7461,6 +10788,8 @@ static const TA_VariantEntry TA_VariantTable[] = {
      4, TA_VIn_AVGPRICE, 0, NULL, 1, TA_VOutIsInt_AVGPRICE, 0 },
    { "BBANDS", TA_BBANDS_VFrameD, TA_BBANDS_VFrameS,
      1, TA_VIn_BBANDS, 4, TA_VOpt_BBANDS, 3, TA_VOutIsInt_BBANDS, 0 },
+   { "BBW", TA_BBW_VFrameD, TA_BBW_VFrameS,
+     1, TA_VIn_BBW, 4, TA_VOpt_BBW, 1, TA_VOutIsInt_BBW, 0 },
    { "BETA", TA_BETA_VFrameD, TA_BETA_VFrameS,
      2, TA_VIn_BETA, 1, TA_VOpt_BETA, 1, TA_VOutIsInt_BETA, 0 },
    { "BOP", TA_BOP_VFrameD, TA_BOP_VFrameS,
@@ -7589,34 +10918,80 @@ static const TA_VariantEntry TA_VariantTable[] = {
      4, TA_VIn_CDLUPSIDEGAP2CROWS, 0, NULL, 1, TA_VOutIsInt_CDLUPSIDEGAP2CROWS, 0 },
    { "CDLXSIDEGAP3METHODS", TA_CDLXSIDEGAP3METHODS_VFrameD, TA_CDLXSIDEGAP3METHODS_VFrameS,
      4, TA_VIn_CDLXSIDEGAP3METHODS, 0, NULL, 1, TA_VOutIsInt_CDLXSIDEGAP3METHODS, 0 },
+   { "CE", TA_CE_VFrameD, TA_CE_VFrameS,
+     3, TA_VIn_CE, 2, TA_VOpt_CE, 2, TA_VOutIsInt_CE, 0 },
    { "CEIL", TA_CEIL_VFrameD, TA_CEIL_VFrameS,
      1, TA_VIn_CEIL, 0, NULL, 1, TA_VOutIsInt_CEIL, 0 },
+   { "CG", TA_CG_VFrameD, TA_CG_VFrameS,
+     1, TA_VIn_CG, 1, TA_VOpt_CG, 1, TA_VOutIsInt_CG, 0 },
+   { "CHOP", TA_CHOP_VFrameD, TA_CHOP_VFrameS,
+     3, TA_VIn_CHOP, 1, TA_VOpt_CHOP, 1, TA_VOutIsInt_CHOP, 0 },
+   { "CHOPTR", TA_CHOPTR_VFrameD, TA_CHOPTR_VFrameS,
+     3, TA_VIn_CHOPTR, 1, TA_VOpt_CHOPTR, 1, TA_VOutIsInt_CHOPTR, 0 },
+   { "CKSP", TA_CKSP_VFrameD, TA_CKSP_VFrameS,
+     3, TA_VIn_CKSP, 3, TA_VOpt_CKSP, 2, TA_VOutIsInt_CKSP, 0 },
    { "CMF", TA_CMF_VFrameD, TA_CMF_VFrameS,
      4, TA_VIn_CMF, 1, TA_VOpt_CMF, 1, TA_VOutIsInt_CMF, 0 },
    { "CMO", TA_CMO_VFrameD, TA_CMO_VFrameS,
      1, TA_VIn_CMO, 1, TA_VOpt_CMO, 1, TA_VOutIsInt_CMO, 0 },
    { "CMOU", TA_CMOU_VFrameD, TA_CMOU_VFrameS,
      1, TA_VIn_CMOU, 1, TA_VOpt_CMOU, 1, TA_VOutIsInt_CMOU, 0 },
+   { "COPPOCK", TA_COPPOCK_VFrameD, TA_COPPOCK_VFrameS,
+     1, TA_VIn_COPPOCK, 3, TA_VOpt_COPPOCK, 1, TA_VOutIsInt_COPPOCK, 0 },
    { "CORREL", TA_CORREL_VFrameD, TA_CORREL_VFrameS,
      2, TA_VIn_CORREL, 1, TA_VOpt_CORREL, 1, TA_VOutIsInt_CORREL, 0 },
    { "COS", TA_COS_VFrameD, TA_COS_VFrameS,
      1, TA_VIn_COS, 0, NULL, 1, TA_VOutIsInt_COS, 0 },
    { "COSH", TA_COSH_VFrameD, TA_COSH_VFrameS,
      1, TA_VIn_COSH, 0, NULL, 1, TA_VOutIsInt_COSH, 0 },
+   { "CPR", TA_CPR_VFrameD, TA_CPR_VFrameS,
+     3, TA_VIn_CPR, 0, NULL, 3, TA_VOutIsInt_CPR, 0 },
+   { "CRSI", TA_CRSI_VFrameD, TA_CRSI_VFrameS,
+     1, TA_VIn_CRSI, 3, TA_VOpt_CRSI, 1, TA_VOutIsInt_CRSI, 0 },
+   { "CTI", TA_CTI_VFrameD, TA_CTI_VFrameS,
+     1, TA_VIn_CTI, 1, TA_VOpt_CTI, 1, TA_VOutIsInt_CTI, 0 },
+   { "CUMSUM", TA_CUMSUM_VFrameD, TA_CUMSUM_VFrameS,
+     1, TA_VIn_CUMSUM, 0, NULL, 1, TA_VOutIsInt_CUMSUM, 0 },
+   { "CVI", TA_CVI_VFrameD, TA_CVI_VFrameS,
+     2, TA_VIn_CVI, 2, TA_VOpt_CVI, 1, TA_VOutIsInt_CVI, 0 },
    { "DEMA", TA_DEMA_VFrameD, TA_DEMA_VFrameS,
      1, TA_VIn_DEMA, 1, TA_VOpt_DEMA, 1, TA_VOutIsInt_DEMA, 0 },
    { "DIV", TA_DIV_VFrameD, TA_DIV_VFrameS,
      2, TA_VIn_DIV, 0, NULL, 1, TA_VOutIsInt_DIV, 0 },
+   { "DONCHIAN", TA_DONCHIAN_VFrameD, TA_DONCHIAN_VFrameS,
+     2, TA_VIn_DONCHIAN, 1, TA_VOpt_DONCHIAN, 3, TA_VOutIsInt_DONCHIAN, 0 },
+   { "DOSC", TA_DOSC_VFrameD, TA_DOSC_VFrameS,
+     1, TA_VIn_DOSC, 4, TA_VOpt_DOSC, 1, TA_VOutIsInt_DOSC, 0 },
+   { "DPO", TA_DPO_VFrameD, TA_DPO_VFrameS,
+     1, TA_VIn_DPO, 1, TA_VOpt_DPO, 1, TA_VOutIsInt_DPO, 0 },
    { "DX", TA_DX_VFrameD, TA_DX_VFrameS,
      3, TA_VIn_DX, 1, TA_VOpt_DX, 1, TA_VOutIsInt_DX, 0 },
    { "EFI", TA_EFI_VFrameD, TA_EFI_VFrameS,
      2, TA_VIn_EFI, 1, TA_VOpt_EFI, 1, TA_VOutIsInt_EFI, 0 },
    { "EMA", TA_EMA_VFrameD, TA_EMA_VFrameS,
      1, TA_VIn_EMA, 1, TA_VOpt_EMA, 1, TA_VOutIsInt_EMA, 0 },
+   { "EMV", TA_EMV_VFrameD, TA_EMV_VFrameS,
+     3, TA_VIn_EMV, 2, TA_VOpt_EMV, 1, TA_VOutIsInt_EMV, 0 },
+   { "ER", TA_ER_VFrameD, TA_ER_VFrameS,
+     1, TA_VIn_ER, 1, TA_VOpt_ER, 1, TA_VOutIsInt_ER, 0 },
+   { "ERI", TA_ERI_VFrameD, TA_ERI_VFrameS,
+     3, TA_VIn_ERI, 1, TA_VOpt_ERI, 2, TA_VOutIsInt_ERI, 0 },
    { "EXP", TA_EXP_VFrameD, TA_EXP_VFrameS,
      1, TA_VIn_EXP, 0, NULL, 1, TA_VOutIsInt_EXP, 0 },
+   { "FISHER", TA_FISHER_VFrameD, TA_FISHER_VFrameS,
+     2, TA_VIn_FISHER, 1, TA_VOpt_FISHER, 2, TA_VOutIsInt_FISHER, 0 },
    { "FLOOR", TA_FLOOR_VFrameD, TA_FLOOR_VFrameS,
      1, TA_VIn_FLOOR, 0, NULL, 1, TA_VOutIsInt_FLOOR, 0 },
+   { "FOSC", TA_FOSC_VFrameD, TA_FOSC_VFrameS,
+     1, TA_VIn_FOSC, 1, TA_VOpt_FOSC, 1, TA_VOutIsInt_FOSC, 0 },
+   { "FRACTAL", TA_FRACTAL_VFrameD, TA_FRACTAL_VFrameS,
+     2, TA_VIn_FRACTAL, 2, TA_VOpt_FRACTAL, 2, TA_VOutIsInt_FRACTAL, 0 },
+   { "FRAMA", TA_FRAMA_VFrameD, TA_FRAMA_VFrameS,
+     2, TA_VIn_FRAMA, 1, TA_VOpt_FRAMA, 1, TA_VOutIsInt_FRAMA, 0 },
+   { "GATOR", TA_GATOR_VFrameD, TA_GATOR_VFrameS,
+     2, TA_VIn_GATOR, 6, TA_VOpt_GATOR, 2, TA_VOutIsInt_GATOR, 0 },
+   { "HA", TA_HA_VFrameD, TA_HA_VFrameS,
+     4, TA_VIn_HA, 0, NULL, 4, TA_VOutIsInt_HA, 0 },
    { "HMA", TA_HMA_VFrameD, TA_HMA_VFrameS,
      1, TA_VIn_HMA, 1, TA_VOpt_HMA, 1, TA_VOutIsInt_HMA, 0 },
    { "HT_DCPERIOD", TA_HT_DCPERIOD_VFrameD, TA_HT_DCPERIOD_VFrameS,
@@ -7631,10 +11006,26 @@ static const TA_VariantEntry TA_VariantTable[] = {
      1, TA_VIn_HT_TRENDLINE, 0, NULL, 1, TA_VOutIsInt_HT_TRENDLINE, 0 },
    { "HT_TRENDMODE", TA_HT_TRENDMODE_VFrameD, TA_HT_TRENDMODE_VFrameS,
      1, TA_VIn_HT_TRENDMODE, 0, NULL, 1, TA_VOutIsInt_HT_TRENDMODE, 0 },
+   { "IBS", TA_IBS_VFrameD, TA_IBS_VFrameS,
+     3, TA_VIn_IBS, 0, NULL, 1, TA_VOutIsInt_IBS, 0 },
+   { "ICHIMOKU", TA_ICHIMOKU_VFrameD, TA_ICHIMOKU_VFrameS,
+     2, TA_VIn_ICHIMOKU, 3, TA_VOpt_ICHIMOKU, 4, TA_VOutIsInt_ICHIMOKU, 0 },
    { "IMI", TA_IMI_VFrameD, TA_IMI_VFrameS,
      2, TA_VIn_IMI, 1, TA_VOpt_IMI, 1, TA_VOutIsInt_IMI, 0 },
    { "KAMA", TA_KAMA_VFrameD, TA_KAMA_VFrameS,
      1, TA_VIn_KAMA, 1, TA_VOpt_KAMA, 1, TA_VOutIsInt_KAMA, 0 },
+   { "KC", TA_KC_VFrameD, TA_KC_VFrameS,
+     3, TA_VIn_KC, 3, TA_VOpt_KC, 3, TA_VOutIsInt_KC, 0 },
+   { "KDJ", TA_KDJ_VFrameD, TA_KDJ_VFrameS,
+     3, TA_VIn_KDJ, 5, TA_VOpt_KDJ, 3, TA_VOutIsInt_KDJ, 0 },
+   { "KST", TA_KST_VFrameD, TA_KST_VFrameS,
+     1, TA_VIn_KST, 9, TA_VOpt_KST, 2, TA_VOutIsInt_KST, 0 },
+   { "KSTEXT", TA_KSTEXT_VFrameD, TA_KSTEXT_VFrameS,
+     1, TA_VIn_KSTEXT, 11, TA_VOpt_KSTEXT, 2, TA_VOutIsInt_KSTEXT, 0 },
+   { "KURTOSIS", TA_KURTOSIS_VFrameD, TA_KURTOSIS_VFrameS,
+     1, TA_VIn_KURTOSIS, 1, TA_VOpt_KURTOSIS, 1, TA_VOutIsInt_KURTOSIS, 0 },
+   { "KVO", TA_KVO_VFrameD, TA_KVO_VFrameS,
+     4, TA_VIn_KVO, 3, TA_VOpt_KVO, 2, TA_VOutIsInt_KVO, 0 },
    { "LINEARREG", TA_LINEARREG_VFrameD, TA_LINEARREG_VFrameS,
      1, TA_VIn_LINEARREG, 1, TA_VOpt_LINEARREG, 1, TA_VOutIsInt_LINEARREG, 0 },
    { "LINEARREG_ANGLE", TA_LINEARREG_ANGLE_VFrameD, TA_LINEARREG_ANGLE_VFrameS,
@@ -7655,16 +11046,26 @@ static const TA_VariantEntry TA_VariantTable[] = {
      1, TA_VIn_MACDEXT, 6, TA_VOpt_MACDEXT, 3, TA_VOutIsInt_MACDEXT, 0 },
    { "MACDFIX", TA_MACDFIX_VFrameD, TA_MACDFIX_VFrameS,
      1, TA_VIn_MACDFIX, 1, TA_VOpt_MACDFIX, 3, TA_VOutIsInt_MACDFIX, 0 },
+   { "MACDV", TA_MACDV_VFrameD, TA_MACDV_VFrameS,
+     3, TA_VIn_MACDV, 3, TA_VOpt_MACDV, 3, TA_VOutIsInt_MACDV, 0 },
+   { "MAENV", TA_MAENV_VFrameD, TA_MAENV_VFrameS,
+     1, TA_VIn_MAENV, 4, TA_VOpt_MAENV, 3, TA_VOutIsInt_MAENV, 0 },
    { "MAMA", TA_MAMA_VFrameD, TA_MAMA_VFrameS,
      1, TA_VIn_MAMA, 2, TA_VOpt_MAMA, 2, TA_VOutIsInt_MAMA, 0 },
    { "MARKETFI", TA_MARKETFI_VFrameD, TA_MARKETFI_VFrameS,
      3, TA_VIn_MARKETFI, 0, NULL, 1, TA_VOutIsInt_MARKETFI, 0 },
+   { "MASSI", TA_MASSI_VFrameD, TA_MASSI_VFrameS,
+     2, TA_VIn_MASSI, 2, TA_VOpt_MASSI, 1, TA_VOutIsInt_MASSI, 0 },
    { "MAVP", TA_MAVP_VFrameD, TA_MAVP_VFrameS,
      2, TA_VIn_MAVP, 3, TA_VOpt_MAVP, 1, TA_VOutIsInt_MAVP, 0 },
    { "MAX", TA_MAX_VFrameD, TA_MAX_VFrameS,
      1, TA_VIn_MAX, 1, TA_VOpt_MAX, 1, TA_VOutIsInt_MAX, 0 },
    { "MAXINDEX", TA_MAXINDEX_VFrameD, TA_MAXINDEX_VFrameS,
      1, TA_VIn_MAXINDEX, 1, TA_VOpt_MAXINDEX, 1, TA_VOutIsInt_MAXINDEX, 0 },
+   { "MCGD", TA_MCGD_VFrameD, TA_MCGD_VFrameS,
+     1, TA_VIn_MCGD, 1, TA_VOpt_MCGD, 1, TA_VOutIsInt_MCGD, 0 },
+   { "MEDIAN", TA_MEDIAN_VFrameD, TA_MEDIAN_VFrameS,
+     1, TA_VIn_MEDIAN, 1, TA_VOpt_MEDIAN, 1, TA_VOutIsInt_MEDIAN, 0 },
    { "MEDPRICE", TA_MEDPRICE_VFrameD, TA_MEDPRICE_VFrameS,
      2, TA_VIn_MEDPRICE, 0, NULL, 1, TA_VOutIsInt_MEDPRICE, 0 },
    { "MFI", TA_MFI_VFrameD, TA_MFI_VFrameS,
@@ -7695,18 +11096,32 @@ static const TA_VariantEntry TA_VariantTable[] = {
      2, TA_VIn_NVI, 0, NULL, 1, TA_VOutIsInt_NVI, 0 },
    { "OBV", TA_OBV_VFrameD, TA_OBV_VFrameS,
      2, TA_VIn_OBV, 0, NULL, 1, TA_VOutIsInt_OBV, 0 },
+   { "PERCENTB", TA_PERCENTB_VFrameD, TA_PERCENTB_VFrameS,
+     1, TA_VIn_PERCENTB, 4, TA_VOpt_PERCENTB, 1, TA_VOutIsInt_PERCENTB, 0 },
+   { "PERCENTILE", TA_PERCENTILE_VFrameD, TA_PERCENTILE_VFrameS,
+     1, TA_VIn_PERCENTILE, 2, TA_VOpt_PERCENTILE, 1, TA_VOutIsInt_PERCENTILE, 0 },
+   { "PERCENTRANK", TA_PERCENTRANK_VFrameD, TA_PERCENTRANK_VFrameS,
+     1, TA_VIn_PERCENTRANK, 1, TA_VOpt_PERCENTRANK, 1, TA_VOutIsInt_PERCENTRANK, 0 },
    { "PLUS_DI", TA_PLUS_DI_VFrameD, TA_PLUS_DI_VFrameS,
      3, TA_VIn_PLUS_DI, 1, TA_VOpt_PLUS_DI, 1, TA_VOutIsInt_PLUS_DI, 0 },
    { "PLUS_DM", TA_PLUS_DM_VFrameD, TA_PLUS_DM_VFrameS,
      2, TA_VIn_PLUS_DM, 1, TA_VOpt_PLUS_DM, 1, TA_VOutIsInt_PLUS_DM, 0 },
    { "PPO", TA_PPO_VFrameD, TA_PPO_VFrameS,
      1, TA_VIn_PPO, 3, TA_VOpt_PPO, 1, TA_VOutIsInt_PPO, 0 },
+   { "PSO", TA_PSO_VFrameD, TA_PSO_VFrameS,
+     3, TA_VIn_PSO, 2, TA_VOpt_PSO, 1, TA_VOutIsInt_PSO, 0 },
+   { "PSY", TA_PSY_VFrameD, TA_PSY_VFrameS,
+     1, TA_VIn_PSY, 1, TA_VOpt_PSY, 1, TA_VOutIsInt_PSY, 0 },
    { "PVI", TA_PVI_VFrameD, TA_PVI_VFrameS,
      2, TA_VIn_PVI, 0, NULL, 1, TA_VOutIsInt_PVI, 0 },
    { "PVO", TA_PVO_VFrameD, TA_PVO_VFrameS,
      1, TA_VIn_PVO, 3, TA_VOpt_PVO, 1, TA_VOutIsInt_PVO, 0 },
+   { "PVT", TA_PVT_VFrameD, TA_PVT_VFrameS,
+     2, TA_VIn_PVT, 0, NULL, 1, TA_VOutIsInt_PVT, 0 },
    { "QSTICK", TA_QSTICK_VFrameD, TA_QSTICK_VFrameS,
      2, TA_VIn_QSTICK, 1, TA_VOpt_QSTICK, 1, TA_VOutIsInt_QSTICK, 0 },
+   { "RMA", TA_RMA_VFrameD, TA_RMA_VFrameS,
+     1, TA_VIn_RMA, 1, TA_VOpt_RMA, 1, TA_VOutIsInt_RMA, 0 },
    { "ROC", TA_ROC_VFrameD, TA_ROC_VFrameS,
      1, TA_VIn_ROC, 1, TA_VOpt_ROC, 1, TA_VOutIsInt_ROC, 0 },
    { "ROCP", TA_ROCP_VFrameD, TA_ROCP_VFrameS,
@@ -7715,22 +11130,44 @@ static const TA_VariantEntry TA_VariantTable[] = {
      1, TA_VIn_ROCR, 1, TA_VOpt_ROCR, 1, TA_VOutIsInt_ROCR, 0 },
    { "ROCR100", TA_ROCR100_VFrameD, TA_ROCR100_VFrameS,
      1, TA_VIn_ROCR100, 1, TA_VOpt_ROCR100, 1, TA_VOutIsInt_ROCR100, 0 },
+   { "ROGERSSATCHELL", TA_ROGERSSATCHELL_VFrameD, TA_ROGERSSATCHELL_VFrameS,
+     4, TA_VIn_ROGERSSATCHELL, 2, TA_VOpt_ROGERSSATCHELL, 1, TA_VOutIsInt_ROGERSSATCHELL, 0 },
    { "RSI", TA_RSI_VFrameD, TA_RSI_VFrameS,
      1, TA_VIn_RSI, 1, TA_VOpt_RSI, 1, TA_VOutIsInt_RSI, 0 },
+   { "RVI", TA_RVI_VFrameD, TA_RVI_VFrameS,
+     1, TA_VIn_RVI, 2, TA_VOpt_RVI, 1, TA_VOutIsInt_RVI, 0 },
+   { "RVIR", TA_RVIR_VFrameD, TA_RVIR_VFrameS,
+     2, TA_VIn_RVIR, 2, TA_VOpt_RVIR, 1, TA_VOutIsInt_RVIR, 0 },
+   { "RVOL", TA_RVOL_VFrameD, TA_RVOL_VFrameS,
+     1, TA_VIn_RVOL, 1, TA_VOpt_RVOL, 1, TA_VOutIsInt_RVOL, 0 },
    { "SAR", TA_SAR_VFrameD, TA_SAR_VFrameS,
      2, TA_VIn_SAR, 2, TA_VOpt_SAR, 1, TA_VOutIsInt_SAR, 0 },
    { "SAREXT", TA_SAREXT_VFrameD, TA_SAREXT_VFrameS,
      2, TA_VIn_SAREXT, 8, TA_VOpt_SAREXT, 1, TA_VOutIsInt_SAREXT, 0 },
+   { "SHARPE", TA_SHARPE_VFrameD, TA_SHARPE_VFrameS,
+     1, TA_VIn_SHARPE, 3, TA_VOpt_SHARPE, 1, TA_VOutIsInt_SHARPE, 0 },
+   { "SI", TA_SI_VFrameD, TA_SI_VFrameS,
+     4, TA_VIn_SI, 1, TA_VOpt_SI, 1, TA_VOutIsInt_SI, 0 },
    { "SIN", TA_SIN_VFrameD, TA_SIN_VFrameS,
      1, TA_VIn_SIN, 0, NULL, 1, TA_VOutIsInt_SIN, 0 },
    { "SINH", TA_SINH_VFrameD, TA_SINH_VFrameS,
      1, TA_VIn_SINH, 0, NULL, 1, TA_VOutIsInt_SINH, 0 },
+   { "SKEW", TA_SKEW_VFrameD, TA_SKEW_VFrameS,
+     1, TA_VIn_SKEW, 1, TA_VOpt_SKEW, 1, TA_VOutIsInt_SKEW, 0 },
    { "SMA", TA_SMA_VFrameD, TA_SMA_VFrameS,
      1, TA_VIn_SMA, 1, TA_VOpt_SMA, 1, TA_VOutIsInt_SMA, 0 },
    { "SMI", TA_SMI_VFrameD, TA_SMI_VFrameS,
      3, TA_VIn_SMI, 4, TA_VOpt_SMI, 2, TA_VOutIsInt_SMI, 0 },
+   { "SORTINO", TA_SORTINO_VFrameD, TA_SORTINO_VFrameS,
+     1, TA_VIn_SORTINO, 3, TA_VOpt_SORTINO, 1, TA_VOutIsInt_SORTINO, 0 },
    { "SQRT", TA_SQRT_VFrameD, TA_SQRT_VFrameS,
      1, TA_VIn_SQRT, 0, NULL, 1, TA_VOutIsInt_SQRT, 0 },
+   { "SQZMOM", TA_SQZMOM_VFrameD, TA_SQZMOM_VFrameS,
+     3, TA_VIn_SQZMOM, 6, TA_VOpt_SQZMOM, 2, TA_VOutIsInt_SQZMOM, 0 },
+   { "SSF", TA_SSF_VFrameD, TA_SSF_VFrameS,
+     1, TA_VIn_SSF, 1, TA_VOpt_SSF, 1, TA_VOutIsInt_SSF, 0 },
+   { "STC", TA_STC_VFrameD, TA_STC_VFrameS,
+     1, TA_VIn_STC, 3, TA_VOpt_STC, 1, TA_VOutIsInt_STC, 0 },
    { "STDDEV", TA_STDDEV_VFrameD, TA_STDDEV_VFrameS,
      1, TA_VIn_STDDEV, 2, TA_VOpt_STDDEV, 1, TA_VOutIsInt_STDDEV, 0 },
    { "STOCH", TA_STOCH_VFrameD, TA_STOCH_VFrameS,
@@ -7743,6 +11180,18 @@ static const TA_VariantEntry TA_VariantTable[] = {
      2, TA_VIn_SUB, 0, NULL, 1, TA_VOutIsInt_SUB, 0 },
    { "SUM", TA_SUM_VFrameD, TA_SUM_VFrameS,
      1, TA_VIn_SUM, 1, TA_VOpt_SUM, 1, TA_VOutIsInt_SUM, 0 },
+   { "SUPERTREND", TA_SUPERTREND_VFrameD, TA_SUPERTREND_VFrameS,
+     3, TA_VIn_SUPERTREND, 2, TA_VOpt_SUPERTREND, 2, TA_VOutIsInt_SUPERTREND, 0 },
+   { "SWAK_2PHP", TA_SWAK_2PHP_VFrameD, TA_SWAK_2PHP_VFrameS,
+     1, TA_VIn_SWAK_2PHP, 1, TA_VOpt_SWAK_2PHP, 1, TA_VOutIsInt_SWAK_2PHP, 0 },
+   { "SWAK_BP", TA_SWAK_BP_VFrameD, TA_SWAK_BP_VFrameS,
+     1, TA_VIn_SWAK_BP, 2, TA_VOpt_SWAK_BP, 1, TA_VOutIsInt_SWAK_BP, 0 },
+   { "SWAK_BUTTER", TA_SWAK_BUTTER_VFrameD, TA_SWAK_BUTTER_VFrameS,
+     1, TA_VIn_SWAK_BUTTER, 1, TA_VOpt_SWAK_BUTTER, 1, TA_VOutIsInt_SWAK_BUTTER, 0 },
+   { "SWAK_GAUSS", TA_SWAK_GAUSS_VFrameD, TA_SWAK_GAUSS_VFrameS,
+     1, TA_VIn_SWAK_GAUSS, 1, TA_VOpt_SWAK_GAUSS, 1, TA_VOutIsInt_SWAK_GAUSS, 0 },
+   { "SWAK_HP", TA_SWAK_HP_VFrameD, TA_SWAK_HP_VFrameS,
+     1, TA_VIn_SWAK_HP, 1, TA_VOpt_SWAK_HP, 1, TA_VOutIsInt_SWAK_HP, 0 },
    { "T3", TA_T3_VFrameD, TA_T3_VFrameS,
      1, TA_VIn_T3, 2, TA_VOpt_T3, 1, TA_VOutIsInt_T3, 0 },
    { "TAN", TA_TAN_VFrameD, TA_TAN_VFrameS,
@@ -7759,26 +11208,44 @@ static const TA_VariantEntry TA_VariantTable[] = {
      1, TA_VIn_TRIX, 1, TA_VOpt_TRIX, 1, TA_VOutIsInt_TRIX, 0 },
    { "TSF", TA_TSF_VFrameD, TA_TSF_VFrameS,
      1, TA_VIn_TSF, 1, TA_VOpt_TSF, 1, TA_VOutIsInt_TSF, 0 },
+   { "TSI", TA_TSI_VFrameD, TA_TSI_VFrameS,
+     1, TA_VIn_TSI, 2, TA_VOpt_TSI, 1, TA_VOutIsInt_TSI, 0 },
    { "TYPPRICE", TA_TYPPRICE_VFrameD, TA_TYPPRICE_VFrameS,
      3, TA_VIn_TYPPRICE, 0, NULL, 1, TA_VOutIsInt_TYPPRICE, 0 },
+   { "ULCER", TA_ULCER_VFrameD, TA_ULCER_VFrameS,
+     1, TA_VIn_ULCER, 1, TA_VOpt_ULCER, 1, TA_VOutIsInt_ULCER, 0 },
+   { "ULCER_ROLL", TA_ULCER_ROLL_VFrameD, TA_ULCER_ROLL_VFrameS,
+     1, TA_VIn_ULCER_ROLL, 1, TA_VOpt_ULCER_ROLL, 1, TA_VOutIsInt_ULCER_ROLL, 0 },
    { "ULTOSC", TA_ULTOSC_VFrameD, TA_ULTOSC_VFrameS,
      3, TA_VIn_ULTOSC, 3, TA_VOpt_ULTOSC, 1, TA_VOutIsInt_ULTOSC, 0 },
    { "VAR", TA_VAR_VFrameD, TA_VAR_VFrameS,
      1, TA_VIn_VAR, 2, TA_VOpt_VAR, 1, TA_VOutIsInt_VAR, 0 },
+   { "VHF", TA_VHF_VFrameD, TA_VHF_VFrameS,
+     1, TA_VIn_VHF, 1, TA_VOpt_VHF, 1, TA_VOutIsInt_VHF, 0 },
+   { "VIDYA", TA_VIDYA_VFrameD, TA_VIDYA_VFrameS,
+     1, TA_VIn_VIDYA, 2, TA_VOpt_VIDYA, 1, TA_VOutIsInt_VIDYA, 0 },
+   { "VORTEX", TA_VORTEX_VFrameD, TA_VORTEX_VFrameS,
+     3, TA_VIn_VORTEX, 1, TA_VOpt_VORTEX, 2, TA_VOutIsInt_VORTEX, 0 },
    { "VWAP", TA_VWAP_VFrameD, TA_VWAP_VFrameS,
      4, TA_VIn_VWAP, 0, NULL, 1, TA_VOutIsInt_VWAP, 0 },
    { "VWMA", TA_VWMA_VFrameD, TA_VWMA_VFrameS,
      2, TA_VIn_VWMA, 1, TA_VOpt_VWMA, 1, TA_VOutIsInt_VWMA, 0 },
    { "WAD", TA_WAD_VFrameD, TA_WAD_VFrameS,
      3, TA_VIn_WAD, 0, NULL, 1, TA_VOutIsInt_WAD, 0 },
+   { "WAVETREND", TA_WAVETREND_VFrameD, TA_WAVETREND_VFrameS,
+     3, TA_VIn_WAVETREND, 3, TA_VOpt_WAVETREND, 2, TA_VOutIsInt_WAVETREND, 0 },
    { "WCLPRICE", TA_WCLPRICE_VFrameD, TA_WCLPRICE_VFrameS,
      3, TA_VIn_WCLPRICE, 0, NULL, 1, TA_VOutIsInt_WCLPRICE, 0 },
    { "WILLR", TA_WILLR_VFrameD, TA_WILLR_VFrameS,
      3, TA_VIn_WILLR, 1, TA_VOpt_WILLR, 1, TA_VOutIsInt_WILLR, 0 },
    { "WMA", TA_WMA_VFrameD, TA_WMA_VFrameS,
      1, TA_VIn_WMA, 1, TA_VOpt_WMA, 1, TA_VOutIsInt_WMA, 0 },
+   { "ZIGZAG", TA_ZIGZAG_VFrameD, TA_ZIGZAG_VFrameS,
+     2, TA_VIn_ZIGZAG, 2, TA_VOpt_ZIGZAG, 3, TA_VOutIsInt_ZIGZAG, 0 },
+   { "ZLEMA", TA_ZLEMA_VFrameD, TA_ZLEMA_VFrameS,
+     1, TA_VIn_ZLEMA, 1, TA_VOpt_ZLEMA, 1, TA_VOutIsInt_ZLEMA, 0 },
 };
 
-#define TA_VARIANT_TABLE_SIZE 176
+#define TA_VARIANT_TABLE_SIZE 250
 
 #endif /* TA_VARIANT_FRAME_H */

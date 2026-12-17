@@ -65,9 +65,12 @@
  *                natural math is only near-identity at period=1: the
  *                coefficients sum to 1 in real arithmetic but not in
  *                floating point (~1e-14 drift), so the copy is explicit.
+ *  100626 MF,CC  Auto rule sized on the worst seed of the six stages,
+ *                against the largest output difference it causes (#492).
+ *  100726 MF,CC  Auto rule sized by measurement on price series (#492).
  */
 
-TA_LIB_API int TA_T3_Lookback( int optInTimePeriod, double optInVFactor )
+TA_NOINLINE TA_LIB_API int TA_T3_Lookback( int optInTimePeriod, double optInVFactor )
 {
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 5;
@@ -77,7 +80,21 @@ TA_LIB_API int TA_T3_Lookback( int optInTimePeriod, double optInVFactor )
       optInVFactor = 0.7;
    else if( !(optInVFactor >= 0e0 && optInVFactor <= 1e0) )
       return -1;
-   return 6 * (optInTimePeriod - 1) + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_T3,T3);
+   /* Sized by measurement on price series; it is not a bound. The six stages
+    * share the pole (n-1)/(n+1) and are stepped together, so a seed can cancel
+    * itself in the early outputs and show late: such a seed needs up to
+    * 13*n bars at PREC_4 and 18.5*n at PREC_8.
+    */
+   return 6 * (optInTimePeriod - 1) + TA_GLOBALS_UNSTABLE(TA_FUNC_UNST_T3,T3,(optInTimePeriod > 1) ? (11 * (4 + 4) * optInTimePeriod + 7) / 8 : 0,(optInTimePeriod > 1) ? (11 * (8 + 4) * optInTimePeriod + 7) / 8 : 0);
+}
+
+TA_LIB_API int TA_T3_DisplayShift( int optInTimePeriod, double optInVFactor, int outputIdx )
+{
+   if( TA_T3_Lookback( optInTimePeriod, optInVFactor ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_FMA_MULTIVERSION
@@ -108,9 +125,9 @@ TA_LIB_API TA_RetCode TA_T3( int    startIdx,
    double c4;
    double tempReal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -144,7 +161,7 @@ TA_LIB_API TA_RetCode TA_T3( int    startIdx,
     * Do not confuse a T3 with EMA3. Both are called "Triple EMA"
     * in the litterature.
     */
-   lookbackTotal = 6 * (optInTimePeriod - 1) + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_T3,T3);
+   lookbackTotal = TA_T3_Lookback(optInTimePeriod,optInVFactor);
    if( startIdx <= lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -176,7 +193,7 @@ TA_LIB_API TA_RetCode TA_T3( int    startIdx,
    *outBegIdx= startIdx;
    today = startIdx - lookbackTotal;
    k = 2.0 / (optInTimePeriod + 1.0);
-   one_minus_k = 1.0 - k;
+   one_minus_k = TA_RELOAD(1.0 - k);
    /* Initialize e1 */
    tempReal = inReal[today++];
    for( i = optInTimePeriod - 1; i > 0; i -= 1 )
@@ -247,9 +264,9 @@ TA_LIB_API TA_RetCode TA_T3( int    startIdx,
    }
    /* Calculate the constants */
    tempReal = optInVFactor * optInVFactor;
-   c1 = 0 - tempReal * optInVFactor;
+   c1 = -(tempReal * optInVFactor);
    c2 = 3.0 * (tempReal - c1);
-   c3 = (0 - 6.0) * tempReal - 3.0 * (optInVFactor - c1);
+   c3 = -6.0 * tempReal - 3.0 * (optInVFactor - c1);
    c4 = fma(3.0, tempReal, fma(3.0, optInVFactor, 1.0) - c1);
    /* Write the first output */
    outIdx = 0;
@@ -300,9 +317,9 @@ TA_RetCode TA_S_T3( int    startIdx,
    double c4;
    double tempReal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -320,7 +337,7 @@ TA_RetCode TA_S_T3( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
-   lookbackTotal = 6 * (optInTimePeriod - 1) + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_T3,T3);
+   lookbackTotal = TA_T3_Lookback(optInTimePeriod,optInVFactor);
    if( startIdx <= lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -346,7 +363,7 @@ TA_RetCode TA_S_T3( int    startIdx,
    *outBegIdx= startIdx;
    today = startIdx - lookbackTotal;
    k = 2.0 / (optInTimePeriod + 1.0);
-   one_minus_k = 1.0 - k;
+   one_minus_k = TA_RELOAD(1.0 - k);
    tempReal = (double)inReal[today++];
    for( i = optInTimePeriod - 1; i > 0; i -= 1 )
    {
@@ -408,9 +425,9 @@ TA_RetCode TA_S_T3( int    startIdx,
       e6 = fma(one_minus_k, e6, k * e5);
    }
    tempReal = optInVFactor * optInVFactor;
-   c1 = 0 - tempReal * optInVFactor;
+   c1 = -(tempReal * optInVFactor);
    c2 = 3.0 * (tempReal - c1);
-   c3 = (0 - 6.0) * tempReal - 3.0 * (optInVFactor - c1);
+   c3 = -6.0 * tempReal - 3.0 * (optInVFactor - c1);
    c4 = fma(3.0, tempReal, fma(3.0, optInVFactor, 1.0) - c1);
    outIdx = 0;
    outReal[outIdx++] = fma(c4, e3, fma(c3, e4, fma(c1, e6, c2 * e5)));
@@ -431,20 +448,23 @@ TA_RetCode TA_S_T3( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_T3_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_T3_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_T3_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double optInVFactor;
    double k;
    double one_minus_k;
+   double pad_0;
    double e1;
    double e2;
    double e3;
    double e4;
    double e5;
    double e6;
+   double pad_1;
    double c1;
    double c2;
    double c3;
@@ -452,11 +472,12 @@ struct TA_T3_Stream {
 };
 
 /* Private function, not in public API. */
-static void TA_T3_StepImpl( struct TA_T3_Stream *sp, double inReal, double *outReal )
+static TA_FMA_STEP_INLINE void TA_T3_StepImpl( struct TA_T3_Stream *sp, double inReal, double *outReal )
 {
    if( sp->optInTimePeriod == 1 )
    {
       *outReal= inReal;
+      sp->cur_outReal = *outReal;
       return;
    }
    sp->e1 = fma(sp->one_minus_k, sp->e1, sp->k * inReal);
@@ -466,19 +487,17 @@ static void TA_T3_StepImpl( struct TA_T3_Stream *sp, double inReal, double *outR
    sp->e5 = fma(sp->one_minus_k, sp->e5, sp->k * sp->e4);
    sp->e6 = fma(sp->one_minus_k, sp->e6, sp->k * sp->e5);
    *outReal= fma(sp->c4, sp->e3, fma(sp->c3, sp->e4, fma(sp->c1, sp->e6, sp->c2 * sp->e5)));
+   sp->cur_outReal = *outReal;
 }
 
-static TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double optInVFactor, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double optInVFactor, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_T3_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 5;
@@ -488,7 +507,7 @@ static TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inR
       optInVFactor = 0.7;
    else if( !(optInVFactor >= 0e0 && optInVFactor <= 1e0) )
       return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -496,15 +515,17 @@ static TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inR
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    if( optInTimePeriod == 1 )
    {
       int fillLb = TA_T3_Lookback( optInTimePeriod, optInVFactor );
       if( startIdx > fillLb ) fillLb = startIdx;
-      if( historyLen < fillLb + 1 ) return TA_INSUFFICIENT_HISTORY;
+      if( historyLen < fillLb + 1 )
+      {
+         *outBegIdx = 0;
+         *outNBElement = 0;
+         return TA_INSUFFICIENT_HISTORY;
+      }
       sp = (struct TA_T3_Stream *)TA_Malloc( sizeof(*sp) );
       if( !sp ) { return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
@@ -528,6 +549,7 @@ static TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inR
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -566,7 +588,7 @@ static TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inR
        * Do not confuse a T3 with EMA3. Both are called "Triple EMA"
        * in the litterature.
        */
-      lookbackTotal = 6 * (optInTimePeriod - 1) + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_T3,T3);
+      lookbackTotal = TA_T3_Lookback(optInTimePeriod,optInVFactor);
       if( startIdx <= lookbackTotal )
       {
          startIdx = lookbackTotal;
@@ -581,7 +603,7 @@ static TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inR
       *outBegIdx= startIdx;
       today = startIdx - lookbackTotal;
       k = 2.0 / (optInTimePeriod + 1.0);
-      one_minus_k = 1.0 - k;
+      one_minus_k = TA_RELOAD(1.0 - k);
       /* Initialize e1 */
       tempReal = inReal[today++];
       for( i = optInTimePeriod - 1; i > 0; i -= 1 )
@@ -652,9 +674,9 @@ static TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inR
       }
       /* Calculate the constants */
       tempReal = optInVFactor * optInVFactor;
-      c1 = 0 - tempReal * optInVFactor;
+      c1 = -(tempReal * optInVFactor);
       c2 = 3.0 * (tempReal - c1);
-      c3 = (0 - 6.0) * tempReal - 3.0 * (optInVFactor - c1);
+      c3 = -6.0 * tempReal - 3.0 * (optInVFactor - c1);
       c4 = fma(3.0, tempReal, fma(3.0, optInVFactor, 1.0) - c1);
       /* Write the first output */
       outIdx = 0;
@@ -695,13 +717,23 @@ static TA_RetCode TA_T3_OpenImpl( struct TA_T3_Stream **stream, const double inR
       sp->c4 = c4;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_T3_OpenInternal( struct TA_T3_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double optInVFactor, double *outReal )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_T3_OpenImplFma( struct TA_T3_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double optInVFactor, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_T3_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, optInVFactor, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_T3_OpenImplPlain( struct TA_T3_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double optInVFactor, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_T3_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, optInVFactor, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_T3_OpenSinkFma( struct TA_T3_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double optInVFactor, double *outReal )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -715,22 +747,35 @@ TA_RetCode TA_T3_OpenInternal( struct TA_T3_Stream **stream, const double inReal
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_T3_OpenInternal( struct TA_T3_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double optInVFactor, double *outReal )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outReal = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_T3_OpenImplFma( stream, inReal, startIdx, historyLen, optInTimePeriod, optInVFactor, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 ) : TA_T3_OpenImplPlain( stream, inReal, startIdx, historyLen, optInTimePeriod, optInVFactor, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_T3_Open( TA_T3_Stream **stream, const double inReal[], int historyLen, int optInTimePeriod, double optInVFactor, double *outReal )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
-   return TA_T3_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, optInVFactor, outReal );
+   return TA_FMA_AVAILABLE ? TA_T3_OpenSinkFma( stream, inReal, 0, historyLen, optInTimePeriod, optInVFactor, outReal ) : TA_T3_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, optInVFactor, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_T3_OpenAndFill( TA_T3_Stream **stream, const double inReal[], int historyLen, int optInTimePeriod, double optInVFactor, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_T3_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, optInVFactor, outBegIdx, outNBElement, outReal );
@@ -739,48 +784,123 @@ TA_LIB_API TA_RetCode TA_T3_OpenAndFill( TA_T3_Stream **stream, const double inR
 /* Private function, not in public API. */
 TA_RetCode TA_T3_OpenAndFillInternal( struct TA_T3_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double optInVFactor, int *outBegIdx, int *outNBElement, double outReal[] )
 {
-   return TA_T3_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, optInVFactor, outBegIdx, outNBElement, outReal, 1 );
+   return TA_FMA_AVAILABLE ? TA_T3_OpenImplFma( stream, inReal, startIdx, historyLen, optInTimePeriod, optInVFactor, outBegIdx, outNBElement, outReal, 1 ) : TA_T3_OpenImplPlain( stream, inReal, startIdx, historyLen, optInTimePeriod, optInVFactor, outBegIdx, outNBElement, outReal, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_T3_Update( TA_T3_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_T3_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_T3_Peek( const TA_T3_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_T3_Stream scratch;
+   const struct TA_T3_Stream *sp = stream;
+   double e1;
+   double e2;
+   double e3;
+   double e4;
+   double e5;
+   double e6;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_T3_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_T3_UpdateAndFill( TA_T3_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   e1 = sp->e1;
+   e2 = sp->e2;
+   e3 = sp->e3;
+   e4 = sp->e4;
+   e5 = sp->e5;
+   e6 = sp->e6;
+   if( sp->optInTimePeriod == 1 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_T3_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      *outReal= inReal;
+      return TA_SUCCESS;
    }
+   e1 = fma(sp->one_minus_k, e1, sp->k * inReal);
+   e2 = fma(sp->one_minus_k, e2, sp->k * e1);
+   e3 = fma(sp->one_minus_k, e3, sp->k * e2);
+   e4 = fma(sp->one_minus_k, e4, sp->k * e3);
+   e5 = fma(sp->one_minus_k, e5, sp->k * e4);
+   e6 = fma(sp->one_minus_k, e6, sp->k * e5);
+   *outReal= fma(sp->c4, e3, fma(sp->c3, e4, fma(sp->c1, e6, sp->c2 * e5)));
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_T3_Close( TA_T3_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+/* Private function, not in public API. */
+void TA_T3_StepTape( struct TA_T3_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   (void)tape;
+   (void)tapeBase;
+   (void)tapeMask;
+   TA_T3_StepImpl( sp, inReal, outReal );
+   sp->outRangeCount++;
+}
+
+/* Private function, not in public API. */
+void TA_T3_PeekTape( const struct TA_T3_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   (void)tape;
+   (void)tapeBase;
+   (void)tapeMask;
+   (void)TA_T3_Peek( sp, inReal, outReal );
+}
+
+/* Private function, not in public API. */
+int TA_T3_TapeDetach( struct TA_T3_Stream *sp )
+{
+   (void)sp;
+   return 0;
+}
+
+TA_LIB_API TA_RetCode TA_T3_Value( const TA_T3_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_T3_OutRange( const TA_T3_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_T3_Advance( TA_T3_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_T3_Clone( const TA_T3_Stream *stream, TA_T3_Stream **clone )
+{
+   struct TA_T3_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_T3_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

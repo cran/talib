@@ -53,9 +53,6 @@
 /* Description:
  *         Regression testing of the functionality provided
  *         by the ta_abstract module.
- *
- *         Also perform call to all functions for the purpose
- *         of profiling (doExtensiveProfiling option).
  */
 
 /**** Headers ****/
@@ -68,24 +65,26 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
-#include <ctype.h>
 #include <math.h>
+#include <limits.h>
 #include "ta_test_priv.h"
+#include "meta_ride.h"
+#include "test_codegen.h"
 
 /**** External functions declarations. ****/
 /* None */
 
 /**** External variables declarations. ****/
-extern int doExtensiveProfiling;
 
 /* Optional codegen server pipe — when set, each C TA_CallFunc is
  * replicated via the server's abstract_call endpoint and compared. */
 #include "codegen_pipe.h"
 #include "ta_abstract.h"
 #include "../ta_alloc_check.h"
+#include "../../ta_common/ta_global.h"   /* reads the candle settings in force */
 static CodegenPipe *g_abstractPipe = NULL;
-/* Which language the attached server is ("c"/"rust"/"java"/"csharp"), so a
- * per-backend carve-out can name its backend instead of applying to all four. */
+/* Which language the attached server is ("c"/"rust"/"java"/"csharp"/"ts"/"go"),
+ * so a per-backend carve-out can name its backend instead of applying to all. */
 static const char *g_abstractLang = NULL;
 
 /* How many optional-parameter vectors were driven through a binder, and how many
@@ -94,9 +93,54 @@ static long long g_d2Vectors = 0;
 static long long g_d2NonDefault = 0;
 static long long g_d2Sentinel = 0;
 static long long g_d2Reject = 0;
+/* An abstract_call with one input, then one output, left unbound: every
+ * server's binder must answer the code TA_CallFunc does. */
+static long long g_unboundInput = 0;
+static long long g_unboundOutput = 0;
+static const char *g_abstractExtraField = NULL;
+/* Pairs of integer slots driven at both orderings; see d2_param_vectors step 1b. */
+static long long g_d2Ordering = 0;
 /* Non-finite parameter probes; see d2_nonfinite_params. */
 static long long g_d2NonFinite = 0;
 static long long g_d2NonFiniteFuncs = 0;
+/* Display-shift queries, by what each one asserted; see
+ * abstract_check_display_shift. */
+static long long g_dsAnswered = 0;
+static long long g_dsRejected = 0;
+static long long g_dsParamRejected = 0;
+static long long g_dsBoundRejected = 0;
+/* ds_param_vectors' probes of a real range and of an integer list: the values
+ * outside the domain that the lookback rejected, and the declared ones it
+ * accepted. */
+static long long g_dsRealOutRejected = 0;
+static long long g_dsListOutRejected = 0;
+static long long g_dsRealAccepted = 0;
+static long long g_dsListAccepted = 0;
+static long long g_dsFlagged = 0;
+static long long g_dsNonZero = 0;
+static long long g_dsServer = 0;
+/* Rule rL12, per axis (0 the unstable periods, 1 the candle settings): shifts
+ * found unchanged on a function whose own lookback the change moved, and
+ * non-zero shifts found unchanged. */
+static long long g_dsSettingLive[3] = { 0, 0, 0 };
+static long long g_dsSettingNonZero[3] = { 0, 0, 0 };
+/* The same two, for the server's answers. */
+static long long g_dsSrvSettingLive[3] = { 0, 0, 0 };
+static long long g_dsSrvSettingNonZero[3] = { 0, 0, 0 };
+/* Rejected batch calls found to leave the output buffers untouched, where the
+ * rejected value lies inside its declared range: a rejection the function body
+ * makes itself, after the generated argument checks. At a bound, and one step
+ * above the lower bound. */
+static long long g_rejectedAtBoundClean = 0;
+static long long g_rejectedAboveMinClean = 0;
+/* What a setting may move; see abstract_lookback_under_settings. Candlestick
+ * functions whose lookback follows an averaging period, lookbacks that
+ * grew by an unstable period, then by an averaging period, at the ceiling,
+ * and the ceiling reached again with an integer parameter at its maximum. */
+static long long g_lsCdlMoved = 0;
+static long long g_lsCeilingUnst = 0;
+static long long g_lsCeilingCandle = 0;
+static long long g_lsCeilingAtMax = 0;
 /* Self-checks, mirroring --xlang-hash's oorNotRejected / sentNotDefault. Both
  * classes assert only "C and the server agree" on their own; if C stopped
  * rejecting, or stopped substituting, the two tiers would be wrong TOGETHER and
@@ -112,26 +156,10 @@ extern double gDataHigh[];
 extern double gDataLow[];
 extern double gDataClose[];
 
-extern int nbProfiledCall;
-extern double timeInProfiledCall;
-extern double worstProfiledCall;
-extern int insufficientClockPrecision;
-
 /**** Global variables definitions.    ****/
 /* None */
 
 /**** Local declarations.              ****/
-typedef enum
-{
-	PROFILING_10000,
-	PROFILING_8000,
-	PROFILING_5000,
-    PROFILING_2000,
-	PROFILING_1000,
-	PROFILING_500,
-	PROFILING_100
-} ProfilingType;
-
 /**** Local functions declarations.    ****/
 static ErrorNumber testLookback(TA_ParamHolder *paramHolder );
 static ErrorNumber test_default_calls(void);
@@ -139,19 +167,20 @@ static ErrorNumber callWithDefaults( const char *funcName,
 									 const double *input,
 									 const int *input_int, int size,
 									 const char *datasetName );
-static ErrorNumber callAndProfile( const char *funcName, ProfilingType type );
 
 /**** Local variables definitions.     ****/
-static double inputNegData[100];
-static double inputZeroData[100];
-static double inputRandFltEpsilon[100];
-static double inputRandDblEpsilon[100];
+static double inputNegData[200];
+static double inputZeroData[200];
+static int    g_positiveInputZero = 0;
+static int    g_everyInputNegative = 0;
+static double inputRandFltEpsilon[200];
+static double inputRandDblEpsilon[200];
 static double inputRandomData[2000];
 
-static int    inputNegData_int[100];
-static int    inputZeroData_int[100];
-static int    inputRandFltEpsilon_int[100];
-static int    inputRandDblEpsilon_int[100];
+static int    inputNegData_int[200];
+static int    inputZeroData_int[200];
+static int    inputRandFltEpsilon_int[200];
+static int    inputRandDblEpsilon_int[200];
 static int    inputRandomData_int[2000];
 
 static double output[10][2000];
@@ -167,7 +196,19 @@ void test_abstract_set_server(CodegenPipe *cp, const char *lang)
    /* Per-server, so the summary line reports the server it names rather than a
       running total across every server tested so far. */
    g_d2Vectors = g_d2NonDefault = g_d2Sentinel = g_d2Reject = 0;
+   g_unboundInput = g_unboundOutput = 0;
+   g_d2Ordering = 0;
    g_d2NonFinite = g_d2NonFiniteFuncs = 0;
+   g_dsAnswered = g_dsRejected = g_dsParamRejected = g_dsBoundRejected = 0;
+   g_dsRealOutRejected = g_dsListOutRejected = g_dsRealAccepted = g_dsListAccepted = 0;
+   g_dsFlagged = g_dsNonZero = g_dsServer = 0;
+   g_dsSettingLive[0] = g_dsSettingLive[1] = g_dsSettingLive[2] = 0;
+   g_dsSettingNonZero[0] = g_dsSettingNonZero[1] = g_dsSettingNonZero[2] = 0;
+   g_dsSrvSettingLive[0] = g_dsSrvSettingLive[1] = g_dsSrvSettingLive[2] = 0;
+   g_dsSrvSettingNonZero[0] = g_dsSrvSettingNonZero[1] = g_dsSrvSettingNonZero[2] = 0;
+   g_rejectedAtBoundClean = g_rejectedAboveMinClean = 0;
+   g_lsCdlMoved = g_lsCeilingUnst = g_lsCeilingCandle = 0;
+   g_lsCeilingAtMax = 0;
    g_d2OorNotRejected = g_d2SentNotDefault = 0;
    if( cp )
    {
@@ -251,8 +292,10 @@ static const double *abstract_volume_view( const double *input, unsigned int siz
  * from different indices keeps the comparisons away from their boundaries.
  *
  * Sign- and zero-preserving by construction (min/max pick real samples and the
- * padding uses magnitudes), so it stays meaningful on every dataset here: a ]0,1[
- * ramp, negatives, and the +/-epsilon noise. Close keeps the identity so
+ * padding never exceeds the magnitude it pads), so it stays meaningful on every
+ * dataset here: a ]0,1[ ramp, negatives, and the +/-epsilon noise. A positive
+ * dataset must stay positive in every component, or an input that does not
+ * admit negative values is fed a negative low. Close keeps the identity so
  * single-input and close-only functions see exactly what they did. Volume is
  * excluded — it has its own magnitude view for a separate reason.
  *
@@ -266,6 +309,12 @@ static const double *abstract_volume_view( const double *input, unsigned int siz
 #define ABSTRACT_VIEW_MAX (sizeof(inputRandomData)/sizeof(double))
 typedef char abstract_view_fits_largest_dataset[
     ABSTRACT_VIEW_MAX >= sizeof(inputNegData)/sizeof(double) ? 1 : -1];
+
+static double abstract_pad( double pad, double edge )
+{
+    double p = pad < 0.0 ? -pad : pad, e = edge < 0.0 ? -edge : edge;
+    return (p < e ? p : e) * 0.25;
+}
 
 static const double *abstract_price_view( const double *input, unsigned int size,
                                           TA_InputFlags component )
@@ -288,7 +337,7 @@ static const double *abstract_price_view( const double *input, unsigned int size
         {
             double c = input[i], o = input[(i+1) % size], pad = input[(i+2) % size];
             double top = c > o ? c : o;
-            highBuf[i] = top + (pad < 0.0 ? -pad : pad) * 0.25;
+            highBuf[i] = top + abstract_pad( pad, top );
         }
         return highBuf;
 
@@ -297,7 +346,7 @@ static const double *abstract_price_view( const double *input, unsigned int size
         {
             double c = input[i], o = input[(i+1) % size], pad = input[(i+3) % size];
             double bottom = c < o ? c : o;
-            lowBuf[i] = bottom - (pad < 0.0 ? -pad : pad) * 0.25;
+            lowBuf[i] = bottom - abstract_pad( pad, bottom );
         }
         return lowBuf;
 
@@ -330,25 +379,6 @@ static const double *abstract_real_view( const double *input, unsigned int size,
     for( i = 0; i < size; i++ )
         slotBuf[slot][i] = input[i] * (1.0 - 0.07 * (double)slot);
     return slotBuf[slot];
-}
-
-static int abstract_json_write_double_array(char *buf, int buf_size, int pos,
-                                            const double *data, int count)
-{
-    pos = codegen_appendc(buf, buf_size, pos, '[');
-    for( int i = 0; i < count; i++ )
-    {
-        if( i > 0 ) pos = codegen_appendc(buf, buf_size, pos, ',');
-        /* %.17g, not %.15g: 17 significant digits is what round-trips a double.
-         * At 15 the server computed on subtly different inputs from the C arm,
-         * which is invisible while every price component carries the SAME array
-         * (both sides round identically and the degenerate high==low comparisons
-         * hold either way) and becomes a false mismatch the moment they differ —
-         * a threshold function like a CDL* pattern flips its whole output on one
-         * ULP. Value parity here is a claim about the code, not about printf. */
-        pos = codegen_appendf(buf, buf_size, pos, "%.17g", data[i]);
-    }
-    return codegen_appendc(buf, buf_size, pos, ']');
 }
 
 static int abstract_json_is_error(const char *json)
@@ -455,6 +485,33 @@ static int abstract_json_get_string(const char *json, const char *field,
     return 1;
 }
 
+/* A JSON string value, unescaped. 0 when the field is absent, the string is
+ * unterminated, or it does not fit. */
+static int abstract_json_get_unescaped(const char *json, const char *field,
+                                       char *out, int outSize)
+{
+    char pattern[256];
+    snprintf(pattern, sizeof(pattern), "\"%s\":\"", field);
+    const char *p = strstr(json, pattern);
+    if( !p ) return 0;
+    p += strlen(pattern);
+    int i = 0;
+    while( *p && *p != '"' ) {
+        char c = *p++;
+        if( c == '\\' ) {
+            c = *p++;
+            if( c == 'n' ) c = '\n';
+            else if( c == 't' ) c = '\t';
+            else if( c == 'r' ) c = '\r';
+            else if( c != '"' && c != '\\' && c != '/' ) return 0;
+        }
+        if( i >= outSize - 1 ) return 0;
+        out[i++] = c;
+    }
+    out[i] = '\0';
+    return *p == '"';
+}
+
 #define CODEGEN_EPSILON 1e-6
 
 /* Coverage counters for the metadata sweep. Printed and asserted by
@@ -462,6 +519,7 @@ static int abstract_json_get_string(const char *json, const char *field,
  * like one that passed. */
 static int g_optHintCompared = 0;
 static int g_optExtendedCompared = 0;
+static int g_attrNonEmptyCompared = 0;
 
 /* Verify all ta_abstract metadata for a function against the server.
  * Calls TA_GetFuncInfo, TA_GetInputParameterInfo, TA_GetOptInputParameterInfo,
@@ -532,6 +590,34 @@ static ErrorNumber abstract_verify_func_metadata(
         printf("  ABSTRACT ERROR [%s]: TA_GetFuncInfo flags C=%d server=%d\n",
                funcName, (int)fi->flags, srvFlags);
         return TA_ABSTRACT_CALL_MISMATCH;
+    }
+
+    {
+        const char *cAttr = NULL;
+        char srvAttr[4096];
+        if( TA_GetFuncAttributes(handle, &cAttr) != TA_SUCCESS || !cAttr ) {
+            printf("  ABSTRACT ERROR [%s]: C TA_GetFuncAttributes failed\n", funcName);
+            return TA_ABSTRACT_CALL_MISMATCH;
+        }
+        snprintf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE,
+            "{\"method\":\"TA_GetFuncAttributes\",\"params\":{\"funcName\":\"%s\"}}",
+            funcName);
+        err = codegen_pipe_call(g_abstractPipe, g_abstractReqBuf,
+                                g_abstractRespBuf, ABSTRACT_JSON_BUF_SIZE);
+        if( err != TA_TEST_PASS || abstract_json_is_error(g_abstractRespBuf) ||
+            !abstract_json_get_unescaped(g_abstractRespBuf, "attributes", srvAttr, sizeof(srvAttr)) )
+        {
+            printf("  ABSTRACT ERROR [%s]: TA_GetFuncAttributes server error: %.200s\n",
+                   funcName, g_abstractRespBuf);
+            return TA_ABSTRACT_SERVER_ERROR;
+        }
+        if( strcmp(srvAttr, cAttr) != 0 ) {
+            printf("  ABSTRACT ERROR [%s]: TA_GetFuncAttributes C=%s server=%s\n",
+                   funcName, cAttr, srvAttr);
+            return TA_ABSTRACT_CALL_MISMATCH;
+        }
+        if( strcmp(cAttr, "{}") != 0 )
+            g_attrNonEmptyCompared++;
     }
 
     /* TA_GetInputParameterInfo for each input */
@@ -785,29 +871,18 @@ static ErrorNumber abstract_verify_func_metadata(
  * --------------------------------------------------------------------------- */
 typedef struct { ErrorNumber firstErr; int checked; int failed; const char *filter; } MetaParityCtx;
 
-/* Comma-separated substring match against the function name (matches the
- * --function filter semantics used by test_codegen). NULL filter = match all. */
-static int metaMatchesFilter( const char *filter, const char *name )
+static int g_metaParityChecked = 0;
+
+int test_abstract_server_metadata_checked( void )
 {
-    char filterCopy[1024];
-    char *token;
-    if( filter == NULL ) return 1;
-    strncpy(filterCopy, filter, sizeof(filterCopy) - 1);
-    filterCopy[sizeof(filterCopy) - 1] = '\0';
-    token = strtok(filterCopy, ",");
-    while( token != NULL )
-    {
-        if( strstr(name, token) != NULL ) return 1;
-        token = strtok(NULL, ",");
-    }
-    return 0;
+    return g_metaParityChecked;
 }
 
 static void metaParityCb( const TA_FuncInfo *funcInfo, void *opaqueData )
 {
     MetaParityCtx *ctx = (MetaParityCtx *)opaqueData;
     ErrorNumber e;
-    if( !metaMatchesFilter( ctx->filter, funcInfo->name ) )
+    if( !filterMatchesName( ctx->filter, funcInfo->name ) )
         return;
     ctx->checked++;
     e = abstract_verify_func_metadata( funcInfo->name, funcInfo->handle, funcInfo );
@@ -982,7 +1057,6 @@ static ErrorNumber abstract_verify_for_each_func( void )
         return TA_ABSTRACT_CALL_MISMATCH;
     }
 
-    printf( "  Abstract for-each parity: %d functions enumerated, all matched\n", nbFromServer );
     return TA_TEST_PASS;
 }
 
@@ -1005,11 +1079,10 @@ ErrorNumber test_abstract_server_metadata( const char *functionFilter )
     ctx.filter   = functionFilter;
     g_optHintCompared = 0;
     g_optExtendedCompared = 0;
+    g_attrNonEmptyCompared = 0;
+    g_metaParityChecked = 0;
     TA_ForEachFunc( metaParityCb, &ctx );
-
-    printf( "  Abstract metadata parity: %d functions checked, %d failed"
-            " (%d opt hints, %d opt ranges/lists compared)\n",
-            ctx.checked, ctx.failed, g_optHintCompared, g_optExtendedCompared );
+    g_metaParityChecked = ctx.checked;
 
     /* A real disagreement outranks the vacuity checks below, and must be
      * reported as itself: letting a dead server fall through to the
@@ -1028,7 +1101,7 @@ ErrorNumber test_abstract_server_metadata( const char *functionFilter )
      * ALL of them are gated on an unfiltered run, and that is not laziness.
      * `--function` carries two different vocabularies: the hand-written tests
      * match it against a DO_TEST *group tag* (`MATH`, `Moving Averages`,
-     * `COMPOSITE`), while metaMatchesFilter matches it against a *function
+     * `COMPOSITE`), while this sweep matches it against a *function
      * name*. Thirteen of the documented group tokens name no function at all,
      * so requiring checked != 0 under a filter turns `--codegen
      * --function="Moving Averages"` — a documented invocation — into a hard
@@ -1036,11 +1109,13 @@ ErrorNumber test_abstract_server_metadata( const char *functionFilter )
      * would mean TA_ForEachFunc enumerated nothing, and
      * abstract_verify_for_each_func fails on that unconditionally. */
     if( functionFilter == NULL &&
-        (ctx.checked == 0 || g_optHintCompared == 0 || g_optExtendedCompared == 0) )
+        (ctx.checked == 0 || g_optHintCompared == 0 || g_optExtendedCompared == 0 ||
+         g_attrNonEmptyCompared == 0) )
     {
-        printf( "  ABSTRACT ERROR: metadata parity compared %d functions, %d opt hints "
-                "and %d opt ranges/lists over the whole library — expected all non-zero\n",
-                ctx.checked, g_optHintCompared, g_optExtendedCompared );
+        printf( "  ABSTRACT ERROR: metadata parity compared %d functions, %d opt hints, "
+                "%d opt ranges/lists and %d attribute strings other than {} over the whole "
+                "library — expected all non-zero\n",
+                ctx.checked, g_optHintCompared, g_optExtendedCompared, g_attrNonEmptyCompared );
         freeLib();
         return TA_ABSTRACT_CALL_MISMATCH;
     }
@@ -1110,31 +1185,31 @@ static ErrorNumber abstract_verify_server_call(
             TA_InputFlags flags = inputInfo->flags;
             if( flags & TA_IN_PRICE_OPEN ) {
                 pos = codegen_appendf(buf, bufSize, pos, ",\"inOpen\":");
-                pos = abstract_json_write_double_array(buf, bufSize, pos,
+                pos = codegen_write_hexbits_array(buf, bufSize, pos,
                         abstract_price_view(input, (unsigned int)size, TA_IN_PRICE_OPEN), size);
             }
             if( flags & TA_IN_PRICE_HIGH ) {
                 pos = codegen_appendf(buf, bufSize, pos, ",\"inHigh\":");
-                pos = abstract_json_write_double_array(buf, bufSize, pos,
+                pos = codegen_write_hexbits_array(buf, bufSize, pos,
                         abstract_price_view(input, (unsigned int)size, TA_IN_PRICE_HIGH), size);
             }
             if( flags & TA_IN_PRICE_LOW ) {
                 pos = codegen_appendf(buf, bufSize, pos, ",\"inLow\":");
-                pos = abstract_json_write_double_array(buf, bufSize, pos,
+                pos = codegen_write_hexbits_array(buf, bufSize, pos,
                         abstract_price_view(input, (unsigned int)size, TA_IN_PRICE_LOW), size);
             }
             if( flags & TA_IN_PRICE_CLOSE ) {
                 pos = codegen_appendf(buf, bufSize, pos, ",\"inClose\":");
-                pos = abstract_json_write_double_array(buf, bufSize, pos,
+                pos = codegen_write_hexbits_array(buf, bufSize, pos,
                         abstract_price_view(input, (unsigned int)size, TA_IN_PRICE_CLOSE), size);
             }
             if( flags & TA_IN_PRICE_VOLUME ) {
                 pos = codegen_appendf(buf, bufSize, pos, ",\"inVolume\":");
-                pos = abstract_json_write_double_array(buf, bufSize, pos, volInput, size);
+                pos = codegen_write_hexbits_array(buf, bufSize, pos, volInput, size);
             }
             if( flags & TA_IN_PRICE_OPENINTEREST ) {
                 pos = codegen_appendf(buf, bufSize, pos, ",\"inOpenInterest\":");
-                pos = abstract_json_write_double_array(buf, bufSize, pos,
+                pos = codegen_write_hexbits_array(buf, bufSize, pos,
                         abstract_price_view(input, (unsigned int)size, TA_IN_PRICE_OPENINTEREST), size);
             }
             break;
@@ -1144,7 +1219,7 @@ static ErrorNumber abstract_verify_server_call(
                 pos = codegen_appendf(buf, bufSize, pos, ",\"inReal\":");
             else
                 pos = codegen_appendf(buf, bufSize, pos, ",\"inReal%d\":", realInputCount);
-            pos = abstract_json_write_double_array(buf, bufSize, pos,
+            pos = codegen_write_hexbits_array(buf, bufSize, pos,
                     abstract_real_view(input, (unsigned int)size, realInputCount), size);
             realInputCount++;
             break;
@@ -1173,7 +1248,7 @@ static ErrorNumber abstract_verify_server_call(
         {
         case TA_OptInput_RealRange:
         case TA_OptInput_RealList:
-            /* %.17g for the same round-trip reason as the input arrays. */
+            /* %.17g: 17 significant digits is what round-trips a double. */
             pos = codegen_appendf(buf, bufSize, pos, "%.17g",
                                   optVals ? optVals[i] : optInfo->defaultValue);
             break;
@@ -1185,6 +1260,8 @@ static ErrorNumber abstract_verify_server_call(
         }
     }
 
+    if( g_abstractExtraField )
+        pos = codegen_appendf(buf, bufSize, pos, ",%s", g_abstractExtraField);
     pos = codegen_appendf(buf, bufSize, pos, "}}");
 
     /* Send to server */
@@ -1202,19 +1279,19 @@ static ErrorNumber abstract_verify_server_call(
         return TA_ABSTRACT_SERVER_ERROR;
     }
 
-    /* The Rust server answers abstract_call two ways: through the SHIPPED
-     * abstract_api::ParamHolder, or -- when the request carries gen_present /
-     * want_hash, which is --xlang-hash's seed transport -- by rerouting to the
-     * per-function handler. That selector is a payload heuristic, and both
-     * replies carry the same fields, so nothing would notice if this sweep drifted
-     * onto the reroute and stopped exercising the binder at all. Requiring the
-     * marker makes the binder path positively observable instead of merely
-     * probable. The other three servers have a single implementation and cannot
-     * drift this way. */
-    if( g_abstractLang && strcmp(g_abstractLang, "rust") == 0
+    /* The seed-transport servers (Rust, Go) answer abstract_call two ways:
+     * through the SHIPPED parameter holder, or -- when the request carries
+     * gen_present / want_hash, which is --xlang-hash's seed transport -- by
+     * rerouting to the per-function handler. That selector is a payload
+     * heuristic, and both replies carry the same fields, so nothing would notice
+     * if this sweep drifted onto the reroute and stopped exercising the binder at
+     * all. Requiring the marker makes the binder path positively observable
+     * instead of merely probable. The other servers have a single implementation
+     * and cannot drift this way. */
+    if( g_abstractLang && (strcmp(g_abstractLang, "rust") == 0 || strcmp(g_abstractLang, "go") == 0)
         && abstract_json_get_int(g_abstractRespBuf, "binder") != 1 )
     {
-        printf("  ABSTRACT ERROR [%s]: reply did not come from the shipped Rust binder "
+        printf("  ABSTRACT ERROR [%s]: reply did not come from the shipped binder "
                "(no \"binder\":1) — the transport split has drifted and this sweep is "
                "testing the per-function handler instead\n", funcName);
         return TA_ABSTRACT_CALL_MISMATCH;
@@ -1321,8 +1398,13 @@ static ErrorNumber abstract_verify_server_call(
                 }
                 for( int j = 0; j < n && j < crefNbElement; j++ )
                 {
-                    /* Skip sentinel values — callWithDefaults inits to TA_REAL_MIN */
-                    if( crefOutReal[oi][j] <= TA_REAL_MIN ) continue;
+                    if( !isfinite(crefOutReal[oi][j]) || !isfinite(srvOut[j]) )
+                    {
+                        if( codegen_scaled_dev(crefOutReal[oi][j], srvOut[j]) == 0.0 ) continue;
+                        printf("  ABSTRACT ERROR [%s]: real output[%u][%d] C=%.15g server=%.15g\n",
+                               funcName, oi, j, crefOutReal[oi][j], srvOut[j]);
+                        return TA_ABSTRACT_CALL_MISMATCH;
+                    }
                     double diff = crefOutReal[oi][j] - srvOut[j];
                     if( diff < 0 ) diff = -diff;
                     double tol = CODEGEN_EPSILON;
@@ -1416,10 +1498,9 @@ static double d2_non_default( const TA_OptInputParameterInfo *oi, unsigned int s
     }
 }
 
-/* Values outside the declared range. BOTH bounds, not the first that fits: every
- * shipped integer range is [1,100000] or [2,100000], so returning on the first
- * branch probed only `min-1` and a backend that dropped `|| value > max` passed
- * for all 79 functions. Reals are included too -- #148 was the Rust backend
+/* Values outside the declared range. BOTH bounds, not the first that fits:
+ * returning on the first branch probed only `min-1`, and a backend that dropped
+ * `|| value > max` passed. Reals are included too -- #148 was the Rust backend
  * emitting NO validation for real params, so skipping them omits exactly the
  * class the historical defect lived in. Returns how many probes were written. */
 static int d2_out_of_range( const TA_OptInputParameterInfo *oi, double out[2] )
@@ -1467,6 +1548,7 @@ static void d2_set_opts( TA_ParamHolder *paramHolder, const TA_FuncHandle *handl
 #define D2_CLASS_NON_DEFAULT 0
 #define D2_CLASS_SENTINEL     1
 #define D2_CLASS_REJECT       2
+#define D2_CLASS_ORDERING     3
 
 /* The all-defaults C result, captured before the sweep so the sentinel class can
  * assert what it exists to assert. */
@@ -1490,6 +1572,716 @@ static unsigned long long d2_digest( const TA_FuncInfo *funcInfo, const TA_FuncH
         }
     }
     return h;
+}
+
+/* A low and a high in-range value for one integer slot, far enough apart that a
+ * PAIR of them expresses an ordering in both directions. Small on purpose: what
+ * this class tests is the relation between two slots, and a large period only
+ * buys runtime -- but not `min` itself, so a degenerate period is not the only
+ * thing the class ever sees. Returns 0 when the domain has no room for two
+ * distinct values, which is not a failure: the slot simply cannot be ordered. */
+static int d2_lo_hi( const TA_OptInputParameterInfo *oi, double *lo, double *hi )
+{
+    const TA_IntegerRange *r = (const TA_IntegerRange *)oi->dataSet;
+    if( !r || r->max <= r->min ) return 0;
+    int a = r->min + 2;
+    int b = r->min + 9;
+    if( a > r->max ) a = r->max;
+    if( b > r->max ) b = r->max;
+    if( a >= b ) { a = r->min; b = r->max; }
+    if( a >= b ) return 0;
+    *lo = (double)a;
+    *hi = (double)b;
+    return 1;
+}
+
+/* One integer the server answers for a function at optVals (NULL for the
+ * declared defaults): its lookback, or with outputIdx the display shift of
+ * that output.
+ */
+static ErrorNumber ds_server_query( const char *method, const char *field,
+                                    const char *funcName, const TA_FuncHandle *handle,
+                                    const TA_FuncInfo *funcInfo, const double *optVals,
+                                    const int *outputIdx, int *answer )
+{
+    unsigned int k;
+    int pos = codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, 0,
+        "{\"method\":\"%s\",\"params\":{\"funcName\":\"%s\"", method, funcName);
+
+    for( k = 0; k < funcInfo->nbOptInput; k++ )
+    {
+        const TA_OptInputParameterInfo *oi;
+        double v;
+        TA_GetOptInputParameterInfo(handle, k, &oi);
+        v = optVals ? optVals[k] : oi->defaultValue;
+        pos = codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, pos,
+            ",\"%s\":", oi->paramName);
+        if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
+            pos = codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, pos, "%.17g", v);
+        else
+            pos = codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, pos, "%d", (int)v);
+    }
+    if( outputIdx )
+        pos = codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, pos,
+            ",\"outputIdx\":%d", *outputIdx);
+    codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, pos, "}}");
+
+    if( codegen_pipe_call(g_abstractPipe, g_abstractReqBuf,
+                          g_abstractRespBuf, ABSTRACT_JSON_BUF_SIZE) != TA_TEST_PASS
+        || abstract_json_is_error(g_abstractRespBuf) )
+    {
+        printf("  ABSTRACT ERROR [%s]: %s server error\n", funcName, method);
+        return TA_ABSTRACT_SERVER_ERROR;
+    }
+    *answer = abstract_json_get_int(g_abstractRespBuf, field);
+    return TA_TEST_PASS;
+}
+
+/* Hands the server the unstable periods (axis 0), the candle settings
+ * (axis 1) or the EMA variation (axis 2) the library holds now.
+ */
+static ErrorNumber ds_server_push_settings( const char *funcName, int axis )
+{
+    unsigned int k, nb = axis == 0 ? TA_FUNC_UNST_COUNT : TA_NB_CANDLE_SETTING;
+    int uniform = axis == 0;
+
+    if( axis == 2 )
+    {
+        codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, 0,
+            "{\"method\":\"set_ema_variation\",\"params\":{\"value\":%d}}",
+            (int)TA_GetEMAVariation());
+        if( codegen_pipe_call(g_abstractPipe, g_abstractReqBuf,
+                              g_abstractRespBuf, ABSTRACT_JSON_BUF_SIZE) != TA_TEST_PASS
+            || abstract_json_is_error(g_abstractRespBuf) )
+        {
+            printf("  ABSTRACT ERROR [%s]: the server refused the EMA variation\n", funcName);
+            return TA_ABSTRACT_SERVER_ERROR;
+        }
+        return TA_TEST_PASS;
+    }
+
+    for( k = 1; uniform && k < TA_FUNC_UNST_COUNT; k++ )
+        uniform = TA_Globals->unstablePeriod[k] == TA_Globals->unstablePeriod[0];
+    if( uniform )
+        nb = 1;
+
+    for( k = 0; k < nb; k++ )
+    {
+        if( axis == 0 )
+            codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, 0,
+                "{\"method\":\"set_unstable_period\",\"params\":{\"id\":%u,\"period\":%u}}",
+                uniform ? (unsigned int)TA_FUNC_UNST_ALL : k, TA_Globals->unstablePeriod[k]);
+        else
+        {
+            const TA_CandleSetting *c = &TA_Globals->candleSettings[k];
+            unsigned long long bits;
+            memcpy(&bits, &c->factor, sizeof(bits));
+            codegen_appendf(g_abstractReqBuf, ABSTRACT_JSON_BUF_SIZE, 0,
+                "{\"method\":\"set_candle_settings\",\"params\":{\"settingType\":%u,"
+                "\"rangeType\":%d,\"avgPeriod\":%d,\"factorBits\":\"%016llx\"}}",
+                k, (int)c->rangeType, c->avgPeriod, bits);
+        }
+        if( codegen_pipe_call(g_abstractPipe, g_abstractReqBuf,
+                              g_abstractRespBuf, ABSTRACT_JSON_BUF_SIZE) != TA_TEST_PASS
+            || abstract_json_is_error(g_abstractRespBuf) )
+        {
+            printf("  ABSTRACT ERROR [%s]: the server refused %s\n", funcName,
+                   axis == 0 ? "an unstable period" : "a candle setting");
+            return TA_ABSTRACT_SERVER_ERROR;
+        }
+    }
+    return TA_TEST_PASS;
+}
+
+/* Rule rL12: the display shift of every output, read again with every unstable
+ * period changed, then with every candle setting changed, then with the other
+ * EMA variation, from the library and from the server. The EMA variation moves
+ * no lookback either. Leaves the settings of both as it found them, on failure
+ * too.
+ */
+#define DS_SETTING_BUMP 7
+#define DS_MAX_OUTPUT 16
+static ErrorNumber ds_under_settings( const char *funcName,
+                                      const TA_FuncHandle *handle,
+                                      const TA_FuncInfo *funcInfo,
+                                      TA_ParamHolder *paramHolder,
+                                      const double *optVals,
+                                      int askServer )
+{
+    static const char *const axisName[3] = { "an unstable period", "a candle setting",
+                                             "the EMA variation" };
+    TA_CandleSetting savedCandle[TA_NB_CANDLE_SETTING];
+    unsigned int savedUnst[TA_FUNC_UNST_COUNT];
+    TA_EMAVariation savedEmaVariation = TA_Globals->emaVariation;
+    TA_Integer shift0[DS_MAX_OUTPUT];
+    TA_Integer lookback0 = -1;
+    unsigned int k, o;
+    int axis;
+
+    if( funcInfo->nbOutput > DS_MAX_OUTPUT )
+    {
+        printf("  Failed [%s]: %u outputs, the settings leg holds %d\n",
+               funcName, funcInfo->nbOutput, DS_MAX_OUTPUT);
+        return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+    }
+    TA_GetLookback(paramHolder, &lookback0);
+    for( o = 0; o < funcInfo->nbOutput; o++ )
+        TA_GetDisplayShift(paramHolder, o, &shift0[o]);
+
+    memcpy(savedCandle, TA_Globals->candleSettings, sizeof(savedCandle));
+    memcpy(savedUnst, TA_Globals->unstablePeriod, sizeof(savedUnst));
+
+    for( axis = 0; axis < 3; axis++ )
+    {
+        TA_Integer lookback = -1;
+        int moved = -1, refused = 0, pushed = 0;
+        ErrorNumber e = TA_TEST_PASS, eRestore = TA_TEST_PASS;
+
+        if( axis == 0 )
+        {
+            for( k = 0; k < TA_FUNC_UNST_COUNT; k++ )
+                refused |= TA_SetUnstablePeriod( (TA_FuncUnstId)k,
+                               savedUnst[k] == DS_SETTING_BUMP ? 2 * DS_SETTING_BUMP
+                                                               : DS_SETTING_BUMP ) != TA_SUCCESS;
+        }
+        else if( axis == 2 )
+            refused = TA_SetEMAVariation( savedEmaVariation == TA_EMAVariation_FIRST_BAR_SEED
+                                          ? TA_EMAVariation_SMA_SEED
+                                          : TA_EMAVariation_FIRST_BAR_SEED ) != TA_SUCCESS;
+        else
+        {
+            for( k = 0; k < TA_NB_CANDLE_SETTING; k++ )
+                refused |= TA_SetCandleSettings( savedCandle[k].settingType,
+                               (TA_RangeType)((savedCandle[k].rangeType + 1) % 3),
+                               savedCandle[k].avgPeriod + DS_SETTING_BUMP,
+                               savedCandle[k].factor * 3.7 ) != TA_SUCCESS;
+        }
+        TA_GetLookback(paramHolder, &lookback);
+        if( axis == 2 && lookback != lookback0 )
+        {
+            TA_Globals->emaVariation = savedEmaVariation;
+            printf("  Failed [%s]: the EMA variation moved the lookback from %d to %d\n",
+                   funcName, (int)lookback0, (int)lookback);
+            return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+        }
+        for( o = 0; !refused && moved < 0 && o < funcInfo->nbOutput; o++ )
+        {
+            TA_Integer shift = 12345;
+            TA_GetDisplayShift(paramHolder, o, &shift);
+            if( shift != shift0[o] )
+                moved = (int)o;
+            else if( shift != INT_MIN )
+            {
+                if( lookback != lookback0 ) g_dsSettingLive[axis]++;
+                if( shift != 0 ) g_dsSettingNonZero[axis]++;
+            }
+        }
+        if( g_abstractPipe && askServer && !refused && moved < 0 )
+        {
+            int srvLookback = -1;
+
+            pushed = 1;
+            e = ds_server_push_settings(funcName, axis);
+            if( e == TA_TEST_PASS && lookback0 >= 0 )
+            {
+                e = ds_server_query("abstract_get_lookback", "lookback", funcName, handle,
+                                    funcInfo, optVals, NULL, &srvLookback);
+                if( e == TA_TEST_PASS && srvLookback != (int)lookback )
+                {
+                    printf("  ABSTRACT ERROR [%s]: lookback after %s changed C=%d server=%d\n",
+                           funcName, axisName[axis], (int)lookback, srvLookback);
+                    e = TA_ABSTRACT_LOOKBACK_MISMATCH;
+                }
+            }
+            for( o = 0; e == TA_TEST_PASS && o < funcInfo->nbOutput; o++ )
+            {
+                int idx = (int)o, srvShift = 12345;
+                e = ds_server_query("abstract_get_display_shift", "displayShift", funcName,
+                                    handle, funcInfo, optVals, &idx, &srvShift);
+                if( e == TA_TEST_PASS && srvShift != (int)shift0[o] )
+                {
+                    printf("  ABSTRACT ERROR [%s]: %s moved the server's display shift of "
+                           "output %u from %d to %d\n", funcName, axisName[axis], o,
+                           (int)shift0[o], srvShift);
+                    e = TA_ABSTRACT_DISPLAY_SHIFT_MISMATCH;
+                }
+                else if( e == TA_TEST_PASS && srvShift != INT_MIN )
+                {
+                    if( srvLookback != (int)lookback0 ) g_dsSrvSettingLive[axis]++;
+                    if( srvShift != 0 ) g_dsSrvSettingNonZero[axis]++;
+                }
+            }
+        }
+        memcpy(TA_Globals->candleSettings, savedCandle, sizeof(savedCandle));
+        memcpy(TA_Globals->unstablePeriod, savedUnst, sizeof(savedUnst));
+        TA_Globals->emaVariation = savedEmaVariation;
+        if( pushed )
+            eRestore = ds_server_push_settings(funcName, axis);
+        if( e != TA_TEST_PASS )
+            return e;
+        if( eRestore != TA_TEST_PASS )
+            return eRestore;
+
+        if( refused )
+        {
+            printf("  Failed [%s]: the settings leg could not change %s\n",
+                   funcName, axisName[axis]);
+            return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+        }
+        if( moved >= 0 )
+        {
+            printf("  Failed [%s]: %s moved the display shift of output %d\n",
+                   funcName, axisName[axis], moved);
+            return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+        }
+    }
+    return TA_TEST_PASS;
+}
+
+/* The display shift of every output for the parameters the holder carries now,
+ * plus the two indices that name no output (-1 and nbOutput).
+ *
+ * The lookback is the reference for WHICH parameter vectors are rejected: the
+ * two queries validate the same parameters, so one accepting what the other
+ * rejects is the defect. optVals is what the holder was set from (NULL for the
+ * declared defaults); it is what goes to the server. askServer is 0 for a
+ * holder whose values JSON cannot carry (NaN, Inf).
+ */
+static ErrorNumber abstract_check_display_shift( const char *funcName,
+                                                 const TA_FuncHandle *handle,
+                                                 const TA_FuncInfo *funcInfo,
+                                                 TA_ParamHolder *paramHolder,
+                                                 const double *optVals,
+                                                 int askServer )
+{
+    TA_Integer lookback = -1;
+    unsigned int nbFlagged = 0;
+    int idx, paramsRejected;
+
+    if( TA_GetLookback(paramHolder, &lookback) != TA_SUCCESS ) lookback = -1;
+    if( lookback < -1 )
+    {
+        printf("  Failed [%s]: lookback %d is neither a count nor the rejection signal -1\n",
+               funcName, (int)lookback);
+        return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+    }
+    paramsRejected = lookback < 0;
+
+    for( idx = -1; idx <= (int)funcInfo->nbOutput; idx++ )
+    {
+        const TA_OutputParameterInfo *outInfo;
+        TA_Integer shift = 12345;
+        int inRange = idx >= 0 && idx < (int)funcInfo->nbOutput;
+        int flagged = 0;
+
+        if( TA_GetDisplayShift(paramHolder, (unsigned int)idx, &shift) != TA_SUCCESS )
+        {
+            printf("  Failed [%s]: TA_GetDisplayShift did not return TA_SUCCESS for output %d\n",
+                   funcName, idx);
+            return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+        }
+        if( inRange )
+        {
+            TA_GetOutputParameterInfo(handle, (unsigned int)idx, &outInfo);
+            flagged = (outInfo->flags & TA_OUT_DISPLAY_SHIFT) != 0;
+            nbFlagged += (unsigned int)flagged;
+        }
+
+        if( !inRange || paramsRejected )
+        {
+            if( shift != INT_MIN )
+            {
+                printf("  Failed [%s]: display shift of output %d is %d, expected INT_MIN "
+                       "(%s)\n", funcName, idx, (int)shift,
+                       inRange ? "the lookback rejects these parameters" : "no such output");
+                return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+            }
+            g_dsRejected++;
+            if( inRange ) g_dsParamRejected++;
+        }
+        else
+        {
+            if( shift == INT_MIN )
+            {
+                printf("  Failed [%s]: display shift of output %d rejects parameters the "
+                       "lookback accepts\n", funcName, idx);
+                return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+            }
+            if( !flagged && shift != 0 )
+            {
+                printf("  Failed [%s]: output %d reports a display shift of %d without "
+                       "TA_OUT_DISPLAY_SHIFT\n", funcName, idx, (int)shift);
+                return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+            }
+            g_dsAnswered++;
+            if( flagged ) g_dsFlagged++;
+            if( shift != 0 ) g_dsNonZero++;
+        }
+
+        if( g_abstractPipe && askServer )
+        {
+            int srvShift = 12345;
+            ErrorNumber e = ds_server_query("abstract_get_display_shift", "displayShift",
+                                            funcName, handle, funcInfo, optVals, &idx,
+                                            &srvShift);
+            if( e != TA_TEST_PASS )
+                return e;
+            if( srvShift != (int)shift )
+            {
+                printf("  ABSTRACT ERROR [%s]: display shift of output %d C=%d server=%d\n",
+                       funcName, idx, (int)shift, srvShift);
+                return TA_ABSTRACT_DISPLAY_SHIFT_MISMATCH;
+            }
+            g_dsServer++;
+        }
+    }
+
+    if( (nbFlagged != 0) != ((funcInfo->flags & TA_FUNC_FLG_DISPLAY_SHIFT) != 0) )
+    {
+        printf("  Failed [%s]: TA_FUNC_FLG_DISPLAY_SHIFT is %s but %u output(s) carry "
+               "TA_OUT_DISPLAY_SHIFT\n", funcName,
+               (funcInfo->flags & TA_FUNC_FLG_DISPLAY_SHIFT) ? "set" : "clear", nbFlagged);
+        return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+    }
+    return ds_under_settings(funcName, handle, funcInfo, paramHolder, optVals, askServer);
+}
+
+/* A call the library rejects for its arguments must not have stored anything:
+ * no output buffer, and neither half of the range pair, which the guard every
+ * TA_CallFunc of the suite goes through judges.
+ */
+#define REJECT_PAINT_REAL (-1.2345678901234e300)
+#define REJECT_PAINT_INT  ((int)0x5A5AA5A5)
+static void reject_paint_outputs( void )
+{
+    const double paintReal = REJECT_PAINT_REAL;
+    unsigned int o, j;
+
+    for( o = 0; o < 10; o++ )
+        for( j = 0; j < 2000; j++ )
+        {
+            output[o][j] = paintReal;
+            output_int[o][j] = REJECT_PAINT_INT;
+        }
+}
+
+/* 1 when an element lost its paint, with its place in *oOut and *jOut. */
+static int reject_paint_lost( unsigned int *oOut, unsigned int *jOut )
+{
+    const double paintReal = REJECT_PAINT_REAL;
+    unsigned int o, j;
+
+    for( o = 0; o < 10; o++ )
+        for( j = 0; j < 2000; j++ )
+            if( memcmp(&output[o][j], &paintReal, sizeof(double)) != 0
+                || output_int[o][j] != REJECT_PAINT_INT )
+            {
+                *oOut = o;
+                *jOut = j;
+                return 1;
+            }
+    return 0;
+}
+
+static ErrorNumber abstract_rejected_call_writes_nothing( const char *funcName,
+                                                          TA_ParamHolder *paramHolder,
+                                                          int size, const char *what )
+{
+    TA_Integer beg = 0, nb = 0;
+    long judged = regtest_rejected_calls_judged();
+    long wrote = regtest_rejected_calls_wrote_range();
+    TA_RetCode rc;
+    unsigned int o, j;
+
+    reject_paint_outputs();
+
+    rc = TA_CallFunc(paramHolder, 0, size - 1, &beg, &nb);
+    if( rc != TA_BAD_PARAM )
+    {
+        printf("  Failed [%s]: the lookback rejects %s but the call returned %d, "
+               "expected TA_BAD_PARAM\n", funcName, what, (int)rc);
+        return TA_ABS_TST_FAIL_REJECTED_CALL;
+    }
+    if( regtest_rejected_calls_judged() != judged + 1 ||
+        regtest_rejected_calls_wrote_range() != wrote )
+    {
+        printf("  Failed [%s]: the call rejected for %s wrote the range, or the "
+               "range was not looked at\n", funcName, what);
+        return TA_ABS_TST_FAIL_REJECTED_CALL;
+    }
+    if( reject_paint_lost(&o, &j) )
+    {
+        printf("  Failed [%s]: the call rejected for %s wrote output buffer "
+               "%u at index %u\n", funcName, what, o, j);
+        return TA_ABS_TST_FAIL_REJECTED_CALL;
+    }
+    return TA_TEST_PASS;
+}
+
+/* What a setting may and may not move, at the declared default parameters.
+ *
+ * A candle range type or factor moves no lookback. A candle averaging period
+ * moves only the lookback of a candlestick function or a gate fixture, by
+ * exactly what was added or not at all. With every unstable period and
+ * averaging period at TA_INDEX_MAX a lookback is still a count: it only grows.
+ *
+ * Leaves the settings as it found them, on failure too.
+ */
+#define LS_BUMP 7
+static ErrorNumber abstract_lookback_under_settings( const char *funcName,
+                                                     const TA_FuncHandle *handle,
+                                                     const TA_FuncInfo *funcInfo,
+                                                     TA_ParamHolder *paramHolder )
+{
+    TA_CandleSetting savedCandle[TA_NB_CANDLE_SETTING];
+    unsigned int savedUnst[TA_FUNC_UNST_COUNT];
+    TA_EMAVariation savedEmaVariation = TA_Globals->emaVariation;
+    TA_Integer base = -1, got = -1;
+    const char *bad = NULL;
+    int isCdl = (funcInfo->flags & TA_FUNC_FLG_CANDLESTICK) != 0;
+    /* A gate fixture may read a candle setting without being a candlestick. */
+    int readsCandle = isCdl || strncmp(funcName, "SYNTH", 5) == 0;
+    unsigned int k;
+    int pass;
+
+    memcpy(savedCandle, TA_Globals->candleSettings, sizeof(savedCandle));
+    memcpy(savedUnst, TA_Globals->unstablePeriod, sizeof(savedUnst));
+
+    TA_GetLookback(paramHolder, &base);
+
+    /* Range type and factor alone. */
+    for( k = 0; k < TA_NB_CANDLE_SETTING; k++ )
+        TA_SetCandleSettings( savedCandle[k].settingType,
+                              (TA_RangeType)((savedCandle[k].rangeType + 1) % 3),
+                              savedCandle[k].avgPeriod, savedCandle[k].factor * 3.7 );
+    TA_GetLookback(paramHolder, &got);
+    if( got != base )
+        bad = "a candle range type or factor moved the lookback";
+
+    /* Averaging periods as well. */
+    for( k = 0; k < TA_NB_CANDLE_SETTING; k++ )
+        TA_SetCandleSettings( savedCandle[k].settingType,
+                              (TA_RangeType)((savedCandle[k].rangeType + 1) % 3),
+                              savedCandle[k].avgPeriod + LS_BUMP, savedCandle[k].factor * 3.7 );
+    TA_GetLookback(paramHolder, &got);
+    if( !bad && got != base && !( readsCandle && got == base + LS_BUMP ) )
+        bad = readsCandle ? "a candle averaging period moved the lookback by another amount"
+                          : "a candle averaging period moved the lookback of a function that "
+                            "is not a candlestick";
+    if( !bad && got != base && isCdl )
+        g_lsCdlMoved++;
+
+    /* The ceiling, at the default parameters and with every integer range at
+     * its maximum. Zero settings first: a combination the function rejects
+     * there has no lookback to compare. */
+    for( pass = 0; !bad && pass < 2; pass++ )
+    {
+        TA_Integer atZero = -1, atCeiling = -1;
+        int raised = 0;
+
+        for( k = 0; pass == 1 && k < funcInfo->nbOptInput; k++ )
+        {
+            const TA_OptInputParameterInfo *oi;
+            TA_GetOptInputParameterInfo(handle, k, &oi);
+            if( oi->type == TA_OptInput_IntegerRange && oi->dataSet )
+            {
+                TA_SetOptInputParamInteger(paramHolder, k,
+                                           ((const TA_IntegerRange *)oi->dataSet)->max);
+                raised++;
+            }
+        }
+        if( pass == 1 && raised == 0 )
+            break;   /* no integer parameter: the defaults again */
+        memcpy(TA_Globals->candleSettings, savedCandle, sizeof(savedCandle));
+        TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+        TA_GetLookback(paramHolder, &atZero);
+        {
+            TA_Integer firstBar = -1;
+            TA_SetEMAVariation(TA_EMAVariation_FIRST_BAR_SEED);
+            TA_GetLookback(paramHolder, &firstBar);
+            TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
+            if( firstBar != atZero )
+                bad = "TA_EMAVariation_FIRST_BAR_SEED moved the lookback";
+        }
+        TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, (unsigned int)TA_INDEX_MAX);
+        TA_GetLookback(paramHolder, &atCeiling);
+        if( !bad && atZero >= 0 && atCeiling < atZero )
+            bad = "the lookback shrank with every unstable period at TA_INDEX_MAX";
+        else if( !bad && atZero >= 0 && !isCdl && atCeiling - atZero >= TA_INDEX_MAX )
+        {
+            if( pass == 0 ) g_lsCeilingUnst++;
+            else            g_lsCeilingAtMax++;
+        }
+        TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+        for( k = 0; k < TA_NB_CANDLE_SETTING; k++ )
+            TA_SetCandleSettings( savedCandle[k].settingType, savedCandle[k].rangeType,
+                                  TA_INDEX_MAX, savedCandle[k].factor );
+        TA_GetLookback(paramHolder, &atCeiling);
+        if( !bad && atZero >= 0 && atCeiling < atZero )
+            bad = "the lookback shrank with every candle averaging period at TA_INDEX_MAX";
+        else if( !bad && pass == 0 && atZero >= 0 && atCeiling - atZero >= TA_INDEX_MAX / 2 )
+            g_lsCeilingCandle++;
+    }
+
+    for( k = 0; k < funcInfo->nbOptInput; k++ )
+    {
+        const TA_OptInputParameterInfo *oi;
+        TA_GetOptInputParameterInfo(handle, k, &oi);
+        if( oi->type == TA_OptInput_IntegerRange )
+            TA_SetOptInputParamInteger(paramHolder, k, (TA_Integer)oi->defaultValue);
+    }
+    memcpy(TA_Globals->candleSettings, savedCandle, sizeof(savedCandle));
+    memcpy(TA_Globals->unstablePeriod, savedUnst, sizeof(savedUnst));
+    TA_Globals->emaVariation = savedEmaVariation;
+
+    if( bad )
+    {
+        printf("  Failed [%s]: %s\n", funcName, bad);
+        return TA_ABS_TST_FAIL_LOOKBACK_SETTINGS;
+    }
+    return TA_TEST_PASS;
+}
+
+/* The display shift at parameter vectors built from the declared domains: every
+ * slot at a non-default value, then each integer range at both bounds, one
+ * step outside each and one step above the lower one, each real range at both
+ * bounds and outside each, and each integer list at every value and outside
+ * it. A value outside its domain must be rejected. Needs no server, so a
+ * bare run reaches rejected parameters on integer-only functions; the bounds
+ * are what make a shift that depends on its parameters answer something other
+ * than its default.
+ *
+ * The step above the lower bound flips a period's parity, which is where
+ * FRAMA refuses a value inside its declared range. Every vector the lookback
+ * rejects is also called, to see that the rejection wrote nothing.
+ */
+#define DS_MAX_PROBE 32
+static ErrorNumber ds_param_vectors( const char *funcName, const TA_FuncHandle *handle,
+                                     const TA_FuncInfo *funcInfo,
+                                     TA_ParamHolder *paramHolder, int size )
+{
+    double base[D2_MAX_OPT], vec[D2_MAX_OPT];
+    const TA_OptInputParameterInfo *oi;
+    ErrorNumber e;
+    unsigned int k, j;
+    int b;
+
+    if( funcInfo->nbOptInput == 0 || funcInfo->nbOptInput > D2_MAX_OPT )
+        return TA_TEST_PASS;
+
+    for( k = 0; k < funcInfo->nbOptInput; k++ )
+    {
+        TA_GetOptInputParameterInfo(handle, k, &oi);
+        base[k] = oi->defaultValue;
+        vec[k] = d2_non_default(oi, k);
+    }
+    d2_set_opts(paramHolder, handle, funcInfo, vec);
+    {
+        TA_Integer lookback = -1;
+        if( TA_GetLookback(paramHolder, &lookback) == TA_SUCCESS && lookback < 0 )
+        {
+            e = abstract_rejected_call_writes_nothing(funcName, paramHolder, size,
+                                                      "its non-default parameters");
+            if( e != TA_TEST_PASS ) return e;
+        }
+    }
+    e = abstract_check_display_shift(funcName, handle, funcInfo, paramHolder, vec, 1);
+
+    for( k = 0; e == TA_TEST_PASS && k < funcInfo->nbOptInput; k++ )
+    {
+        const TA_IntegerRange *r = NULL;
+        double probe[DS_MAX_PROBE];
+        int outside[DS_MAX_PROBE];
+        int nbProbe = 0, aboveMin = -1;
+
+        TA_GetOptInputParameterInfo(handle, k, &oi);
+        if( !oi->dataSet )
+            continue;
+        memset(outside, 0, sizeof(outside));
+        if( oi->type == TA_OptInput_IntegerRange )
+        {
+            r = (const TA_IntegerRange *)oi->dataSet;
+            probe[nbProbe++] = (double)r->min;
+            probe[nbProbe++] = (double)r->max;
+            if( r->min > TA_INTEGER_MIN ) { outside[nbProbe] = 1; probe[nbProbe++] = (double)r->min - 1.0; }
+            if( r->max < INT_MAX ) { outside[nbProbe] = 1; probe[nbProbe++] = (double)r->max + 1.0; }
+            if( r->min + 1 < r->max )
+            {
+                aboveMin = nbProbe;
+                probe[nbProbe++] = (double)r->min + 1.0;
+            }
+        }
+        else if( oi->type == TA_OptInput_RealRange )
+        {
+            const TA_RealRange *rr = (const TA_RealRange *)oi->dataSet;
+            probe[nbProbe++] = rr->min;
+            probe[nbProbe++] = rr->max;
+            outside[nbProbe] = outside[nbProbe + 1] = 1;
+            nbProbe += d2_out_of_range(oi, &probe[nbProbe]);
+        }
+        else if( oi->type == TA_OptInput_IntegerList )
+        {
+            const TA_IntegerList *l = (const TA_IntegerList *)oi->dataSet;
+            int lo = INT_MAX, hi = INT_MIN;
+            unsigned int n;
+
+            for( n = 0; n < l->nbElement && nbProbe < DS_MAX_PROBE - 2; n++ )
+            {
+                probe[nbProbe++] = (double)l->data[n].value;
+                if( l->data[n].value < lo ) lo = l->data[n].value;
+                if( l->data[n].value > hi ) hi = l->data[n].value;
+            }
+            if( l->nbElement == 0 )
+                continue;
+            if( n != l->nbElement )
+            {
+                printf("  Failed [%s]: %s lists %u value(s), the sweep holds %d\n",
+                       funcName, oi->paramName, l->nbElement, DS_MAX_PROBE - 2);
+                return TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+            }
+            if( lo > TA_INTEGER_MIN ) { outside[nbProbe] = 1; probe[nbProbe++] = (double)lo - 1.0; }
+            if( hi < INT_MAX ) { outside[nbProbe] = 1; probe[nbProbe++] = (double)hi + 1.0; }
+        }
+        else
+            continue;
+
+        for( b = 0; e == TA_TEST_PASS && b < nbProbe; b++ )
+        {
+            for( j = 0; j < funcInfo->nbOptInput; j++ ) vec[j] = base[j];
+            TA_Integer lookback = -1;
+
+            vec[k] = probe[b];
+            d2_set_opts(paramHolder, handle, funcInfo, vec);
+            if( TA_GetLookback(paramHolder, &lookback) == TA_SUCCESS && lookback < 0 )
+            {
+                if( r ) g_dsBoundRejected++;
+                e = abstract_rejected_call_writes_nothing(funcName, paramHolder, size,
+                                                          oi->paramName);
+                if( e != TA_TEST_PASS ) break;
+                if( b == aboveMin )
+                    g_rejectedAboveMinClean++;
+                else if( r && !outside[b] )
+                    g_rejectedAtBoundClean++;
+                if( outside[b] && oi->type == TA_OptInput_RealRange ) g_dsRealOutRejected++;
+                if( outside[b] && oi->type == TA_OptInput_IntegerList ) g_dsListOutRejected++;
+            }
+            else if( outside[b] )
+            {
+                printf("  Failed [%s]: the lookback accepts %s = %.17g, outside its "
+                       "declared domain\n", funcName, oi->paramName, probe[b]);
+                e = TA_ABS_TST_FAIL_DISPLAY_SHIFT;
+                break;
+            }
+            else if( oi->type == TA_OptInput_RealRange )
+                g_dsRealAccepted++;
+            else if( oi->type == TA_OptInput_IntegerList )
+                g_dsListAccepted++;
+            e = abstract_check_display_shift(funcName, handle, funcInfo, paramHolder, vec, 1);
+        }
+    }
+
+    d2_set_opts(paramHolder, handle, funcInfo, base);
+    return e;
 }
 
 static ErrorNumber d2_drive( const char *funcName, const TA_FuncHandle *handle,
@@ -1541,8 +2333,11 @@ static ErrorNumber d2_drive( const char *funcName, const TA_FuncHandle *handle,
         funcName, handle, funcInfo, input, size, 0, size - 1,
         rc, beg, nb, lookback, output, output_int, relaxValues, vec);
     if( e != TA_TEST_PASS )
+    {
         printf("  ABSTRACT ERROR [%s]: the %s vector diverged\n", funcName, what);
-    return e;
+        return e;
+    }
+    return abstract_check_display_shift(funcName, handle, funcInfo, paramHolder, vec, 1);
 }
 
 /* The whole sweep for one function. */
@@ -1631,6 +2426,15 @@ static ErrorNumber d2_nonfinite_params( const char *funcName, const TA_FuncHandl
                 return TA_ABSTRACT_CALL_MISMATCH;
             }
             g_d2NonFinite++;
+
+            /* So must the display shift, on the one tier that runs with no
+             * server: every other rejected vector reaches it only through
+             * d2_drive, which needs a pipe. */
+            {
+                ErrorNumber dsErr = abstract_check_display_shift(funcName, handle, funcInfo,
+                                                                 paramHolder, NULL, 0);
+                if( dsErr != TA_TEST_PASS ) return dsErr;
+            }
         }
     }
 
@@ -1686,6 +2490,48 @@ static ErrorNumber d2_param_vectors( const char *funcName, const TA_FuncHandle *
                              vec, "non-default", relaxValues, D2_CLASS_NON_DEFAULT, NULL);
     if( e != TA_TEST_PASS ) return e;
 
+    /* 1b. Parameter INTERACTION. Steps 1-3 each move ONE slot away from the
+     *     default, or move every slot by a fixed per-slot offset -- neither can
+     *     express a RELATION between two of them. A function whose behaviour
+     *     turns on one is then value-checked only near the defaults on the
+     *     tier that reaches the shipped binder (#322).
+     *
+     *     Driven off the declared domains, so a new function or a new pair of
+     *     integer parameters is covered the day it lands, with no list here.
+     *     BOTH orderings per pair: which side of a relation is the interesting
+     *     one is a property of the function, which this sweep does not know. */
+    for( k = 0; k < funcInfo->nbOptInput; k++ )
+    {
+        const TA_OptInputParameterInfo *oiK;
+        double loK, hiK;
+        TA_GetOptInputParameterInfo(handle, k, &oiK);
+        if( oiK->type != TA_OptInput_IntegerRange ) continue;
+        if( !d2_lo_hi(oiK, &loK, &hiK) ) continue;
+
+        for( j = k + 1; j < funcInfo->nbOptInput; j++ )
+        {
+            const TA_OptInputParameterInfo *oiJ;
+            double loJ, hiJ;
+            unsigned int m;
+            int ord;
+
+            TA_GetOptInputParameterInfo(handle, j, &oiJ);
+            if( oiJ->type != TA_OptInput_IntegerRange ) continue;
+            if( !d2_lo_hi(oiJ, &loJ, &hiJ) ) continue;
+
+            for( ord = 0; ord < 2; ord++ )
+            {
+                for( m = 0; m < funcInfo->nbOptInput; m++ ) vec[m] = base[m];
+                vec[k] = ord ? hiK : loK;
+                vec[j] = ord ? loJ : hiJ;
+                g_d2Ordering++;
+                e = d2_drive(funcName, handle, funcInfo, paramHolder, input, size,
+                             vec, "ordering", relaxValues, D2_CLASS_ORDERING, NULL);
+                if( e != TA_TEST_PASS ) return e;
+            }
+        }
+    }
+
     /* 2. and 3., one parameter at a time so a failure names the slot. */
     for( k = 0; k < funcInfo->nbOptInput; k++ )
     {
@@ -1719,6 +2565,191 @@ static ErrorNumber d2_param_vectors( const char *funcName, const TA_FuncHandle *
     return TA_TEST_PASS;
 }
 
+/* ---- TA_GetFuncHandle matches a name under an ASCII case fold (#278) ------
+ *
+ * Swept over the whole corpus rather than spot-checked on "SMA": the fold runs
+ * per character, and the names that catch a partial one are the long ones
+ * (CDL3STARSINSOUTH), the ones carrying a digit (CDL2CROWS) and the ones
+ * carrying an underscore (HT_DCPERIOD) -- no single name stands in for those.
+ *
+ * The two spellings probed are all-lower and alternating case, so between them
+ * every letter position is presented in both cases.
+ */
+typedef struct
+{
+   int nbChecked;
+   int nbCanonical;
+   int nbFailed;
+} NameFoldCtx;
+
+static void nameFoldCb( const TA_FuncInfo *funcInfo, void *opaqueData )
+{
+   NameFoldCtx *ctx = (NameFoldCtx *)opaqueData;
+   const TA_FuncHandle *canonical;
+   const TA_FuncHandle *handle;
+   const TA_FuncInfo *back = NULL;
+   char spelling[2][128];
+   size_t i, len;
+   int variant;
+
+   len = strlen( funcInfo->name );
+   if( len >= sizeof(spelling[0]) )
+   {
+      printf( "  ABSTRACT ERROR: '%s' overruns the case-fold probe's buffer\n",
+              funcInfo->name );
+      ctx->nbFailed++;
+      return;
+   }
+
+   for( i = 0; i < len; i++ )
+   {
+      char c = funcInfo->name[i];
+      char lower = ( c >= 'A' && c <= 'Z' ) ? (char)( c + ( 'a' - 'A' ) ) : c;
+      char upper = ( c >= 'a' && c <= 'z' ) ? (char)( c - ( 'a' - 'A' ) ) : c;
+
+      spelling[0][i] = lower;
+      spelling[1][i] = ( i & 1 ) ? upper : lower;
+   }
+   spelling[0][len] = '\0';
+   spelling[1][len] = '\0';
+
+   if( TA_GetFuncHandle( funcInfo->name, &canonical ) != TA_SUCCESS )
+   {
+      printf( "  ABSTRACT ERROR: '%s' does not resolve under its own spelling\n",
+              funcInfo->name );
+      ctx->nbFailed++;
+      return;
+   }
+
+   /* "Canonical" has to name something for a fold to fold onto it. Every
+    * spelling probed below is derived from this entry, so a table entry stored
+    * in lower case would fold onto itself just as happily and no probe here
+    * would notice; this is the only line that does. Same assertion the Rust
+    * registry sweep carries (abstract_api.rs, registry_tests).
+    */
+   ctx->nbCanonical++;
+   for( i = 0; i < len; i++ )
+   {
+      if( funcInfo->name[i] >= 'a' && funcInfo->name[i] <= 'z' )
+      {
+         printf( "  ABSTRACT ERROR: '%s' is not stored in its canonical upper case\n",
+                 funcInfo->name );
+         ctx->nbFailed++;
+         break;
+      }
+   }
+
+   for( variant = 0; variant < 2; variant++ )
+   {
+      ctx->nbChecked++;
+
+      if( TA_GetFuncHandle( spelling[variant], &handle ) != TA_SUCCESS )
+      {
+         printf( "  ABSTRACT ERROR: '%s' does not resolve for '%s'\n",
+                 spelling[variant], funcInfo->name );
+         ctx->nbFailed++;
+         continue;
+      }
+
+      if( handle != canonical )
+      {
+         printf( "  ABSTRACT ERROR: '%s' resolves to a different handle than '%s'\n",
+                 spelling[variant], funcInfo->name );
+         ctx->nbFailed++;
+         continue;
+      }
+
+      /* Anchored to the row being enumerated, not to a second lookup of its
+       * own name. `handle == canonical` alone would be satisfied by a lookup
+       * that sent every spelling of every name to the SAME wrong function, so
+       * on its own it says only that the fold is consistent, not that it is
+       * right. TA_ForEachFunc hands out `funcDef->funcInfo` and TA_GetFuncInfo
+       * answers that same pointer (ta_abstract.c), so identity here is the C
+       * spelling of what the other three backends assert directly against the
+       * row they are iterating (`lower == f` / `Some(f.id)`).
+       *
+       * Comparing `back->name` to `funcInfo->name` instead, as this did, says
+       * the same thing only while every name in the table is unique -- which
+       * is true, and which nothing in this sweep checks. Pointer identity does
+       * not lean on it.
+       */
+      if( TA_GetFuncInfo( handle, &back ) != TA_SUCCESS || back != funcInfo )
+      {
+         printf( "  ABSTRACT ERROR: '%s' resolves to '%s', not to the '%s' row\n",
+                 spelling[variant],
+                 ( back && back->name ) ? back->name : "(none)",
+                 funcInfo->name );
+         ctx->nbFailed++;
+      }
+   }
+}
+
+static ErrorNumber checkFuncHandleFoldsCase( void )
+{
+   NameFoldCtx ctx;
+   const TA_FuncHandle *handle;
+   TA_RetCode retCode;
+   unsigned int i;
+
+   /* A fold is a relaxation of the match, not of what a name is. Each of these
+    * must still miss, or the "fold" has started inventing functions.
+    */
+   static const char * const notNames[] = {
+      "SMA ",          /* trailing space                                   */
+      " SMA",          /* leading space                                    */
+      "S MA",          /* interior space                                   */
+      "HT-DCPERIOD",   /* '-' is not '_'                                   */
+      "SMAA",          /* longer                                           */
+      "SM",            /* shorter                                          */
+      "S\xC4\xB0N",    /* UTF-8 'İ' (U+0130): the Turkish-locale trap      */
+      "s\xC4\xB1n",    /* UTF-8 'ı' (U+0131): the same trap, other way     */
+      "NOSUCHFUNCTION"
+   };
+
+   ctx.nbChecked   = 0;
+   ctx.nbCanonical = 0;
+   ctx.nbFailed    = 0;
+   TA_ForEachFunc( nameFoldCb, &ctx );
+
+   if( ctx.nbChecked == 0 || ctx.nbCanonical == 0 )
+   {
+      printf( "  ABSTRACT ERROR: the case-fold probe compared nothing\n" );
+      return TA_ABS_TST_FAIL_NAME_CASE_FOLD;
+   }
+
+   for( i = 0; i < (unsigned int)(sizeof(notNames)/sizeof(notNames[0])); i++ )
+   {
+      retCode = TA_GetFuncHandle( notNames[i], &handle );
+      if( retCode != TA_FUNC_NOT_FOUND )
+      {
+         printf( "  ABSTRACT ERROR: '%s' resolved [%d]; the fold widened the match\n",
+                 notNames[i], retCode );
+         return TA_ABS_TST_FAIL_NAME_CASE_FOLD;
+      }
+   }
+
+   /* The empty name and a NULL are still bad parameters, not a miss. */
+   if( TA_GetFuncHandle( "", &handle ) != TA_BAD_PARAM ||
+       TA_GetFuncHandle( NULL, &handle ) != TA_BAD_PARAM )
+   {
+      printf( "  ABSTRACT ERROR: an empty or NULL name is no longer TA_BAD_PARAM\n" );
+      return TA_ABS_TST_FAIL_NAME_CASE_FOLD;
+   }
+
+   if( ctx.nbFailed != 0 )
+      return TA_ABS_TST_FAIL_NAME_CASE_FOLD;
+
+   if( ctx.nbChecked == 0 || ctx.nbCanonical == 0 )
+   {
+      printf( "\nFail: name-lookup case fold resolved %d spelling(s) and %d "
+              "canonical name(s) -- the sweep enumerated nothing.\n",
+              ctx.nbChecked, ctx.nbCanonical );
+      return TA_ABS_TST_FAIL_NAME_CASE_FOLD;
+   }
+
+   return TA_TEST_PASS;
+}
+
 ErrorNumber test_abstract( void )
 {
    ErrorNumber retValue;
@@ -1728,9 +2759,12 @@ ErrorNumber test_abstract( void )
    int i;
    const char *xmlArray;
 
-   printf( "Testing Abstract interface\n" );
-
    retValue = allocLib();
+   if( retValue != TA_TEST_PASS )
+      return retValue;
+
+   /* Verify that a name resolves whatever case it is spelled in. */
+   retValue = checkFuncHandleFoldsCase();
    if( retValue != TA_TEST_PASS )
       return retValue;
 
@@ -1843,9 +2877,6 @@ ErrorNumber test_abstract( void )
    }
    } /* end crefChecksum scope */
 
-   printf( "  Non-finite parameter contract: %lld probe(s) over %lld function(s) "
-           "— every real optional parameter at NaN, +Inf and -Inf, call and lookback\n",
-           g_d2NonFinite, g_d2NonFiniteFuncs );
    /* Literal floors. 24 real parameters x 3 values x 2 assertions (call and
     * lookback) = 144, across the 14 functions that declare one. Derived counts
     * would move with the corpus and let the sweep go quiet unnoticed; these fail
@@ -1859,13 +2890,75 @@ ErrorNumber test_abstract( void )
       return TA_ABSTRACT_CALL_MISMATCH;
    }
 
+   /* Every class of display-shift answer must have been reached. */
+   if( g_dsAnswered == 0 || g_dsRejected == 0 || g_dsParamRejected == 0
+       || g_dsBoundRejected == 0 || g_dsFlagged == 0 || g_dsNonZero == 0 || (g_abstractPipe && g_dsServer == 0) )
+   {
+      printf( "  Failed: the display-shift sweep answered %lld, rejected %lld (%lld for "
+              "their parameters, %lld at an integer bound), saw %lld flagged and %lld "
+              "non-zero, compared %lld with the server\n",
+              g_dsAnswered, g_dsRejected, g_dsParamRejected, g_dsBoundRejected,
+              g_dsFlagged, g_dsNonZero, g_dsServer );
+      return TA_ABS_TST_FAIL_DISPLAY_SHIFT_VACUOUS;
+   }
+
+   if( g_dsSettingLive[0] == 0 || g_dsSettingLive[1] == 0 ||
+       g_dsSettingNonZero[0] == 0 || g_dsSettingNonZero[1] == 0 || g_dsSettingNonZero[2] == 0 )
+   {
+      printf( "  Failed: the display-shift sweep held %lld shift(s) while an unstable "
+              "period moved the lookback and %lld while a candle setting did, and "
+              "held %lld, %lld and %lld (the EMA variation) non-zero shift(s)\n",
+              g_dsSettingLive[0], g_dsSettingLive[1],
+              g_dsSettingNonZero[0], g_dsSettingNonZero[1], g_dsSettingNonZero[2] );
+      return TA_ABS_TST_FAIL_DISPLAY_SHIFT_VACUOUS;
+   }
+   if( g_abstractPipe &&
+       ( g_dsSrvSettingLive[0] == 0 || g_dsSrvSettingLive[1] == 0 ||
+         g_dsSrvSettingNonZero[0] == 0 || g_dsSrvSettingNonZero[1] == 0
+         || g_dsSrvSettingNonZero[2] == 0 ) )
+   {
+      printf( "  Failed: the server held %lld shift(s) while an unstable period moved "
+              "its lookback and %lld while a candle setting did, and held %lld, "
+              "%lld and %lld (the EMA variation) non-zero shift(s)\n",
+              g_dsSrvSettingLive[0], g_dsSrvSettingLive[1],
+              g_dsSrvSettingNonZero[0], g_dsSrvSettingNonZero[1], g_dsSrvSettingNonZero[2] );
+      return TA_ABS_TST_FAIL_DISPLAY_SHIFT_VACUOUS;
+   }
+
+   if( g_lsCdlMoved == 0 || g_lsCeilingUnst == 0 ||
+       g_lsCeilingCandle == 0 || g_lsCeilingAtMax == 0 )
+   {
+      printf( "  Failed: the settings sweep saw %lld candlestick lookback(s) follow an "
+              "averaging period, and reached the ceiling through an unstable period %lld "
+              "time(s), through an averaging period %lld, and with an integer parameter "
+              "at its maximum %lld\n",
+              g_lsCdlMoved, g_lsCeilingUnst, g_lsCeilingCandle,
+              g_lsCeilingAtMax );
+      return TA_ABS_TST_FAIL_LOOKBACK_SETTINGS_VACUOUS;
+   }
+
+   if( g_dsRealOutRejected == 0 || g_dsListOutRejected == 0 ||
+       g_dsRealAccepted == 0 || g_dsListAccepted == 0 )
+   {
+      printf( "  Failed: the display-shift sweep rejected %lld real value(s) outside a "
+              "range and %lld integer(s) outside a list, and accepted %lld real "
+              "bound(s) and %lld listed value(s)\n",
+              g_dsRealOutRejected, g_dsListOutRejected, g_dsRealAccepted,
+              g_dsListAccepted );
+      return TA_ABS_TST_FAIL_DISPLAY_SHIFT_VACUOUS;
+   }
+
+   if( g_rejectedAtBoundClean == 0 || g_rejectedAboveMinClean == 0 )
+   {
+      printf( "  Failed: the calls rejected inside a declared range and checked for an "
+              "untouched output buffer were %lld at a bound and %lld one step above "
+              "the lower bound\n",
+              g_rejectedAtBoundClean, g_rejectedAboveMinClean );
+      return TA_ABS_TST_FAIL_REJECTED_CALL_VACUOUS;
+   }
+
    if( g_abstractPipe )
    {
-      printf( "  Abstract server verification: all calls match C\n" );
-      printf( "  Binder parameter contract (#164): %lld vector(s) driven through both "
-              "binders — %lld non-default, %lld default-sentinel, %lld out-of-range "
-              "(both bounds, integer and real)\n",
-              g_d2Vectors, g_d2NonDefault, g_d2Sentinel, g_d2Reject );
 
       /* Every count is asserted, not merely printed. The whole sweep is built
        * from the declared domains, so a metadata change (a range collapsing, a
@@ -1884,12 +2977,19 @@ ErrorNumber test_abstract( void )
          return TA_ABSTRACT_CALL_MISMATCH;
       }
 
-      if( g_d2Vectors == 0 || g_d2NonDefault == 0 || g_d2Sentinel == 0 || g_d2Reject == 0 )
+      /* Ordering carries a LITERAL floor, not merely non-zero, for the reason
+       * the non-finite sweep above states: a derived count moves with the
+       * corpus and lets the class go quiet unnoticed. 64 pairs today; it rose
+       * from 62 when KC landed, which is the class doing its job. Raise it when
+       * a function gains an integer parameter -- that is the point. */
+      if( g_d2Vectors == 0 || g_d2NonDefault == 0 || g_d2Sentinel == 0 || g_d2Reject == 0
+          || g_d2Ordering < 64 || g_unboundInput == 0 || g_unboundOutput == 0 )
       {
          printf( "  ABSTRACT ERROR: the binder parameter-contract sweep produced no "
-                 "vectors of some class (%lld/%lld/%lld/%lld) — the binders are back "
-                 "to being tested only at their declared defaults\n",
-                 g_d2Vectors, g_d2NonDefault, g_d2Sentinel, g_d2Reject );
+                 "vectors of some class (%lld/%lld/%lld/%lld/%lld, unbound %lld/%lld) — the "
+                 "binders are back to being tested only at their declared defaults\n",
+                 g_d2Vectors, g_d2NonDefault, g_d2Sentinel, g_d2Reject, g_d2Ordering,
+                 g_unboundInput, g_unboundOutput );
          return TA_ABSTRACT_CALL_MISMATCH;
       }
    }
@@ -2026,21 +3126,6 @@ static ErrorNumber testLookback( TA_ParamHolder *paramHolder )
   return TA_TEST_PASS;
 }
 
-/* Some processings are a bit different for functions under
- * the Math Operator and Math Transform category.
- */
-static int isMath( const TA_FuncInfo *funcInfo )
-{
-   int notMath;
-   notMath = (strlen(funcInfo->group) < 4) ||
-	   !((tolower(funcInfo->group[0]) == 'm') &&
-	     (tolower(funcInfo->group[1]) == 'a') &&
-	     (tolower(funcInfo->group[2]) == 't') &&
-	     (tolower(funcInfo->group[3]) == 'h'));
-
-   return !notMath;
-}
-
 #if 0
 // Unused for now
 static int isCandlePattern( const TA_FuncInfo *funcInfo )
@@ -2055,9 +3140,20 @@ static int isCandlePattern( const TA_FuncInfo *funcInfo )
 }
 #endif
 
+static int every_input_admits_negative( const TA_FuncInfo *funcInfo )
+{
+   const TA_InputParameterInfo *in;
+   unsigned int i;
+
+   for( i = 0; i < funcInfo->nbInput; i++ )
+      if( TA_GetInputParameterInfo( funcInfo->handle, i, &in ) != TA_SUCCESS ||
+          !(in->flags & TA_IN_NEGATIVE) )
+         return 0;
+   return 1;
+}
+
 static void testDefault( const TA_FuncInfo *funcInfo, void *opaqueData )
 {
-	static int nbFunctionDone = 0;
    ErrorNumber *errorNumber;
    errorNumber = (ErrorNumber *)opaqueData;
    if( *errorNumber != TA_TEST_PASS )
@@ -2085,39 +3181,37 @@ static void testDefault( const TA_FuncInfo *funcInfo, void *opaqueData )
        return; \
 	} \
 }
-   /* Do not test value outside the ]0..1[ domain for the "Math" groups. */
-   if( !isMath(funcInfo) )
+   if( every_input_admits_negative( funcInfo ) == ((funcInfo->flags & TA_FUNC_FLG_POSITIVE_INPUT) != 0) )
    {
+      printf( "Failed [%s]: TA_FUNC_FLG_POSITIVE_INPUT is %s but %s input admits negative "
+              "values\n", funcInfo->name,
+              (funcInfo->flags & TA_FUNC_FLG_POSITIVE_INPUT) ? "set" : "clear",
+              every_input_admits_negative( funcInfo ) ? "every" : "not every" );
+      *errorNumber = TA_ABS_TST_FAIL_POSITIVE_INPUT_FLAG;
+      return;
+   }
+
+   if( every_input_admits_negative( funcInfo ) )
+   {
+      g_everyInputNegative++;
       CALL( inputNegData );
       CALL( inputZeroData );
       CALL( inputRandFltEpsilon );
       CALL( inputRandDblEpsilon );
    }
 
+   /* Zero bounds an input that does not admit negative values: the call must
+    * still succeed there. */
+   else
+   {
+      CALL( inputZeroData );
+      g_positiveInputZero++;
+   }
+
    CALL( inputRandomData );
 
 #undef CALL
 
-#define CALL(x) { \
-	*errorNumber = callAndProfile( funcInfo->name, x ); \
-	if( *errorNumber != TA_TEST_PASS ) { \
-	   printf( "Failed for [%s][%s]\n", funcInfo->name, #x ); \
-       return; \
-	} \
-}
-   if( doExtensiveProfiling /*&& (nbFunctionDone<5)*/ )
-   {
-	   nbFunctionDone++;
-	   printf( "%s ", funcInfo->name );
-       CALL( PROFILING_100 );
-       CALL( PROFILING_500 );
-	   CALL( PROFILING_1000 );
-       CALL( PROFILING_2000 );
-       CALL( PROFILING_5000 );
-       CALL( PROFILING_8000 );
-	   CALL( PROFILING_10000 );
-	   printf( "\n" );
-   }
 }
 
 static ErrorNumber callWithDefaults( const char *funcName, const double *input, const int *input_int, int size, const char *datasetName )
@@ -2141,8 +3235,8 @@ static ErrorNumber callWithDefaults( const char *funcName, const double *input, 
     * into a *discrete* output difference at a degenerate boundary:
     *   - the Hilbert-Transform family (HT_*) — chaotic phase/trend-mode transforms
     *     that phase-wrap or flip their integer trend mode; and
-    *   - CCI — whose `(lastValue-theAverage) != 0` guard flips between the 0.015
-    *     division and a hard 0 when the mean and last value cancel to the last bit.
+    *   - CCI — whose flatness guard flips between the division and a hard 0
+    *     when the mean and the last value cancel to the last bit.
     * These only surface on the NON-deterministic inputs (random ]0,1[ values, and
     * the two random-sign epsilon sets), where the data is noise rather than a
     * price series, so exact value parity is not meaningful. Structural parity
@@ -2275,38 +3369,13 @@ static ErrorNumber callWithDefaults( const char *funcName, const double *input, 
       return TA_ABS_TST_FAIL_CALLFUNC_3;
    }
 
-   /* A successful call writes finite values -- unless the function declares
-    * TA_FUNC_FLG_NAN_INF_OUT, the seven whose own domain has holes (ACOS/ASIN
-    * outside [-1,1], LN/LOG10/SQRT on a negative, DIV on 0/0 or x/0, VWMA on a
-    * volume-less window). Those are exempt; every other function is held to
-    * finite output on all five datasets, which is what makes the flag a
-    * contract rather than a docs annotation (issue #191).
-    *
-    * Placed HERE, against the call above, and not further down: the server
-    * verification and d2_param_vectors both re-issue TA_CallFunc into these
-    * same output buffers, so anywhere after them this would be reading another
-    * vector's output against this call's outNbElement.
-    *
-    * The datasets stay well inside double's range, so this cannot fire on the
-    * overflow class (non-finite only past ~1e160 of input) that is deliberately
-    * unflagged.
-    */
-   if( !(funcInfo->flags & TA_FUNC_FLG_NAN_INF_OUT) )
    {
-      for( i=0; i < funcInfo->nbOutput; i++ )
+      ErrorNumber dsErr = abstract_check_display_shift( funcName, handle, funcInfo,
+                                                        paramHolder, NULL, 1 );
+      if( dsErr != TA_TEST_PASS )
       {
-         TA_GetOutputParameterInfo( handle, i, &outputInfo );
-         if( outputInfo->type != TA_Output_Real )
-            continue;
-         for( j=0; j < outNbElement; j++ )
-         {
-            if( !isfinite(output[i][j]) )
-            {
-               printf( "Failed: non-finite output[%d][%d] = %e\n", i, j, output[i][j] );
-               TA_ParamHolderFree( paramHolder );
-               return TA_ABS_TST_FAIL_INVALID_OUTPUT;
-            }
-         }
+         TA_ParamHolderFree( paramHolder );
+         return dsErr;
       }
    }
 
@@ -2367,6 +3436,36 @@ static ErrorNumber callWithDefaults( const char *funcName, const double *input, 
          return srvErr;
       }
 
+      /* The same request with input 0, then output 0, left unbound. One dataset:
+       * the claim is about the binding, not the data. */
+      if( g_abstractPipe && datasetName && strcmp(datasetName, "inputRandomData") == 0 )
+      {
+         g_abstractExtraField = "\"skipInput\":1";
+         srvErr = abstract_verify_server_call(
+             funcName, handle, funcInfo, input, size, 0, size-1,
+             TA_INPUT_NOT_ALL_INITIALIZE, 0, 0, lookback,
+             output, output_int, relaxValues, NULL);
+         if( srvErr == TA_TEST_PASS )
+         {
+            g_unboundInput++;
+            g_abstractExtraField = "\"skipOutput\":1";
+            srvErr = abstract_verify_server_call(
+                funcName, handle, funcInfo, input, size, 0, size-1,
+                TA_OUTPUT_NOT_ALL_INITIALIZE, 0, 0, lookback,
+                output, output_int, relaxValues, NULL);
+            if( srvErr == TA_TEST_PASS )
+               g_unboundOutput++;
+         }
+         g_abstractExtraField = NULL;
+         if( srvErr != TA_TEST_PASS )
+         {
+            printf("  ABSTRACT ERROR [%s]: a call with a slot left unbound did not "
+                   "answer TA_CallFunc's code\n", funcName);
+            TA_ParamHolderFree( paramHolder );
+            return srvErr;
+         }
+      }
+
       /* D2: the same binder, off its defaults. Bounded to ONE dataset on purpose
        * -- the contract being asserted is about parameter VALUES, not about the
        * data, so running it on all five would multiply the cost without adding a
@@ -2383,6 +3482,10 @@ static ErrorNumber callWithDefaults( const char *funcName, const double *input, 
 
          /* C-only, so unlike the sweep above it runs with no server pipe. */
          srvErr = d2_nonfinite_params( funcName, handle, funcInfo, paramHolder, size );
+         if( srvErr == TA_TEST_PASS )
+            srvErr = ds_param_vectors( funcName, handle, funcInfo, paramHolder, size );
+         if( srvErr == TA_TEST_PASS )
+            srvErr = abstract_lookback_under_settings( funcName, handle, funcInfo, paramHolder );
          if( srvErr != TA_TEST_PASS )
          {
             TA_ParamHolderFree( paramHolder );
@@ -2433,6 +3536,8 @@ static ErrorNumber callWithDefaults( const char *funcName, const double *input, 
    return TA_TEST_PASS;
 }
 
+static int outputAliasEmptyNbChecked;
+
 /* Passing the same buffer for two different output arguments has no correct
  * result (each output clobbers the other), so every function with two or more
  * outputs must reject it with TA_BAD_PARAM. For a given function this aliases
@@ -2448,7 +3553,8 @@ static ErrorNumber checkOutputAliasRejected( const TA_FuncInfo *funcInfo )
    const TA_OutputParameterInfo *outInfoA, *outInfoB, *outInfo;
    TA_RetCode retCode;
    unsigned int i, oa, ob;
-   int outBegIdx, outNbElement;
+   int outBegIdx, outNbElement, lookback;
+   int crossTyped;
    const int size = 252;
 
    if( funcInfo->nbOutput < 2 )
@@ -2458,11 +3564,19 @@ static ErrorNumber checkOutputAliasRejected( const TA_FuncInfo *funcInfo )
    {
       for( ob = oa + 1; ob < funcInfo->nbOutput; ob++ )
       {
-         /* Two outputs can only share one buffer if they are the same type. */
+         /* A CROSS-TYPED pair shares a buffer too. It used to be skipped here on
+          * the grounds that two outputs "can only share one buffer if they are
+          * the same type", which was never true of C -- a caller casts -- and is
+          * no longer true of the corpus either, now that SUPERTREND (#272) ships
+          * a real output beside an integer one. C's guard compares the pair
+          * through `const void *`; this is what proves it does. Only C can be
+          * asked here: Java and safe Rust cannot build the case, and C# compares
+          * by byte range but is not reachable through this sweep (rB6,
+          * https://ta-lib.org/spec/errors/#rb6).
+          */
          TA_GetOutputParameterInfo( handle, oa, &outInfoA );
          TA_GetOutputParameterInfo( handle, ob, &outInfoB );
-         if( outInfoA->type != outInfoB->type )
-            continue;
+         crossTyped = ( outInfoA->type != outInfoB->type );
 
          retCode = TA_ParamHolderAlloc( handle, &paramHolder );
          if( retCode != TA_SUCCESS )
@@ -2491,27 +3605,81 @@ static ErrorNumber checkOutputAliasRejected( const TA_FuncInfo *funcInfo )
             }
          }
 
-         /* Outputs: distinct buffers, except output ob is aliased onto output oa. */
+         /* Outputs: distinct buffers, except output ob is aliased onto output oa.
+          * For a cross-typed pair both are bound onto the SAME storage --
+          * output[oa] -- which is the only way to express the case, and is what
+          * a C caller who reuses one allocation writes. output[] is 2000 doubles,
+          * so it holds 2000 ints with room to spare.
+          */
          for( i = 0; i < funcInfo->nbOutput; i++ )
          {
             unsigned int slot = (i == ob) ? oa : i;
             TA_GetOutputParameterInfo( handle, i, &outInfo );
             if( outInfo->type == TA_Output_Integer )
-               TA_SetOutputParamIntegerPtr( paramHolder, i, &output_int[slot][0] );
+            {
+               if( crossTyped && i == ob )
+                  TA_SetOutputParamIntegerPtr( paramHolder, i, (int *)&output[slot][0] );
+               else
+                  TA_SetOutputParamIntegerPtr( paramHolder, i, &output_int[slot][0] );
+            }
             else
-               TA_SetOutputParamRealPtr( paramHolder, i, &output[slot][0] );
+            {
+               if( crossTyped && i == ob )
+                  TA_SetOutputParamRealPtr( paramHolder, i, (double *)&output_int[slot][0] );
+               else
+                  TA_SetOutputParamRealPtr( paramHolder, i, &output[slot][0] );
+            }
          }
 
          retCode = TA_CallFunc( paramHolder, 0, size - 1, &outBegIdx, &outNbElement );
-         TA_ParamHolderFree( paramHolder );
 
          if( retCode != TA_BAD_PARAM )
          {
-            printf( "  OUTPUT ALIAS [%s]: outputs %u and %u aliased to one buffer but "
-                    "not rejected (rc=%d, expected TA_BAD_PARAM)\n",
-                    funcInfo->name, oa, ob, retCode );
+            TA_ParamHolderFree( paramHolder );
+            printf( "  OUTPUT ALIAS [%s]: outputs %u and %u (%s) aliased to one buffer "
+                    "but not rejected (rc=%d, expected TA_BAD_PARAM)\n",
+                    funcInfo->name, oa, ob,
+                    crossTyped ? "cross-typed" : "same-typed", retCode );
             return TA_ABS_TST_FAIL_OUTPUT_ALIAS;
          }
+
+         /* rB6 holds whatever the length, so the same pair is asked again over a
+          * range that produces no values: C's spelling of one zero-length array
+          * passed as two outputs. A guard placed after the lookback's early
+          * return passes the full-range call above and fails here. The control
+          * rebinds the pair apart, so the rejection is the alias guard's. */
+         if( TA_GetLookback( paramHolder, &lookback ) == TA_SUCCESS && lookback > 0 )
+         {
+            const int emptyEnd = (lookback < size ? lookback : size) - 1;
+
+            retCode = TA_CallFunc( paramHolder, 0, emptyEnd, &outBegIdx, &outNbElement );
+            if( retCode != TA_BAD_PARAM )
+            {
+               TA_ParamHolderFree( paramHolder );
+               printf( "  OUTPUT ALIAS [%s]: outputs %u and %u (%s) aliased to one buffer "
+                       "over a range that produces no values, not rejected (rc=%d)\n",
+                       funcInfo->name, oa, ob,
+                       crossTyped ? "cross-typed" : "same-typed", retCode );
+               return TA_ABS_TST_FAIL_OUTPUT_ALIAS;
+            }
+
+            if( outInfoB->type == TA_Output_Integer )
+               TA_SetOutputParamIntegerPtr( paramHolder, ob, &output_int[ob][0] );
+            else
+               TA_SetOutputParamRealPtr( paramHolder, ob, &output[ob][0] );
+            outNbElement = -1;
+            retCode = TA_CallFunc( paramHolder, 0, emptyEnd, &outBegIdx, &outNbElement );
+            if( retCode != TA_SUCCESS || outNbElement != 0 )
+            {
+               TA_ParamHolderFree( paramHolder );
+               printf( "  OUTPUT ALIAS [%s]: control with outputs %u and %u apart "
+                       "(rc=%d, nb=%d, expected TA_SUCCESS with no values)\n",
+                       funcInfo->name, oa, ob, retCode, outNbElement );
+               return TA_ABS_TST_FAIL_OUTPUT_ALIAS;
+            }
+            outputAliasEmptyNbChecked++;
+         }
+         TA_ParamHolderFree( paramHolder );
       }
    }
    return TA_TEST_PASS;
@@ -2528,21 +3696,21 @@ static void testOutputAlias( const TA_FuncInfo *funcInfo, void *opaqueData )
       *errorNumber = err;
 }
 
-/* TA_MAX_INDEX bounds the API domain: an index above it is rejected rather than
+/* TA_INDEX_MAX bounds the API domain: an index above it is rejected rather than
  * computed, identically in all four backends. The guard is generated into every
  * function's prologue, so this drives it over every function ta_abstract
  * reports. (Issue #180.)
  *
  * Every case here returns from the prologue BEFORE any input is dereferenced,
  * and that constraint is what shapes the boundary rows. An index near
- * TA_MAX_INDEX with buffers to match would be 800 MB per array, so a *successful*
+ * TA_INDEX_MAX with buffers to match would be 800 MB per array, so a *successful*
  * call at the boundary is not affordable in this suite and the accepting side
  * has to be observed some other way:
  *
- *  - startIdx == TA_MAX_INDEX accepted: pair it with a smaller endIdx. Answering
+ *  - startIdx == TA_INDEX_MAX accepted: pair it with a smaller endIdx. Answering
  *    _END_INDEX proves the start check let it through; a `>=` off-by-one would
  *    answer _START_INDEX instead.
- *  - endIdx == TA_MAX_INDEX accepted: reach the NEXT check in the prologue.
+ *  - endIdx == TA_INDEX_MAX accepted: reach the NEXT check in the prologue.
  *    An out-of-range optional parameter answers TA_BAD_PARAM, which is only
  *    reachable once both range checks have passed.
  *
@@ -2561,22 +3729,23 @@ typedef struct
 static const TA_IndexRangeCase TA_INDEX_RANGE_CASES[] =
 {
    { -1,               10,                 0, TA_OUT_OF_RANGE_START_INDEX, "startIdx < 0" },
-   { TA_MAX_INDEX+1,   TA_MAX_INDEX+1,     0, TA_OUT_OF_RANGE_START_INDEX, "startIdx > TA_MAX_INDEX" },
+   { TA_INDEX_MAX+1,   TA_INDEX_MAX+1,     0, TA_OUT_OF_RANGE_START_INDEX, "startIdx > TA_INDEX_MAX" },
    { 0,                -1,                 0, TA_OUT_OF_RANGE_END_INDEX,   "endIdx < 0" },
-   { 0,                TA_MAX_INDEX+1,     0, TA_OUT_OF_RANGE_END_INDEX,   "endIdx > TA_MAX_INDEX" },
+   { 0,                TA_INDEX_MAX+1,     0, TA_OUT_OF_RANGE_END_INDEX,   "endIdx > TA_INDEX_MAX" },
    { 10,               9,                  0, TA_OUT_OF_RANGE_END_INDEX,   "endIdx < startIdx" },
-   { TA_MAX_INDEX,     TA_MAX_INDEX-1,     0, TA_OUT_OF_RANGE_END_INDEX,   "startIdx == TA_MAX_INDEX accepted" },
-   { TA_MAX_INDEX,     TA_MAX_INDEX,       1, TA_BAD_PARAM,                "endIdx == TA_MAX_INDEX accepted" }
+   { TA_INDEX_MAX,     TA_INDEX_MAX-1,     0, TA_OUT_OF_RANGE_END_INDEX,   "startIdx == TA_INDEX_MAX accepted" },
+   { TA_INDEX_MAX,     TA_INDEX_MAX,       1, TA_BAD_PARAM,                "endIdx == TA_INDEX_MAX accepted" }
 };
 
 static int indexRangeNbFuncs;        /* functions enumerated                 */
 static int indexRangeNbChecked;      /* rows actually run                    */
 static int indexRangeNbAccept;       /* boundary-accept rows actually run    */
 static int indexRangeNbNoProbe;      /* functions with no usable probe       */
+static long indexRangeNbRangeKept;   /* rows whose range pair was held to its sentinel */
 
 /* The boundary-accept row needs an optional-parameter value the prologue is
  * CERTAIN to reject, because the row's safety depends on it: the call is made
- * at startIdx == endIdx == TA_MAX_INDEX, so if validation let the value
+ * at startIdx == endIdx == TA_INDEX_MAX, so if validation let the value
  * through, the body would run and read ~1e8 elements past a 2000-element array.
  * "Certain" therefore means the range the generated prologue enforces is the
  * same range ta_abstract advertises -- true for IntegerRange and RealRange,
@@ -2632,8 +3801,9 @@ static ErrorNumber checkIndexRangeRejected( const TA_FuncInfo *funcInfo )
    const TA_InputParameterInfo *inputInfo;
    const TA_OutputParameterInfo *outInfo;
    TA_RetCode retCode;
-   unsigned int i, c, badParamIdx = 0;
+   unsigned int i, c, badParamIdx = 0, lostO, lostJ;
    int outBegIdx, outNbElement;
+   long judged, wrote;
    int badInt = 0, badIsReal = 0;
    double badReal = 0.0;
    int haveProbe = indexRangeBadOptValue( funcInfo, &badParamIdx,
@@ -2696,9 +3866,24 @@ static ErrorNumber checkIndexRangeRejected( const TA_FuncInfo *funcInfo )
             TA_SetOptInputParamInteger( paramHolder, badParamIdx, badInt );
       }
 
+      reject_paint_outputs();
+      judged = regtest_rejected_calls_judged();
+      wrote = regtest_rejected_calls_wrote_range();
       retCode = TA_CallFunc( paramHolder, tc->startIdx, tc->endIdx,
                              &outBegIdx, &outNbElement );
       TA_ParamHolderFree( paramHolder );
+      if( reject_paint_lost( &lostO, &lostJ ) )
+      {
+         printf( "  INDEX RANGE [%s]: %s wrote output buffer %u at index %u\n",
+                 funcInfo->name, tc->what, lostO, lostJ );
+         return TA_ABS_TST_FAIL_INDEX_RANGE;
+      }
+      if( regtest_rejected_calls_wrote_range() != wrote )
+      {
+         printf( "  INDEX RANGE [%s]: %s wrote the range\n", funcInfo->name, tc->what );
+         return TA_ABS_TST_FAIL_INDEX_RANGE;
+      }
+      indexRangeNbRangeKept += regtest_rejected_calls_judged() - judged;
 
       if( retCode != tc->expected )
       {
@@ -2743,7 +3928,10 @@ static void testIndexRange( const TA_FuncInfo *funcInfo, void *opaqueData )
  * Integer outputs can never alias a real input (different element type);
  * they are still compared for collateral damage. */
 
-#define IO_ALIAS_SIZE    252
+#define IO_ALIAS_SIZE    2048
+/* Bars past endIdx: an output placed on an input must leave them as they were. */
+#define IO_ALIAS_TAIL    16
+#define IO_ALIAS_END     (IO_ALIAS_SIZE - 1 - IO_ALIAS_TAIL)
 #define IO_ALIAS_MAX_IN  4
 #define IO_ALIAS_MAX_OUT 4
 
@@ -2754,6 +3942,10 @@ static double ioAliasOut[IO_ALIAS_MAX_OUT][IO_ALIAS_SIZE];
 static int    ioAliasRefOutInt[IO_ALIAS_MAX_OUT][IO_ALIAS_SIZE];
 static int    ioAliasOutInt[IO_ALIAS_MAX_OUT][IO_ALIAS_SIZE];
 static int    ioAliasNbChecked;
+/* Under TA_EMAVariation_FIRST_BAR_SEED: the functions it moves, and the pairs
+ * compared from startIdx 0 and from past the lookback. */
+static int    ioAliasEvFuncs, ioAliasEvPairs[2];
+#define IO_ALIAS_LATE    37
 
 static double ioAliasRand01( unsigned int *seed )
 {
@@ -2830,7 +4022,8 @@ static TA_RetCode ioAliasSetInputs( TA_ParamHolder *paramHolder,
    return retCode;
 }
 
-static ErrorNumber checkInPlaceAliasCorrect( const TA_FuncInfo *funcInfo )
+/* late: from IO_ALIAS_LATE bars past the default lookback, else from 0. */
+static ErrorNumber checkInPlaceAliasCorrect( const TA_FuncInfo *funcInfo, int late )
 {
    static const char *compName[6] = { "open", "high", "low", "close", "volume", "oi" };
    static const TA_InputFlags compFlag[6] =
@@ -2844,7 +4037,7 @@ static ErrorNumber checkInPlaceAliasCorrect( const TA_FuncInfo *funcInfo )
    TA_RetCode retCode;
    ErrorNumber errNumber = TA_TEST_PASS;
    unsigned int i, o, k;
-   int c, j, refBegIdx, refNbElement, outBegIdx, outNbElement;
+   int c, j, refBegIdx, refNbElement, outBegIdx, outNbElement, startIdx = 0;
 
    if( funcInfo->nbInput > IO_ALIAS_MAX_IN || funcInfo->nbOutput > IO_ALIAS_MAX_OUT )
    {
@@ -2870,7 +4063,17 @@ static ErrorNumber checkInPlaceAliasCorrect( const TA_FuncInfo *funcInfo )
       else
          TA_SetOutputParamRealPtr( paramHolder, k, &ioAliasRefOut[k][0] );
    }
-   retCode = TA_CallFunc( paramHolder, 0, IO_ALIAS_SIZE-1, &refBegIdx, &refNbElement );
+   if( late )
+   {
+      if( TA_GetLookback( paramHolder, &startIdx ) != TA_SUCCESS )
+      {
+         TA_ParamHolderFree( paramHolder );
+         printf( "  IN-PLACE ALIAS [%s]: no lookback\n", funcInfo->name );
+         return TA_ABS_TST_FAIL_INPLACE_ALIAS;
+      }
+      startIdx += IO_ALIAS_LATE;
+   }
+   retCode = TA_CallFunc( paramHolder, startIdx, IO_ALIAS_END, &refBegIdx, &refNbElement );
    TA_ParamHolderFree( paramHolder );
    if( retCode != TA_SUCCESS )
    {
@@ -2942,7 +4145,7 @@ static ErrorNumber checkInPlaceAliasCorrect( const TA_FuncInfo *funcInfo )
                else
                   TA_SetOutputParamRealPtr( paramHolder, k, &ioAliasOut[k][0] );
             }
-            retCode = TA_CallFunc( paramHolder, 0, IO_ALIAS_SIZE-1,
+            retCode = TA_CallFunc( paramHolder, startIdx, IO_ALIAS_END,
                                    &outBegIdx, &outNbElement );
             TA_ParamHolderFree( paramHolder );
 
@@ -2997,6 +4200,14 @@ static ErrorNumber checkInPlaceAliasCorrect( const TA_FuncInfo *funcInfo )
                   }
                }
             }
+            if( memcmp( &ioAliasScratch[IO_ALIAS_END + 1], &series[IO_ALIAS_END + 1],
+                        IO_ALIAS_TAIL * sizeof(double) ) != 0 )
+            {
+               printf( "  IN-PLACE ALIAS [%s]: out%u <- in%u.%s: an element past endIdx was written\n",
+                       funcInfo->name, o, i,
+                       inputInfo->type == TA_Input_Real ? "real" : compName[c] );
+               errNumber = TA_ABS_TST_FAIL_INPLACE_ALIAS;
+            }
             if( refNbElement > 0 )
                ioAliasNbChecked++;
          }
@@ -3008,8 +4219,235 @@ static ErrorNumber checkInPlaceAliasCorrect( const TA_FuncInfo *funcInfo )
 static void testInPlaceAlias( const TA_FuncInfo *funcInfo, void *opaqueData )
 {
    ErrorNumber *errorNumber = (ErrorNumber *)opaqueData;
-   ErrorNumber err = checkInPlaceAliasCorrect( funcInfo );
+   ErrorNumber err = checkInPlaceAliasCorrect( funcInfo, 0 );
    /* Keep enumerating on failure so one run reports every offender. */
+   if( err != TA_TEST_PASS && *errorNumber == TA_TEST_PASS )
+      *errorNumber = err;
+}
+
+/* The same under TA_EMAVariation_FIRST_BAR_SEED, whose seeds read from bar 0
+ * whatever the start, for the functions it moves on the gate's own series. */
+static void testInPlaceAliasEmaVariation( const TA_FuncInfo *funcInfo, void *opaqueData )
+{
+   ErrorNumber *errorNumber = (ErrorNumber *)opaqueData;
+   ErrorNumber err = TA_TEST_PASS;
+   TA_History history;
+   int late, before;
+
+   memset( &history, 0, sizeof(history) );
+   history.nbBars = MAX_NB_TEST_ELEMENT;
+   history.open   = ioAliasData[0][0];
+   history.high   = ioAliasData[0][1];
+   history.low    = ioAliasData[0][2];
+   history.close  = ioAliasData[0][3];
+   history.volume = ioAliasData[0][4];
+   history.openInterest = ioAliasData[0][5];
+   if( !codegen_ema_variation_moves( funcInfo, &history ) )
+      return;
+   ioAliasEvFuncs++;
+   TA_SetEMAVariation( TA_EMAVariation_FIRST_BAR_SEED );
+   for( late = 0; late < 2 && err == TA_TEST_PASS; late++ )
+   {
+      before = ioAliasNbChecked;
+      err = checkInPlaceAliasCorrect( funcInfo, late );
+      ioAliasEvPairs[late] += ioAliasNbChecked - before;
+   }
+   TA_SetEMAVariation( TA_EMAVariation_SMA_SEED );
+   if( err != TA_TEST_PASS && *errorNumber == TA_TEST_PASS )
+      *errorNumber = err;
+}
+
+/* A batch call reads no bar before max(startIdx, lookback) - lookback.
+ *
+ * Every component of every input is overwritten below that bar, with NaN and
+ * with a large finite value, and the call must answer as it did on the clean
+ * series, bit for bit. An address sanitizer cannot see this: an earlier bar is
+ * inside the allocation. The control poisons one bar more, which most functions
+ * do read.
+ */
+#define FIRST_BAR_MAX_PREFIX 96
+#define FIRST_BAR_MIN_AUTO 50
+static int firstBarNbCompared;   /* functions with at least one compared call */
+static int firstBarNbLive;       /* of those, the ones the control changed */
+static int firstBarNbAuto[2];    /* compared under each Auto level that lengthened the lookback */
+
+static void firstBarPoison( int nbBars, double value, double saved[][6][FIRST_BAR_MAX_PREFIX] )
+{
+   int slot, c, j;
+   for( slot = 0; slot < IO_ALIAS_MAX_IN; slot++ )
+      for( c = 0; c < 6; c++ )
+         for( j = 0; j < nbBars; j++ )
+         {
+            if( saved ) saved[slot][c][j] = ioAliasData[slot][c][j];
+            ioAliasData[slot][c][j] = value;
+         }
+}
+
+static void firstBarRestore( int nbBars, double saved[][6][FIRST_BAR_MAX_PREFIX] )
+{
+   int slot, c, j;
+   for( slot = 0; slot < IO_ALIAS_MAX_IN; slot++ )
+      for( c = 0; c < 6; c++ )
+         for( j = 0; j < nbBars; j++ )
+            ioAliasData[slot][c][j] = saved[slot][c][j];
+}
+
+/* 1 when the call over [startIdx, last bar] answers exactly as the reference. */
+static int firstBarSameAnswer( const TA_FuncInfo *funcInfo, TA_ParamHolder *paramHolder,
+                               int startIdx, TA_RetCode refRc, int refBeg, int refNb )
+{
+   const TA_OutputParameterInfo *outInfo;
+   TA_Integer beg = -1, nb = -1;
+   TA_RetCode rc = TA_CallFunc( paramHolder, startIdx, IO_ALIAS_SIZE - 1, &beg, &nb );
+   unsigned int k;
+
+   if( rc != refRc || beg != refBeg || nb != refNb )
+      return 0;
+   for( k = 0; k < funcInfo->nbOutput; k++ )
+   {
+      TA_GetOutputParameterInfo( funcInfo->handle, k, &outInfo );
+      if( outInfo->type == TA_Output_Integer
+          ? memcmp( ioAliasOutInt[k], ioAliasRefOutInt[k], sizeof(int) * (size_t)refNb ) != 0
+          : memcmp( ioAliasOut[k], ioAliasRefOut[k], sizeof(double) * (size_t)refNb ) != 0 )
+         return 0;
+   }
+   return 1;
+}
+
+static ErrorNumber checkNoBarBeforeTheFirst( const TA_FuncInfo *funcInfo )
+{
+   static double saved[IO_ALIAS_MAX_IN][6][FIRST_BAR_MAX_PREFIX];
+   static const double poison[2] = { (double)NAN, 7.3e30 };
+   static const int past[2] = { 1, 41 };
+   const TA_OutputParameterInfo *outInfo;
+   TA_ParamHolder *paramHolder;
+   ErrorNumber errNumber = TA_TEST_PASS;
+   static const unsigned int setting[4] = { 0, 5, (unsigned int)TA_UNSTABLE_AUTO_PREC_4,
+                                            (unsigned int)TA_UNSTABLE_AUTO_PREC_8 };
+   int compared = 0, live = 0, autoCompared[2] = { 0, 0 }, lookbackAtZero = 0;
+   unsigned int k, unst, u;
+   int s, p;
+
+   if( funcInfo->nbInput > IO_ALIAS_MAX_IN || funcInfo->nbOutput > IO_ALIAS_MAX_OUT )
+   {
+      printf( "  FIRST BAR [%s]: gate capacity exceeded (%u inputs, %u outputs)\n",
+              funcInfo->name, funcInfo->nbInput, funcInfo->nbOutput );
+      return TA_ABS_TST_FAIL_FIRST_BAR;
+   }
+   if( TA_ParamHolderAlloc( funcInfo->handle, &paramHolder ) != TA_SUCCESS )
+      return TA_ABS_TST_FAIL_PARAMHOLDERALLOC;
+   if( ioAliasSetInputs( paramHolder, funcInfo, -1, -1 ) != TA_SUCCESS )
+   {
+      TA_ParamHolderFree( paramHolder );
+      return TA_ABS_TST_FAIL_PARAMREALPTR;
+   }
+
+   for( u = 0; u < 4 && errNumber == TA_TEST_PASS; u++ )
+   {
+      TA_Integer lookback = -1;
+
+      unst = setting[u];
+      TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, unst );
+      if( TA_GetLookback( paramHolder, &lookback ) != TA_SUCCESS || lookback < 0 )
+      {
+         printf( "  FIRST BAR [%s]: no lookback at the default parameters\n", funcInfo->name );
+         errNumber = TA_ABS_TST_FAIL_FIRST_BAR;
+         break;
+      }
+      if( u == 0 )
+         lookbackAtZero = lookback;
+      for( s = 0; s < 2 && errNumber == TA_TEST_PASS; s++ )
+      {
+         int startIdx = lookback + past[s];
+         int unread = startIdx - lookback;   /* bars [0, unread) */
+         TA_Integer refBeg = -1, refNb = -1;
+         TA_RetCode refRc;
+
+         if( startIdx > IO_ALIAS_SIZE - 1 || unread + 1 > FIRST_BAR_MAX_PREFIX )
+         {
+            if( u >= 2 )
+            {
+               printf( "  FIRST BAR [%s]: a lookback of %d under an Auto level does not fit "
+                       "the series\n", funcInfo->name, (int)lookback );
+               errNumber = TA_ABS_TST_FAIL_FIRST_BAR;
+            }
+            continue;
+         }
+
+         for( k = 0; k < funcInfo->nbOutput; k++ )
+         {
+            TA_GetOutputParameterInfo( funcInfo->handle, k, &outInfo );
+            if( outInfo->type == TA_Output_Integer )
+               TA_SetOutputParamIntegerPtr( paramHolder, k, &ioAliasRefOutInt[k][0] );
+            else
+               TA_SetOutputParamRealPtr( paramHolder, k, &ioAliasRefOut[k][0] );
+         }
+         refRc = TA_CallFunc( paramHolder, startIdx, IO_ALIAS_SIZE - 1, &refBeg, &refNb );
+         if( refRc != TA_SUCCESS || refBeg != startIdx || refNb <= 0 )
+         {
+            printf( "  FIRST BAR [%s]: the reference call from bar %d answered rc=%d "
+                    "begIdx=%d count=%d\n", funcInfo->name, startIdx, (int)refRc,
+                    (int)refBeg, (int)refNb );
+            errNumber = TA_ABS_TST_FAIL_FIRST_BAR;
+            break;
+         }
+         for( k = 0; k < funcInfo->nbOutput; k++ )
+         {
+            TA_GetOutputParameterInfo( funcInfo->handle, k, &outInfo );
+            if( outInfo->type == TA_Output_Integer )
+               TA_SetOutputParamIntegerPtr( paramHolder, k, &ioAliasOutInt[k][0] );
+            else
+               TA_SetOutputParamRealPtr( paramHolder, k, &ioAliasOut[k][0] );
+         }
+
+         for( p = 0; p < 2; p++ )
+         {
+            int same;
+            firstBarPoison( unread, poison[p], saved );
+            same = firstBarSameAnswer( funcInfo, paramHolder, startIdx, refRc, refBeg, refNb );
+            firstBarRestore( unread, saved );
+            if( !same )
+            {
+               printf( "  FIRST BAR [%s]: a call from bar %d (lookback %d, unstable %u) "
+                       "changed when bars 0 to %d were overwritten\n",
+                       funcInfo->name, startIdx, (int)lookback, unst, unread - 1 );
+               errNumber = TA_ABS_TST_FAIL_FIRST_BAR;
+               break;
+            }
+            compared++;
+            if( u >= 2 && lookback > lookbackAtZero )
+               autoCompared[u - 2] = 1;
+         }
+
+         firstBarPoison( unread + 1, poison[0], saved );
+         if( !firstBarSameAnswer( funcInfo, paramHolder, startIdx, refRc, refBeg, refNb ) )
+            live = 1;
+         firstBarRestore( unread + 1, saved );
+      }
+   }
+
+   TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 0 );
+   TA_ParamHolderFree( paramHolder );
+   if( errNumber == TA_TEST_PASS && compared > 0 )
+   {
+      firstBarNbCompared++;
+      firstBarNbLive += live;
+      firstBarNbAuto[0] += autoCompared[0];
+      firstBarNbAuto[1] += autoCompared[1];
+   }
+   return errNumber;
+}
+
+static void countFunctions( const TA_FuncInfo *funcInfo, void *opaqueData )
+{
+   (void)funcInfo;
+   (*(int *)opaqueData)++;
+}
+
+static void testNoBarBeforeTheFirst( const TA_FuncInfo *funcInfo, void *opaqueData )
+{
+   ErrorNumber *errorNumber = (ErrorNumber *)opaqueData;
+   ErrorNumber err = checkNoBarBeforeTheFirst( funcInfo );
    if( err != TA_TEST_PASS && *errorNumber == TA_TEST_PASS )
       *errorNumber = err;
 }
@@ -3036,6 +4474,9 @@ static long long g_holderNullErr = 0;   /* NULL value pointer            */
 static long long g_holderPriceNullErr = 0; /* NULL consumed price component */
 static long long g_holderInputErr = 0;  /* TA_INPUT_NOT_ALL_INITIALIZE   */
 static long long g_holderOutputErr = 0; /* TA_OUTPUT_NOT_ALL_INITIALIZE  */
+static long long g_holderFuncErr = 0;   /* the function's own index code */
+static long long g_holderFuncBadParam = 0; /* the function's own TA_BAD_PARAM */
+static long long g_holderForgedErr = 0; /* a holder the layer did not make */
 
 /* Report a wrong RetCode from a call that had to be refused. */
 static int holder_expect( const char *funcName, const char *what,
@@ -3182,8 +4623,6 @@ static ErrorNumber testHolderStaysReusable( void )
       return TA_ABS_TST_FAIL_HOLDER_NOT_REUSABLE;
    }
 
-   printf( "ParamHolder reuse: a rejected setter leaves the holder computing "
-           "%d unchanged value(s); a correct rebind moves them\n", wantNb );
    return TA_TEST_PASS;
 }
 
@@ -3381,7 +4820,8 @@ static ErrorNumber checkHolderErrorContract( const TA_FuncInfo *funcInfo )
             TA_OUTPUT_NOT_ALL_INITIALIZE );
    g_holderOutputErr++;
 
-   /* 6. Fully bound, but NULL out-params: still TA_BAD_PARAM. */
+   /* 6. Fully bound, but a NULL argument: TA_INVALID_PARAM_HOLDER, a code no
+    *    function returns, so this refusal cannot read as the function's own. */
    for( i = 0; i < funcInfo->nbOutput; i++ )
    {
       TA_GetOutputParameterInfo( handle, i, &outInfo );
@@ -3391,10 +4831,66 @@ static ErrorNumber checkHolderErrorContract( const TA_FuncInfo *funcInfo )
          TA_SetOutputParamIntegerPtr( paramHolder, i, dummyInt[i] );
    }
    ok &= holder_expect( funcInfo->name, "CallFunc(outBegIdx=NULL)",
-            TA_CallFunc( paramHolder, 0, 251, NULL, &outNbElement ), TA_BAD_PARAM );
+            TA_CallFunc( paramHolder, 0, 251, NULL, &outNbElement ), TA_INVALID_PARAM_HOLDER );
    ok &= holder_expect( funcInfo->name, "CallFunc(outNbElement=NULL)",
-            TA_CallFunc( paramHolder, 0, 251, &outBegIdx, NULL ), TA_BAD_PARAM );
-   g_holderNullErr += 2;
+            TA_CallFunc( paramHolder, 0, 251, &outBegIdx, NULL ), TA_INVALID_PARAM_HOLDER );
+   ok &= holder_expect( funcInfo->name, "CallFunc(param=NULL)",
+            TA_CallFunc( NULL, 0, 251, &outBegIdx, &outNbElement ), TA_INVALID_PARAM_HOLDER );
+   g_holderNullErr += 3;
+
+   /* 7. The other half of the code's meaning: on a holder TA_CallFunc accepts,
+    *    the function's own rejections come back as the function's codes. */
+   ok &= holder_expect( funcInfo->name, "CallFunc(startIdx=-1), fully bound",
+            TA_CallFunc( paramHolder, -1, 251, &outBegIdx, &outNbElement ),
+            TA_OUT_OF_RANGE_START_INDEX );
+   g_holderFuncErr++;
+   for( i = 0; i < funcInfo->nbOptInput; i++ )
+   {
+      TA_GetOptInputParameterInfo( handle, i, &optInfo );
+      if( optInfo->type != TA_OptInput_IntegerRange && optInfo->type != TA_OptInput_IntegerList )
+         continue;
+      if( TA_SetOptInputParamInteger( paramHolder, i, TA_INTEGER_MIN+1 ) != TA_SUCCESS )
+         ok = 0;
+      ok &= holder_expect( funcInfo->name, "CallFunc with an integer parameter out of range",
+               TA_CallFunc( paramHolder, 0, 251, &outBegIdx, &outNbElement ),
+               TA_BAD_PARAM );
+      g_holderFuncBadParam++;
+      break;
+   }
+
+   /* 8. A holder that TA_ParamHolderAlloc did not make. */
+   {
+      static const long long notAHolder[64];
+      TA_ParamHolder forged;
+
+      forged.hiddenData = NULL;
+      ok &= holder_expect( funcInfo->name, "CallFunc(hiddenData=NULL)",
+               TA_CallFunc( &forged, 0, 251, &outBegIdx, &outNbElement ),
+               TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "a setter with hiddenData=NULL",
+               TA_SetOptInputParamReal( &forged, 0, 1.0 ), TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "an input setter with hiddenData=NULL",
+               TA_SetInputParamRealPtr( &forged, 0, dummyReal[0] ), TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "an output setter with hiddenData=NULL",
+               TA_SetOutputParamRealPtr( &forged, 0, dummyReal[0] ), TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "GetLookback with hiddenData=NULL",
+               TA_GetLookback( &forged, &outBegIdx ), TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "GetDisplayShift with hiddenData=NULL",
+               TA_GetDisplayShift( &forged, 0, &outBegIdx ), TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "ParamHolderFree with hiddenData=NULL",
+               TA_ParamHolderFree( &forged ), TA_INVALID_PARAM_HOLDER );
+      forged.hiddenData = (void *)notAHolder;
+      ok &= holder_expect( funcInfo->name, "CallFunc on a forged holder",
+               TA_CallFunc( &forged, 0, 251, &outBegIdx, &outNbElement ),
+               TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "a setter on a forged holder",
+               TA_SetOptInputParamInteger( &forged, 0, 1 ), TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "GetLookback on a forged holder",
+               TA_GetLookback( &forged, &outBegIdx ), TA_INVALID_PARAM_HOLDER );
+      ok &= holder_expect( funcInfo->name, "ParamHolderFree on a forged holder",
+               TA_ParamHolderFree( &forged ), TA_INVALID_PARAM_HOLDER );
+      g_holderForgedErr += 5;
+   }
 
    TA_ParamHolderFree( paramHolder );
 
@@ -3408,6 +4904,985 @@ static void testHolderErrorContract( const TA_FuncInfo *funcInfo, void *opaqueDa
    /* Keep enumerating on failure so one run reports every offender. */
    if( err != TA_TEST_PASS && *errorNumber == TA_TEST_PASS )
       *errorNumber = err;
+}
+
+/* The sign sweep: series and parameters come from metadata alone, never from a function name. */
+#define SIGN_SWEEP_N     512
+#define SIGN_SWEEP_SLOTS 4
+#define SIGN_SWEEP_OPT   16
+#define SIGN_SWEEP_INPUTS 16
+#define SIGN_SWEEP_REJECT_CEILING (5 * SIGN_SWEEP_SETS)
+
+enum { SHAPE_RANDOM, SHAPE_FLAT, SHAPE_DOWN, SHAPE_TENT, SHAPE_CLIFF, SHAPE_FLOOR };
+enum { BARS_SHADOW, BARS_FLAT, BARS_CHAIN };
+
+typedef struct
+{
+   int shape, bars;
+   double scale, offset;
+} SignSweepSet;
+
+/* Every shape but the cliff and the floor takes multiples of 1/8 from 1/8 up; the
+ * floor is the random one with an eighth of its bars at 0. Less 2 the random one
+ * crosses zero through 0, 1 and -1 exactly; less 33/16 it crosses with no bar at
+ * 0, for an input admitting both signs and not zero; at 1024 times it reaches past exp's
+ * underflow. A monotone run from the first bar is what a recursive smoother
+ * needs to reach its bound exactly, and chained bars (each opening at the last
+ * close, no shadow) are a straight run with no box to spare. A close falling by
+ * 2^60 makes its relative change exactly -1. Volume is its own series, with
+ * zeros, so it rises and falls on bars of either kind. */
+static const SignSweepSet signSweepSets[] = {
+   { SHAPE_RANDOM, BARS_SHADOW,    1.0,   0.0 },
+   { SHAPE_RANDOM, BARS_SHADOW, 1024.0,   0.0 },
+   { SHAPE_FLAT,   BARS_FLAT,      1.0,   0.0 },
+   { SHAPE_DOWN,   BARS_CHAIN,     1.0,   0.0 },
+   { SHAPE_TENT,   BARS_CHAIN,     1.0,   0.0 },
+   { SHAPE_CLIFF,  BARS_SHADOW,    1.0,   0.0 },
+   { SHAPE_FLOOR,  BARS_SHADOW,    1.0,   0.0 },
+   { SHAPE_RANDOM, BARS_SHADOW,   -1.0,   0.0 },
+   { SHAPE_RANDOM, BARS_SHADOW,    1.0,  -2.0 },
+   { SHAPE_RANDOM, BARS_SHADOW,    1.0,  -2.0625 },
+   { SHAPE_RANDOM, BARS_SHADOW, 1024.0, -2048.0 },
+   { SHAPE_FLAT,   BARS_FLAT,      0.0,   0.0 },
+   { SHAPE_DOWN,   BARS_CHAIN,     1.0, -32.0 },
+};
+#define SIGN_SWEEP_SETS ((int)(sizeof(signSweepSets) / sizeof(signSweepSets[0])))
+
+typedef struct
+{
+   double real[SIGN_SWEEP_SLOTS][SIGN_SWEEP_N];
+   double open[SIGN_SWEEP_N], high[SIGN_SWEEP_N], low[SIGN_SWEEP_N];
+   double volume[SIGN_SWEEP_N], openInterest[SIGN_SWEEP_N];
+} SignSweepBars;
+static SignSweepBars signSweepBars[SIGN_SWEEP_SETS];
+static int signSweepSigns[SIGN_SWEEP_SETS]; /* the TA_IN_* signs its non-volume bars hold */
+static int signSweepRejected;
+static const char *signSweepRejectedBy[256];
+
+static void signSweepInit( void )
+{
+   unsigned int state = 0x2545F491u;
+   double volume[SIGN_SWEEP_N];
+   int d, k, i;
+
+   for( i = 0; i < SIGN_SWEEP_N; i++ )
+   {
+      state = state * 1103515245u + 12345u;
+      volume[i] = (double)((state >> 16) & 63u);
+   }
+   for( k = 0; k < SIGN_SWEEP_SLOTS; k++ )
+      for( i = 0; i < SIGN_SWEEP_N; i++ )
+      {
+         unsigned int h;
+         state = state * 1103515245u + 12345u;
+         h = (state >> 16) & 63u;
+         for( d = 0; d < SIGN_SWEEP_SETS; d++ )
+         {
+            const SignSweepSet *set = &signSweepSets[d];
+            double b;
+            switch( set->shape )
+            {
+            case SHAPE_RANDOM: b = (double)(h + 1u);                                     break;
+            case SHAPE_FLAT:   b = 8.0;                                                  break;
+            case SHAPE_DOWN:   b = (double)(SIGN_SWEEP_N - i);                           break;
+            case SHAPE_TENT:   b = (double)(i < SIGN_SWEEP_N/2 ? i + 1 : SIGN_SWEEP_N - i); break;
+            case SHAPE_FLOOR:  b = h < 8u ? 0.0 : (double)(h - 7u);                     break;
+            default:           b = ((i >> 3) & 1) ? ldexp( 1.0, -27 ) : ldexp( 1.0, 33 ); break;
+            }
+            signSweepBars[d].real[k][i] = b / 8.0 * set->scale + set->offset;
+         }
+      }
+   for( d = 0; d < SIGN_SWEEP_SETS; d++ )
+   {
+      SignSweepBars *s = &signSweepBars[d];
+      const double *c = s->real[0];
+      const double *view;
+
+      switch( signSweepSets[d].bars )
+      {
+      case BARS_SHADOW:
+         view = abstract_price_view( c, SIGN_SWEEP_N, TA_IN_PRICE_OPEN );
+         memcpy( s->open, view, sizeof(s->open) );
+         view = abstract_price_view( c, SIGN_SWEEP_N, TA_IN_PRICE_HIGH );
+         memcpy( s->high, view, sizeof(s->high) );
+         view = abstract_price_view( c, SIGN_SWEEP_N, TA_IN_PRICE_LOW );
+         memcpy( s->low, view, sizeof(s->low) );
+         break;
+      case BARS_FLAT:
+         memcpy( s->open, c, sizeof(s->open) );
+         memcpy( s->high, c, sizeof(s->high) );
+         memcpy( s->low, c, sizeof(s->low) );
+         break;
+      default:
+         for( i = 0; i < SIGN_SWEEP_N; i++ )
+         {
+            s->open[i] = c[i > 0 ? i - 1 : 0];
+            s->high[i] = s->open[i] > c[i] ? s->open[i] : c[i];
+            s->low[i]  = s->open[i] < c[i] ? s->open[i] : c[i];
+         }
+         break;
+      }
+      if( signSweepSets[d].bars == BARS_FLAT )
+         memcpy( s->volume, abstract_volume_view( c, SIGN_SWEEP_N ), sizeof(s->volume) );
+      else
+         memcpy( s->volume, volume, sizeof(s->volume) );
+      memcpy( s->openInterest, s->real[1], sizeof(s->openInterest) );
+      signSweepSigns[d] = 0;
+      for( i = 0; i < SIGN_SWEEP_N; i++ )
+      {
+         double x[SIGN_SWEEP_SLOTS + 4];
+         unsigned int j;
+         for( k = 0; k < SIGN_SWEEP_SLOTS; k++ )
+            x[k] = s->real[k][i];
+         x[k++] = s->open[i]; x[k++] = s->high[i]; x[k++] = s->low[i];
+         x[k] = s->openInterest[i];
+         for( j = 0; j < sizeof(x) / sizeof(x[0]); j++ )
+            signSweepSigns[d] |= x[j] > 0.0 ? TA_IN_POSITIVE :
+                                 x[j] < 0.0 ? TA_IN_NEGATIVE : TA_IN_ZERO;
+      }
+   }
+}
+
+/* set[i]: the series input i is fed. */
+static void signSweepCall( const TA_FuncInfo *funcInfo, const int set[], const double *opt,
+                           int ends )
+{
+   const TA_FuncHandle *handle = funcInfo->handle;
+   TA_ParamHolder *paramHolder;
+   TA_Integer outBegIdx, outNbElement;
+   unsigned int i;
+   int realSlot = 0, ok = 1;
+
+   if( TA_ParamHolderAlloc( handle, &paramHolder ) != TA_SUCCESS )
+      return;
+   for( i = 0; i < funcInfo->nbInput && ok; i++ )
+   {
+      const SignSweepBars *bars = &signSweepBars[set[i]];
+      const TA_InputParameterInfo *in;
+      TA_GetInputParameterInfo( handle, i, &in );
+      if( in->type == TA_Input_Price )
+         ok = TA_SetInputParamPricePtr( paramHolder, i,
+                 in->flags&TA_IN_PRICE_OPEN ? bars->open : NULL,
+                 in->flags&TA_IN_PRICE_HIGH ? bars->high : NULL,
+                 in->flags&TA_IN_PRICE_LOW ? bars->low : NULL,
+                 in->flags&TA_IN_PRICE_CLOSE ? bars->real[0] : NULL,
+                 in->flags&TA_IN_PRICE_VOLUME ? bars->volume : NULL,
+                 in->flags&TA_IN_PRICE_OPENINTEREST ? bars->openInterest : NULL ) == TA_SUCCESS;
+      else if( in->type == TA_Input_Real && realSlot < SIGN_SWEEP_SLOTS )
+         ok = TA_SetInputParamRealPtr( paramHolder, i, bars->real[realSlot++] ) == TA_SUCCESS;
+      else
+         ok = 0;
+   }
+   for( i = 0; i < funcInfo->nbOptInput && ok; i++ )
+   {
+      const TA_OptInputParameterInfo *oi;
+      TA_GetOptInputParameterInfo( handle, i, &oi );
+      if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
+         ok = TA_SetOptInputParamReal( paramHolder, i, opt[i] ) == TA_SUCCESS;
+      else
+         ok = TA_SetOptInputParamInteger( paramHolder, i, (TA_Integer)opt[i] ) == TA_SUCCESS;
+   }
+   for( i = 0; i < funcInfo->nbOutput && ok; i++ )
+   {
+      const TA_OutputParameterInfo *out;
+      TA_GetOutputParameterInfo( handle, i, &out );
+      if( out->type == TA_Output_Real )
+         ok = TA_SetOutputParamRealPtr( paramHolder, i, output[i] ) == TA_SUCCESS;
+      else
+         ok = TA_SetOutputParamIntegerPtr( paramHolder, i, output_int[i] ) == TA_SUCCESS;
+   }
+   if( !ok ||
+       TA_CallFunc( paramHolder, 0, SIGN_SWEEP_N-1, &outBegIdx, &outNbElement ) != TA_SUCCESS )
+   {
+      if( !ends && signSweepRejected++ < 256 )
+         signSweepRejectedBy[signSweepRejected - 1] = funcInfo->name;
+   }
+   TA_ParamHolderFree( paramHolder );
+}
+
+/* A range's suggested ends that lie inside the range, or every value of a list. */
+static unsigned int signSweepValues( const TA_OptInputParameterInfo *oi, double values[],
+                                     unsigned int max )
+{
+   unsigned int n = 0, v;
+   double end[2], lo, hi;
+
+   if( !oi->dataSet )
+      return 0;
+   switch( oi->type )
+   {
+   case TA_OptInput_RealRange:
+   case TA_OptInput_IntegerRange:
+      if( oi->type == TA_OptInput_RealRange )
+      {
+         const TA_RealRange *r = (const TA_RealRange *)oi->dataSet;
+         end[0] = r->suggested_start; end[1] = r->suggested_end; lo = r->min; hi = r->max;
+      }
+      else
+      {
+         const TA_IntegerRange *r = (const TA_IntegerRange *)oi->dataSet;
+         end[0] = r->suggested_start; end[1] = r->suggested_end; lo = r->min; hi = r->max;
+      }
+      for( v = 0; v < 2; v++ )
+         if( end[v] >= lo && end[v] <= hi )
+            values[n++] = end[v];
+      break;
+   case TA_OptInput_RealList:
+      for( v = 0; v < ((const TA_RealList *)oi->dataSet)->nbElement && n < max; v++ )
+         values[n++] = ((const TA_RealList *)oi->dataSet)->data[v].value;
+      break;
+   case TA_OptInput_IntegerList:
+      for( v = 0; v < ((const TA_IntegerList *)oi->dataSet)->nbElement && n < max; v++ )
+         values[n++] = ((const TA_IntegerList *)oi->dataSet)->data[v].value;
+      break;
+   }
+   return n;
+}
+
+static void testSignSweep( const TA_FuncInfo *funcInfo, void *opaqueData )
+{
+   double opt[SIGN_SWEEP_OPT], moved[SIGN_SWEEP_OPT], ends[2][SIGN_SWEEP_OPT];
+   int signs[SIGN_SWEEP_INPUTS], fallback[SIGN_SWEEP_INPUTS], set[SIGN_SWEEP_INPUTS];
+   unsigned int k, v, n, nbEnds = 0;
+   int d, e, fed, stuck;
+
+   if( funcInfo->nbOptInput > SIGN_SWEEP_OPT || funcInfo->nbInput > SIGN_SWEEP_INPUTS )
+   {
+      printf( "Failed: the sign sweep holds %d optional parameters and %d inputs, %s has "
+              "%u and %u\n", SIGN_SWEEP_OPT, SIGN_SWEEP_INPUTS, funcInfo->name,
+              funcInfo->nbOptInput, funcInfo->nbInput );
+      *(ErrorNumber *)opaqueData = TA_META_RIDE_SWEEP;
+      return;
+   }
+   /* An input that does not admit a series holds the first one it admits, so every
+    * call stays inside the domain while the other inputs range over theirs. */
+   for( k = 0; k < funcInfo->nbInput; k++ )
+   {
+      const TA_InputParameterInfo *in;
+      TA_GetInputParameterInfo( funcInfo->handle, k, &in );
+      signs[k] = in->flags & (TA_IN_POSITIVE | TA_IN_NEGATIVE | TA_IN_ZERO);
+      for( d = 0; d < SIGN_SWEEP_SETS && (signSweepSigns[d] & ~signs[k]); d++ ) {}
+      fallback[k] = d;
+   }
+   for( k = 0; k < funcInfo->nbOptInput; k++ )
+   {
+      const TA_OptInputParameterInfo *oi;
+      double values[2];
+      TA_GetOptInputParameterInfo( funcInfo->handle, k, &oi );
+      opt[k] = ends[0][k] = ends[1][k] = oi->defaultValue;
+      if( (oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_IntegerRange) &&
+          signSweepValues( oi, values, 2 ) == 2 )
+      {
+         ends[0][k] = values[0];
+         ends[1][k] = values[1];
+         nbEnds += values[0] != opt[k] || values[1] != opt[k];
+      }
+   }
+   for( d = 0; d < SIGN_SWEEP_SETS; d++ )
+   {
+      fed = 0;
+      stuck = 0;
+      for( k = 0; k < funcInfo->nbInput; k++ )
+      {
+         int admitted = !(signSweepSigns[d] & ~signs[k]);
+         fed |= admitted;
+         set[k] = admitted ? d : fallback[k];
+         stuck |= set[k] == SIGN_SWEEP_SETS;
+      }
+      if( !fed || stuck )
+         continue;
+      signSweepCall( funcInfo, set, opt, 0 );
+      for( k = 0; k < funcInfo->nbOptInput; k++ )
+      {
+         const TA_OptInputParameterInfo *oi;
+         double values[64];
+
+         TA_GetOptInputParameterInfo( funcInfo->handle, k, &oi );
+         n = signSweepValues( oi, values, 64 );
+         for( v = 0; v < n; v++ )
+         {
+            if( values[v] == opt[k] || (v > 0 && values[v] == values[v-1]) )
+               continue;
+            memcpy( moved, opt, sizeof(moved) );
+            moved[k] = values[v];
+            signSweepCall( funcInfo, set, moved, 0 );
+         }
+      }
+      for( e = 0; e < 2 && nbEnds > 1; e++ )
+         signSweepCall( funcInfo, set, ends[e], 1 );
+   }
+}
+
+/* The sign probes: each input in turn, the others at home, held to what its sign flags
+ * claim. A class is admitted only if no probe of it shows a symptom, and dropped only if
+ * one does. Series and parameters come from metadata alone, never from a function name. */
+#define SIGN_PROBE_N   384
+#define SIGN_PROBE_OUT 10
+/* A guarded placeholder jumps by its output's scale; a square root, the steepest output
+ * continuous at zero, moves 2^-15 of it for a bar 2^-30 of its own from zero. */
+#define SIGN_PROBE_TOL 1e-3
+
+typedef struct
+{
+   double c[SIGN_PROBE_N], o[SIGN_PROBE_N], h[SIGN_PROBE_N], l[SIGN_PROBE_N];
+   double v[SIGN_PROBE_N], oi[SIGN_PROBE_N];
+} SignProbeBars;
+
+typedef struct
+{
+   int ok, nb;
+   double out[SIGN_PROBE_OUT][SIGN_PROBE_N];
+} SignProbeOut;
+
+enum { PROBE_ZERO_ADMITTED, PROBE_OTHER_ADMITTED, PROBE_ZERO_DROPPED, PROBE_OTHER_DROPPED,
+       PROBE_STRADDLE, PROBE_STRADDLE_ADMITTED, PROBE_MIRROR_ADMITTED, PROBE_HOMOGENEOUS,
+       PROBE_AXES };
+
+static SignProbeBars signProbeHome[2][SIGN_SWEEP_SLOTS]; /* positive, and mirrored through zero */
+static SignProbeBars signProbeIn[SIGN_SWEEP_INPUTS];
+static SignProbeOut signProbeBase, signProbeAlt, signProbeA, signProbeB;
+static double signProbeScale[SIGN_PROBE_OUT];
+static int signProbeFailed, signProbeInput, signProbeDomainOff;
+static unsigned long long signProbeJudged[PROBE_AXES], signProbeLaterOutside;
+
+/* A walk in [0.5, 1) with narrow shadows: smooth enough that a relative threshold
+ * (a reversal percent) still sees legs, small enough that ACOS, ASIN, EXP and TAN
+ * stay finite. Volume peaks on odd bars, so of two adjacent bars one is a peak and
+ * one a trough, whichever way a function conditions a bar on volume. */
+static void signProbeInit( void )
+{
+   unsigned int state = 0x9E3779B9u;
+   int k, i;
+
+   for( k = 0; k < SIGN_SWEEP_SLOTS; k++ )
+   {
+      SignProbeBars *p = &signProbeHome[0][k];
+      double x = 0.75, step;
+      for( i = 0; i < SIGN_PROBE_N; i++ )
+      {
+         state = state * 1103515245u + 12345u;
+         step = (double)(2u * ((state >> 16) & 63u)) / 2048.0 - 63.0 / 2048.0;
+         x += (x + step < 0.5 || x + step >= 1.0) ? -step : step;
+         p->c[i] = x;
+         state = state * 1103515245u + 12345u;
+         p->v[i] = (double)(((state >> 16) & 31u) + 1u + (i & 1 ? 32u : 0u));
+      }
+      for( i = 0; i < SIGN_PROBE_N; i++ )
+      {
+         double c = p->c[i], o = p->c[(i+1) % SIGN_PROBE_N];
+         p->o[i] = o;
+         p->h[i] = (c > o ? c : o) + p->c[(i+2) % SIGN_PROBE_N] / 64.0;
+         p->l[i] = (c < o ? c : o) - p->c[(i+3) % SIGN_PROBE_N] / 64.0;
+      }
+   }
+   for( k = 0; k < SIGN_SWEEP_SLOTS; k++ )
+   {
+      SignProbeBars *p = &signProbeHome[0][k], *q = &signProbeHome[1][k];
+      memcpy( p->oi, signProbeHome[0][(k+1) % SIGN_SWEEP_SLOTS].c, sizeof(p->oi) );
+      for( i = 0; i < SIGN_PROBE_N; i++ )
+      {
+         q->c[i] = -p->c[i]; q->o[i] = -p->o[i]; q->oi[i] = -p->oi[i];
+         q->h[i] = -p->l[i]; q->l[i] = -p->h[i]; q->v[i] = p->v[i];
+      }
+   }
+}
+
+static void signProbeFeed( int k, int sign, int slot )
+{
+   signProbeIn[k] = signProbeHome[sign == TA_IN_NEGATIVE][slot];
+   if( !sign )
+   {
+      memset( &signProbeIn[k], 0, sizeof(signProbeIn[k]) );
+      memcpy( signProbeIn[k].v, signProbeHome[0][slot].v, sizeof(signProbeIn[k].v) );
+   }
+}
+
+static void signProbeFail( const TA_FuncInfo *funcInfo, const char *input )
+{
+   signProbeFailed++;
+   printf( "Failed [TA_%s]: %s ", funcInfo->name, input );
+}
+
+/* inside: whether the probe built every bar inside the input sign flags' domain, which
+ * the metadata ride must agree with. */
+static int signProbeCall( const TA_FuncInfo *funcInfo, SignProbeOut *r, int inside )
+{
+   const TA_FuncHandle *handle = funcInfo->handle;
+   TA_ParamHolder *paramHolder;
+   TA_Integer outBegIdx, outNbElement;
+   unsigned int i;
+   int ok = 1, j;
+
+   r->ok = 0;
+   if( TA_ParamHolderAlloc( handle, &paramHolder ) != TA_SUCCESS )
+      return 0;
+   for( i = 0; i < funcInfo->nbInput && ok; i++ )
+   {
+      const SignProbeBars *bars = &signProbeIn[i];
+      const TA_InputParameterInfo *in;
+      TA_GetInputParameterInfo( handle, i, &in );
+      if( in->type == TA_Input_Price )
+         ok = TA_SetInputParamPricePtr( paramHolder, i,
+                 in->flags&TA_IN_PRICE_OPEN ? bars->o : NULL,
+                 in->flags&TA_IN_PRICE_HIGH ? bars->h : NULL,
+                 in->flags&TA_IN_PRICE_LOW ? bars->l : NULL,
+                 in->flags&TA_IN_PRICE_CLOSE ? bars->c : NULL,
+                 in->flags&TA_IN_PRICE_VOLUME ? bars->v : NULL,
+                 in->flags&TA_IN_PRICE_OPENINTEREST ? bars->oi : NULL ) == TA_SUCCESS;
+      else
+         ok = in->type == TA_Input_Real &&
+              TA_SetInputParamRealPtr( paramHolder, i, bars->c ) == TA_SUCCESS;
+   }
+   for( i = 0; i < funcInfo->nbOutput && ok; i++ )
+   {
+      const TA_OutputParameterInfo *out;
+      TA_GetOutputParameterInfo( handle, i, &out );
+      if( out->type == TA_Output_Real )
+         ok = TA_SetOutputParamRealPtr( paramHolder, i, output[i] ) == TA_SUCCESS;
+      else
+         ok = TA_SetOutputParamIntegerPtr( paramHolder, i, output_int[i] ) == TA_SUCCESS;
+   }
+   if( ok && TA_CallFunc( paramHolder, 0, SIGN_PROBE_N-1, &outBegIdx, &outNbElement ) == TA_SUCCESS )
+   {
+      const TA_InputParameterInfo *in;
+      int judged = meta_ride_last_domain();
+
+      r->ok = 1;
+      r->nb = outNbElement;
+      for( i = 0; i < funcInfo->nbOutput; i++ )
+      {
+         const TA_OutputParameterInfo *out;
+         TA_GetOutputParameterInfo( handle, i, &out );
+         for( j = 0; j < outNbElement; j++ )
+            r->out[i][j] = out->type == TA_Output_Real ? output[i][j] : (double)output_int[i][j];
+      }
+      TA_GetInputParameterInfo( handle, (unsigned int)signProbeInput, &in );
+      if( judged != inside && signProbeDomainOff++ == 0 )
+      {
+         signProbeFail( funcInfo, in->paramName );
+         printf( "probed with bars %s its sign flags' domain, which the metadata ride "
+                 "judged %s\n", inside ? "inside" : "outside",
+                 judged < 0 ? "not at all" : judged ? "inside" : "outside" );
+      }
+      else if( judged == inside && !inside && signProbeInput > 0 )
+         signProbeLaterOutside++;
+   }
+   TA_ParamHolderFree( paramHolder );
+   return r->ok;
+}
+
+enum { PROBE_FLAT, PROBE_EXTREME };
+
+/* Bar i of input k at x: the whole bar, or only its extreme nearest zero. */
+static void signProbeBar( const TA_FuncInfo *funcInfo, int k, int home, int variant, int i,
+                          double x, int inside, SignProbeOut *r )
+{
+   SignProbeBars *b = &signProbeIn[k];
+   SignProbeBars keep = *b;
+
+   if( variant == PROBE_FLAT )
+      b->c[i] = b->o[i] = b->h[i] = b->l[i] = b->oi[i] = x;
+   else if( home == TA_IN_POSITIVE )
+      b->l[i] = x;
+   else
+      b->h[i] = x;
+   signProbeCall( funcInfo, r, inside );
+   *b = keep;
+}
+
+/* Bar i of input k straddling zero: high m + e, low -m + e, open and close e. */
+static void signProbeStraddle( const TA_FuncInfo *funcInfo, int k, int i, double m, double e,
+                               int inside, SignProbeOut *r )
+{
+   SignProbeBars *b = &signProbeIn[k];
+   SignProbeBars keep = *b;
+
+   b->h[i] = m + e;
+   b->l[i] = -m + e;
+   b->o[i] = b->c[i] = e;
+   signProbeCall( funcInfo, r, inside );
+   *b = keep;
+}
+
+/* Input k at L plus t times its home series. */
+static void signProbeLevel( const TA_FuncInfo *funcInfo, int k, int home, int slot, double L,
+                            double t, int inside, SignProbeOut *r )
+{
+   const SignProbeBars *h = &signProbeHome[home == TA_IN_NEGATIVE][slot];
+   SignProbeBars *b = &signProbeIn[k];
+   int i;
+
+   for( i = 0; i < SIGN_PROBE_N; i++ )
+   {
+      b->c[i] = L + t * h->c[i]; b->o[i] = L + t * h->o[i]; b->h[i] = L + t * h->h[i];
+      b->l[i] = L + t * h->l[i]; b->oi[i] = L + t * h->oi[i];
+   }
+   signProbeCall( funcInfo, r, inside );
+   signProbeFeed( k, home, slot );
+}
+
+static int signProbeFinite( const TA_FuncInfo *funcInfo, const SignProbeOut *r )
+{
+   unsigned int o;
+   int j;
+   for( o = 0; o < funcInfo->nbOutput; o++ )
+      for( j = 0; j < r->nb; j++ )
+         if( r->out[o][j] - r->out[o][j] != 0.0 )
+            return 0;
+   return 1;
+}
+
+/* The outputs, one bit each, where a and b differ by more than the tolerance of the
+ * larger of the two values and the output's scale; at[o]: the first such index. */
+static unsigned int signProbeApart( const TA_FuncInfo *funcInfo, const SignProbeOut *a,
+                                    const SignProbeOut *b, int at[] )
+{
+   unsigned int o, apart = 0;
+   int j;
+
+   for( o = 0; o < SIGN_PROBE_OUT; o++ )
+      at[o] = 0;
+   if( !a->ok || !b->ok || a->nb != b->nb )
+      return ~0u;
+   for( o = 0; o < funcInfo->nbOutput; o++ )
+      for( j = 0; j < a->nb; j++ )
+      {
+         double x = a->out[o][j], y = b->out[o][j], m = signProbeScale[o];
+         if( x == y || (x != x && y != y) )
+            continue;
+         if( fabs( x ) > m ) m = fabs( x );
+         if( fabs( y ) > m ) m = fabs( y );
+         if( x - x != 0.0 || y - y != 0.0 || !(fabs( x - y ) <= SIGN_PROBE_TOL * m) )
+         {
+            at[o] = j;
+            apart |= 1u << o;
+            break;
+         }
+      }
+   return apart;
+}
+
+/* 1 when the outputs in mask hold the same values in a and b. */
+static int signProbeSame( const TA_FuncInfo *funcInfo, const SignProbeOut *a,
+                          const SignProbeOut *b, unsigned int mask )
+{
+   unsigned int o;
+   int j;
+   if( !a->ok || !b->ok || a->nb != b->nb )
+      return 0;
+   for( o = 0; o < funcInfo->nbOutput; o++ )
+      for( j = 0; j < a->nb && (mask & (1u << o)); j++ )
+         if( a->out[o][j] != b->out[o][j] &&
+             (a->out[o][j] == a->out[o][j] || b->out[o][j] == b->out[o][j]) )
+            return 0;
+   return 1;
+}
+
+/* 1 when an output declaring signs holds one it does not declare, past running-sum drift. */
+static int signProbeUndeclared( const TA_FuncInfo *funcInfo, const SignProbeOut *r )
+{
+   unsigned int o;
+   int j;
+
+   for( o = 0; o < funcInfo->nbOutput && r->ok; o++ )
+   {
+      const TA_OutputParameterInfo *out;
+      int declared;
+      double slack = 0.0;
+
+      TA_GetOutputParameterInfo( funcInfo->handle, o, &out );
+      declared = out->flags & (TA_OUT_POSITIVE | TA_OUT_NEGATIVE | TA_OUT_ZERO);
+      if( !declared || (out->type == TA_Output_Integer &&
+                        (out->flags & (TA_OUT_PATTERN_BOOL | TA_OUT_PATTERN_BULL_BEAR |
+                                       TA_OUT_PATTERN_COLOR))) )
+         continue;
+      for( j = 0; j < r->nb; j++ )
+         if( r->out[o][j] - r->out[o][j] == 0.0 && fabs( r->out[o][j] ) > slack )
+            slack = fabs( r->out[o][j] );
+      slack *= 64.0 * DBL_EPSILON;
+      for( j = 0; j < r->nb; j++ )
+      {
+         double x = r->out[o][j];
+         int s = x > 0.0 ? TA_OUT_POSITIVE : x < 0.0 ? TA_OUT_NEGATIVE : x == 0.0 ? TA_OUT_ZERO : 0;
+         if( s && !(s & declared) && (x == 0.0 || fabs( x ) > slack) )
+            return 1;
+      }
+   }
+   return 0;
+}
+
+/* 1 when input k's home series doubled, volume aside, leaves each real output alike or
+ * doubled and each integer output alike. */
+static int signProbeHomogeneous( const TA_FuncInfo *funcInfo, int k, int home, int slot,
+                                 unsigned int realOut )
+{
+   SignProbeBars *b = &signProbeIn[k];
+   unsigned int o, apart;
+   int i, at[SIGN_PROBE_OUT];
+
+   for( i = 0; i < SIGN_PROBE_N; i++ )
+   {
+      b->c[i] *= 2.0; b->o[i] *= 2.0; b->h[i] *= 2.0; b->l[i] *= 2.0; b->oi[i] *= 2.0;
+   }
+   signProbeCall( funcInfo, &signProbeA, 1 );
+   signProbeFeed( k, home, slot );
+   if( !signProbeA.ok || signProbeA.nb != signProbeBase.nb )
+      return 0;
+   signProbeJudged[PROBE_HOMOGENEOUS]++;
+   if( !signProbeSame( funcInfo, &signProbeA, &signProbeBase, ~realOut ) )
+      return 0;
+   apart = signProbeApart( funcInfo, &signProbeBase, &signProbeA, at ) & realOut;
+   signProbeAlt = signProbeBase;
+   for( o = 0; o < funcInfo->nbOutput; o++ )
+      for( i = 0; i < signProbeAlt.nb; i++ )
+         signProbeAlt.out[o][i] *= 2.0;
+   return !(apart & signProbeApart( funcInfo, &signProbeAlt, &signProbeA, at ));
+}
+
+static const char *signProbeName( int sign )
+{
+   return sign == TA_IN_POSITIVE ? "positive" : "negative";
+}
+
+static unsigned int signProbeFirst( unsigned int apart )
+{
+   unsigned int o;
+   for( o = 0; o + 1 < SIGN_PROBE_OUT && !(apart & (1u << o)); o++ ) {}
+   return o;
+}
+
+static const char *signProbeOutName( const TA_FuncInfo *funcInfo, unsigned int o )
+{
+   const TA_OutputParameterInfo *out;
+   TA_GetOutputParameterInfo( funcInfo->handle, o, &out );
+   return out->paramName;
+}
+
+static void testSignProbe( const TA_FuncInfo *funcInfo, void *opaqueData )
+{
+   int signs[SIGN_SWEEP_INPUTS], home[SIGN_SWEEP_INPUTS];
+   TA_ParamHolder *paramHolder;
+   TA_Integer lookback = 0;
+   unsigned int k, o, realOut = 0;
+   int i0, j[SIGN_PROBE_OUT], baseFinite;
+   (void)opaqueData;
+
+   if( funcInfo->nbInput > SIGN_SWEEP_INPUTS || funcInfo->nbOutput > SIGN_PROBE_OUT )
+   {
+      signProbeFail( funcInfo, "" );
+      printf( "has more inputs or outputs than the sign probes hold\n" );
+      return;
+   }
+   for( k = 0; k < funcInfo->nbInput; k++ )
+   {
+      const TA_InputParameterInfo *in;
+      TA_GetInputParameterInfo( funcInfo->handle, k, &in );
+      signs[k] = in->flags & (TA_IN_POSITIVE | TA_IN_NEGATIVE | TA_IN_ZERO);
+      home[k] = (signs[k] & TA_IN_POSITIVE) ? TA_IN_POSITIVE :
+                (signs[k] & TA_IN_NEGATIVE) ? TA_IN_NEGATIVE : 0;
+      signProbeFeed( (int)k, home[k], (int)k % SIGN_SWEEP_SLOTS );
+   }
+   signProbeInput = signProbeDomainOff = 0;
+   if( !signProbeCall( funcInfo, &signProbeBase, 1 ) || signProbeBase.nb <= 0 )
+   {
+      signProbeFail( funcInfo, "" );
+      printf( "rejects or writes nothing on the sign probes' series\n" );
+      return;
+   }
+   for( o = 0; o < funcInfo->nbOutput; o++ )
+   {
+      const TA_OutputParameterInfo *out;
+      TA_GetOutputParameterInfo( funcInfo->handle, o, &out );
+      realOut |= out->type == TA_Output_Real ? 1u << o : 0u;
+      signProbeScale[o] = 0.0;
+      for( i0 = 0; i0 < signProbeBase.nb; i0++ )
+         if( fabs( signProbeBase.out[o][i0] ) > signProbeScale[o] )
+            signProbeScale[o] = fabs( signProbeBase.out[o][i0] );
+   }
+   if( TA_ParamHolderAlloc( funcInfo->handle, &paramHolder ) == TA_SUCCESS )
+   {
+      TA_GetLookback( paramHolder, &lookback );
+      TA_ParamHolderFree( paramHolder );
+   }
+   i0 = ((int)lookback + SIGN_PROBE_N - 1) / 2;
+   baseFinite = signProbeFinite( funcInfo, &signProbeBase );
+
+   for( k = 0; k < funcInfo->nbInput; k++ )
+   {
+      const TA_InputParameterInfo *in;
+      int s0 = home[k], s1 = s0 == TA_IN_POSITIVE ? TA_IN_NEGATIVE : TA_IN_POSITIVE;
+      int zeroIn = (signs[k] & TA_IN_ZERO) != 0, otherIn = (signs[k] & s1) != 0;
+      int slot = (int)k % SIGN_SWEEP_SLOTS, extreme, v, p, bar = i0, nonFiniteBar = i0;
+      int at[SIGN_PROBE_OUT], atLevel[SIGN_PROBE_OUT], barIdx = 0;
+      int zeroUndeclared = 0, zeroNonFinite = 0, barVariant = PROBE_FLAT;
+      int otherBad, otherUndeclared, otherIgnored, straddle, straddleBar = i0, zeroAt;
+      unsigned int ignoredOut = 0;
+      unsigned int otherStraddle = 0, straddleOut = 0;
+      double straddleZero = 0.0, straddleSide = 0.0, straddleE = 0.0;
+      unsigned int zeroBar = 0, zeroLevel, side, jump, barOut = 0, levelOut;
+      double t = ldexp( 1.0, -30 ), c0 = s0 == TA_IN_POSITIVE ? 0.75 : -0.75, x0, d = 0.0;
+      double barZero = 0.0, barSide = 0.0, barD = 0.0;
+      double levelZero[SIGN_PROBE_OUT], levelSide[SIGN_PROBE_OUT];
+
+      if( !s0 )
+         continue;
+      TA_GetInputParameterInfo( funcInfo->handle, k, &in );
+      extreme = in->type == TA_Input_Price &&
+                (in->flags & (s0 == TA_IN_POSITIVE ? TA_IN_PRICE_LOW : TA_IN_PRICE_HIGH));
+      straddle = in->type == TA_Input_Price && (in->flags & TA_IN_PRICE_HIGH) &&
+                 (in->flags & TA_IN_PRICE_LOW);
+      signProbeInput = (int)k;
+
+      /* A zero bar: each output must be the limit from an admitted side, and finite.
+       * One side suffices: a step at zero, such as a ceiling, is the formula's true
+       * value, and a guard that misreads the other side fails that side's own probes.
+       * An integer output's jump may be a decision at zero, the formula's true value,
+       * so it justifies refusing zero but never fails admitting it. */
+      for( v = PROBE_FLAT; v <= (extreme ? PROBE_EXTREME : PROBE_FLAT); v++ )
+         for( p = i0; p <= i0 + 1; p++ )
+         {
+            x0 = fabs( signProbeIn[k].c[p] );
+            d = ldexp( s0 == TA_IN_POSITIVE ? x0 : -x0, -30 );
+            signProbeBar( funcInfo, (int)k, s0, v, p, 0.0, zeroIn, &signProbeA );
+            signProbeBar( funcInfo, (int)k, s0, v, p, d, 1, &signProbeB );
+            jump = signProbeApart( funcInfo, &signProbeA, &signProbeB, at );
+            if( jump && otherIn )
+            {
+               signProbeBar( funcInfo, (int)k, s0, v, p, -d, 1, &signProbeAlt );
+               jump &= signProbeApart( funcInfo, &signProbeA, &signProbeAlt, j );
+            }
+            if( baseFinite && !signProbeFinite( funcInfo, &signProbeA ) && !zeroNonFinite )
+            {
+               zeroNonFinite = 1;
+               nonFiniteBar = p;
+            }
+            zeroUndeclared |= signProbeUndeclared( funcInfo, &signProbeA );
+            if( (jump & realOut) && !(zeroBar & realOut) )
+            {
+               barOut = signProbeFirst( jump & realOut );
+               barVariant = v;
+               bar = p;
+               barIdx = at[barOut];
+               barZero = signProbeA.out[barOut][barIdx];
+               barSide = signProbeB.out[barOut][barIdx];
+               barD = d;
+            }
+            zeroBar |= jump;
+         }
+
+      /* An all-zero series: an output jumping from t times the series, from every
+       * admitted side, where a flat series at c0 does not jump from c0 plus that. */
+      signProbeLevel( funcInfo, (int)k, s0, slot, 0.0, 0.0, zeroIn, &signProbeA );
+      signProbeLevel( funcInfo, (int)k, s0, slot, 0.0, t, 1, &signProbeB );
+      zeroLevel = signProbeApart( funcInfo, &signProbeA, &signProbeB, atLevel );
+      for( o = 0; o < SIGN_PROBE_OUT; o++ )
+      {
+         levelZero[o] = signProbeA.out[o][atLevel[o]];
+         levelSide[o] = signProbeB.out[o][atLevel[o]];
+      }
+      if( zeroLevel && otherIn )
+      {
+         signProbeLevel( funcInfo, (int)k, s1, slot, 0.0, t, 1, &signProbeB );
+         signProbeFeed( (int)k, s0, slot );
+         zeroLevel &= signProbeApart( funcInfo, &signProbeA, &signProbeB, j );
+      }
+      if( zeroLevel )
+      {
+         signProbeLevel( funcInfo, (int)k, s0, slot, c0, 0.0, 1, &signProbeA );
+         signProbeLevel( funcInfo, (int)k, s0, slot, c0, t, 1, &signProbeB );
+         side = signProbeApart( funcInfo, &signProbeA, &signProbeB, j );
+         zeroLevel &= side == ~0u ? 0u : ~side;
+      }
+      levelOut = signProbeFirst( zeroLevel & realOut );
+
+      if( zeroIn )
+      {
+         signProbeJudged[PROBE_ZERO_ADMITTED]++;
+         if( zeroNonFinite )
+         {
+            signProbeFail( funcInfo, in->paramName );
+            printf( "admits zero, but bar %d at zero writes NaN or Inf\n", nonFiniteBar );
+         }
+         else if( zeroBar & realOut )
+         {
+            signProbeFail( funcInfo, in->paramName );
+            printf( "admits zero, but bar %d at zero%s writes %s[%d] = %g where %g writes "
+                    "%g\n", bar, barVariant == PROBE_EXTREME ? " (its extreme nearest zero)" : "",
+                    signProbeOutName( funcInfo, barOut ), barIdx, barZero, barD, barSide );
+         }
+         else if( zeroLevel & realOut )
+         {
+            signProbeFail( funcInfo, in->paramName );
+            printf( "admits zero, but an all-zero series writes %s[%d] = %g where %g times "
+                    "a %s one writes %g, a jump no flat %s series makes\n",
+                    signProbeOutName( funcInfo, levelOut ), atLevel[levelOut], levelZero[levelOut], t,
+                    signProbeName( s0 ), levelSide[levelOut], signProbeName( s0 ) );
+         }
+      }
+      else
+      {
+         signProbeJudged[PROBE_ZERO_DROPPED]++;
+         if( !zeroBar && !zeroNonFinite && !zeroLevel && !zeroUndeclared )
+         {
+            signProbeFail( funcInfo, in->paramName );
+            printf( "declares narrower than the function behaves: no zero bar or series "
+                    "writes NaN, Inf, a jump or an undeclared output sign\n" );
+         }
+      }
+
+      /* The other sign: a bar of it, and the series mirrored through zero. */
+      otherBad = otherUndeclared = 0;
+      for( p = i0; p <= i0 + 1; p++ )
+      {
+         signProbeBar( funcInfo, (int)k, s0, PROBE_FLAT, p, -signProbeIn[k].c[p], otherIn,
+                       &signProbeA );
+         otherBad |= baseFinite && !signProbeFinite( funcInfo, &signProbeA );
+         otherUndeclared |= signProbeUndeclared( funcInfo, &signProbeA );
+      }
+      signProbeFeed( (int)k, s1, slot );
+      signProbeCall( funcInfo, &signProbeB, otherIn );
+      otherBad |= baseFinite && !signProbeFinite( funcInfo, &signProbeB );
+      otherUndeclared |= signProbeUndeclared( funcInfo, &signProbeB );
+
+      /* A guard that ignores the other sign: two mirrored series alike where the two
+       * they mirror differ. Refused, every output must be alike; admitted, every real
+       * output that tells the two mirrored series apart, since one output may be a
+       * positive or negative part (a pattern, an upside deviation) and stay alike. */
+      signProbeFeed( (int)k, s1, (slot + 1) % SIGN_SWEEP_SLOTS );
+      signProbeCall( funcInfo, &signProbeA, otherIn );
+      signProbeFeed( (int)k, s0, (slot + 1) % SIGN_SWEEP_SLOTS );
+      signProbeCall( funcInfo, &signProbeAlt, 1 );
+      otherIgnored = 0;
+      ignoredOut = 0;
+      if( !otherIn )
+         otherIgnored = signProbeSame( funcInfo, &signProbeA, &signProbeB, ~0u ) &&
+                        !signProbeSame( funcInfo, &signProbeAlt, &signProbeBase, ~0u );
+      else
+      {
+         unsigned int judged = 0;
+         for( o = 0; o < funcInfo->nbOutput; o++ )
+            if( (realOut & (1u << o)) &&
+                !signProbeSame( funcInfo, &signProbeAlt, &signProbeBase, 1u << o ) )
+               judged |= 1u << o;
+         if( judged )
+         {
+            signProbeJudged[PROBE_MIRROR_ADMITTED]++;
+            otherIgnored = signProbeSame( funcInfo, &signProbeA, &signProbeB, judged );
+            ignoredOut = signProbeFirst( judged );
+         }
+      }
+
+      /* A bar whose high and low cancel: a real output jumping from the same bar
+       * shifted 2^-30 either way. */
+      signProbeFeed( (int)k, s0, slot );
+      zeroAt = (in->flags & (TA_IN_PRICE_OPEN | TA_IN_PRICE_CLOSE)) != 0;
+      for( p = i0; p <= i0 + 1 && straddle && !(otherIn && zeroAt && !zeroIn) && !otherStraddle;
+           p++ )
+      {
+         double m = fabs( signProbeIn[k].c[p] ), e = ldexp( m, -30 );
+         signProbeStraddle( funcInfo, (int)k, p, m, 0.0, otherIn, &signProbeA );
+         signProbeStraddle( funcInfo, (int)k, p, m, e, otherIn, &signProbeAlt );
+         otherStraddle = signProbeApart( funcInfo, &signProbeA, &signProbeAlt, at ) & realOut;
+         straddleSide = 0.0;
+         if( otherStraddle )
+         {
+            signProbeStraddle( funcInfo, (int)k, p, m, -e, otherIn, &signProbeB );
+            otherStraddle &= signProbeApart( funcInfo, &signProbeA, &signProbeB, j );
+            if( otherStraddle )
+            {
+               straddleOut = signProbeFirst( otherStraddle );
+               straddleSide = signProbeAlt.out[straddleOut][at[straddleOut]];
+            }
+         }
+         straddleBar = p;
+         straddleE = e;
+         if( otherStraddle )
+            straddleZero = signProbeA.out[straddleOut][at[straddleOut]];
+         if( otherIn )
+            signProbeJudged[PROBE_STRADDLE_ADMITTED]++;
+      }
+
+      if( otherIn )
+      {
+         signProbeJudged[PROBE_OTHER_ADMITTED]++;
+         if( otherBad || otherUndeclared || otherIgnored || otherStraddle )
+         {
+            signProbeFail( funcInfo, in->paramName );
+            printf( "admits %s, but ", signProbeName( s1 ) );
+         }
+         if( otherBad )
+            printf( "a %s bar or series writes NaN or Inf\n", signProbeName( s1 ) );
+         else if( otherUndeclared )
+            printf( "a %s bar or series writes an undeclared output sign\n",
+                    signProbeName( s1 ) );
+         else if( otherIgnored )
+            printf( "two different %s series write the same real outputs (first: %s)\n",
+                    signProbeName( s1 ), signProbeOutName( funcInfo, ignoredOut ) );
+         else if( otherStraddle )
+         {
+            signProbeJudged[PROBE_STRADDLE]++;
+            printf( "bar %d with its high and low cancelling writes %s[%d] = %g where it "
+                    "shifted by %g writes %g\n", straddleBar,
+                    signProbeOutName( funcInfo, straddleOut ), at[straddleOut], straddleZero,
+                    straddleE, straddleSide );
+         }
+      }
+      else
+      {
+         signProbeJudged[PROBE_OTHER_DROPPED]++;
+         /* A series reaches the other sign only through zero, so a refused zero
+          * with a symptom refuses what lies past it, when each output is a level or
+          * a ratio of the input: a reciprocal's far side is its own branch. */
+         if( !otherBad && !otherUndeclared && !otherIgnored &&
+             !(!zeroIn && (zeroBar || zeroNonFinite || zeroLevel) &&
+               signProbeHomogeneous( funcInfo, (int)k, s0, slot, realOut )) )
+         {
+            if( otherStraddle )
+               signProbeJudged[PROBE_STRADDLE]++;
+            else
+            {
+               signProbeFail( funcInfo, in->paramName );
+               printf( "declares narrower than the function behaves: no %s bar or series "
+                       "writes NaN, Inf, an undeclared output sign or a jump, or is ignored\n",
+                       signProbeName( s1 ) );
+            }
+         }
+      }
+      signProbeFeed( (int)k, s0, slot );
+   }
+}
+
+static ErrorNumber test_sign_probe( void )
+{
+   static const char *const axis[] = { "an input admitting zero", "an input admitting both signs",
+                                       "an input refusing zero", "an input refusing a sign",
+                                       "a bar straddling zero",
+                                       "an admitted sign on a straddling bar",
+                                       "an admitted sign on two mirrored series",
+                                       "a refused sign past a pole" };
+   unsigned int a;
+
+   signProbeInit();
+   signProbeFailed = 0;
+   signProbeLaterOutside = 0;
+   memset( signProbeJudged, 0, sizeof(signProbeJudged) );
+   meta_ride_probe( 1 );
+   TA_ForEachFunc( testSignProbe, NULL );
+   meta_ride_probe( 0 );
+   if( signProbeFailed )
+      return TA_SIGN_PROBE;
+   for( a = 0; a < sizeof(axis) / sizeof(axis[0]); a++ )
+      if( signProbeJudged[a] == 0 )
+      {
+         printf( "Failed: the sign probes judged no case of %s\n", axis[a] );
+         return TA_SIGN_PROBE_VACUOUS;
+      }
+   if( signProbeLaterOutside == 0 )
+   {
+      printf( "Failed: the sign probes fed no input after the first a bar outside its domain\n" );
+      return TA_SIGN_PROBE_VACUOUS;
+   }
+   return TA_TEST_PASS;
 }
 
 static ErrorNumber test_default_calls(void)
@@ -3462,43 +5937,64 @@ static ErrorNumber test_default_calls(void)
        inputRandDblEpsilon_int[i] = sign?1:-1;
    }
 
-   if( doExtensiveProfiling )
+   g_positiveInputZero = g_everyInputNegative = 0;
+   TA_ForEachFunc( testDefault, &errNumber );
+   if( errNumber == TA_TEST_PASS && (g_positiveInputZero == 0 || g_everyInputNegative == 0) )
    {
-		   printf( "\n[PROFILING START]\n" );
+      printf( "Failed: %d function(s) have an input that does not admit negative values, "
+              "%d have none; the TA_FUNC_FLG_POSITIVE_INPUT check needs both\n",
+              g_positiveInputZero, g_everyInputNegative );
+      errNumber = TA_ABS_TST_FAIL_POSITIVE_INPUT_VACUOUS;
    }
 
-   TA_ForEachFunc( testDefault, &errNumber );
-
-   if( doExtensiveProfiling )
+   if( errNumber == TA_TEST_PASS )
    {
-		   printf( "[PROFILING END]\n" );
+      signSweepInit();
+      signSweepRejected = 0;
+      meta_ride_sweep( 1 );
+      TA_ForEachFunc( testSignSweep, &errNumber );
+      meta_ride_sweep( 0 );
+      if( signSweepRejected > SIGN_SWEEP_REJECT_CEILING )
+      {
+         int r;
+         printf( "Failed: the sign sweep had %d call(s) rejected, at most %d may be:",
+                 signSweepRejected, SIGN_SWEEP_REJECT_CEILING );
+         for( r = 0; r < signSweepRejected && r < 256; r++ )
+            printf( " TA_%s", signSweepRejectedBy[r] );
+         printf( "\n" );
+         errNumber = TA_META_RIDE_SWEEP;
+      }
+      if( errNumber == TA_TEST_PASS )
+         errNumber = meta_ride_sweep_verdict();
    }
 
    /* Every multi-output function must reject output-buffer aliasing (issue #108). */
    if( errNumber == TA_TEST_PASS )
+   {
+      outputAliasEmptyNbChecked = 0;
       TA_ForEachFunc( testOutputAlias, &errNumber );
+      if( errNumber == TA_TEST_PASS && outputAliasEmptyNbChecked < 40 )
+      {
+         printf( "Failed: output alias gate asked %d pair(s) over a range that "
+                 "produces no values\n", outputAliasEmptyNbChecked );
+         errNumber = TA_ABS_TST_FAIL_OUTPUT_ALIAS_VACUOUS;
+      }
+   }
 
-   /* Every function must bound startIdx/endIdx by TA_MAX_INDEX (issue #180). */
+   /* Every function must bound startIdx/endIdx by TA_INDEX_MAX (issue #180). */
    if( errNumber == TA_TEST_PASS )
    {
       indexRangeNbFuncs = indexRangeNbChecked = 0;
       indexRangeNbAccept = indexRangeNbNoProbe = 0;
+      indexRangeNbRangeKept = 0;
       TA_ForEachFunc( testIndexRange, &errNumber );
-      if( errNumber == TA_TEST_PASS )
-         printf( "  Index range (#180): %d case(s) over %d function(s); the "
-                 "startIdx boundary is checked for all, the endIdx boundary for "
-                 "%d (the other %d expose no optional parameter the prologue is "
-                 "certain to reject)\n",
-                 indexRangeNbChecked, indexRangeNbFuncs, indexRangeNbAccept,
-                 indexRangeNbNoProbe );
-
       /* Exact accounting rather than a round floor. Every function runs the six
        * always-applicable rows, and the boundary-accept row either ran or was
        * counted as unprobeable — so these two identities pin the whole table.
        * A single "at least N cases" floor would not: the six rejection rows
        * alone satisfy it, and the boundary-accept half could vanish unnoticed.
        * That half is precisely what catches a `>=` off-by-one. */
-      if( errNumber == TA_TEST_PASS && indexRangeNbFuncs < 150 )
+      if( errNumber == TA_TEST_PASS && indexRangeNbFuncs < 200 )
       {
          printf( "Failed: index-range gate saw only %d function(s)\n",
                  indexRangeNbFuncs );
@@ -3511,6 +6007,13 @@ static ErrorNumber test_default_calls(void)
          printf( "Failed: index-range accounting (%d cases, %d funcs, %d accept, "
                  "%d unprobeable)\n", indexRangeNbChecked, indexRangeNbFuncs,
                  indexRangeNbAccept, indexRangeNbNoProbe );
+         errNumber = TA_ABS_TST_FAIL_INDEX_RANGE;
+      }
+      /* Every row is a rejection, so every row's range pair was judged. */
+      if( errNumber == TA_TEST_PASS && indexRangeNbRangeKept != indexRangeNbChecked )
+      {
+         printf( "Failed: index-range gate judged the range pair of %ld of %d rows\n",
+                 indexRangeNbRangeKept, indexRangeNbChecked );
          errNumber = TA_ABS_TST_FAIL_INDEX_RANGE;
       }
    }
@@ -3529,9 +6032,43 @@ static ErrorNumber test_default_calls(void)
                  ioAliasNbChecked );
          errNumber = TA_ABS_TST_FAIL_INPLACE_ALIAS_VACUOUS;
       }
-      if( errNumber == TA_TEST_PASS )
-         printf( "In-place alias gate: %d (input,output) pairs bitwise-verified\n",
-                 ioAliasNbChecked );
+   }
+   if( errNumber == TA_TEST_PASS )
+   {
+      ioAliasEvFuncs = ioAliasEvPairs[0] = ioAliasEvPairs[1] = 0;
+      TA_ForEachFunc( testInPlaceAliasEmaVariation, &errNumber );
+      if( errNumber == TA_TEST_PASS && (ioAliasEvFuncs == 0
+          || ioAliasEvPairs[0] < ioAliasEvFuncs || ioAliasEvPairs[1] < ioAliasEvFuncs) )
+      {
+         printf( "Failed: in-place alias gate under FIRST_BAR_SEED vacuous (%d function(s), "
+                 "%d pair(s) from 0, %d from past the lookback)\n",
+                 ioAliasEvFuncs, ioAliasEvPairs[0], ioAliasEvPairs[1] );
+         errNumber = TA_ABS_TST_FAIL_INPLACE_ALIAS_VACUOUS;
+      }
+   }
+
+   /* Reuses the series the in-place sweep built just above. */
+   if( errNumber == TA_TEST_PASS )
+   {
+      int nbFunc = 0;
+      firstBarNbCompared = firstBarNbLive = firstBarNbAuto[0] = firstBarNbAuto[1] = 0;
+      TA_ForEachFunc( testNoBarBeforeTheFirst, &errNumber );
+      TA_ForEachFunc( countFunctions, &nbFunc );
+      if( errNumber == TA_TEST_PASS &&
+          ( firstBarNbCompared != nbFunc || firstBarNbLive * 2 <= firstBarNbCompared ) )
+      {
+         printf( "Failed: the first-bar sweep compared %d of %d function(s), and the "
+                 "control of one more overwritten bar changed %d of them\n",
+                 firstBarNbCompared, nbFunc, firstBarNbLive );
+         errNumber = TA_ABS_TST_FAIL_FIRST_BAR_VACUOUS;
+      }
+      if( errNumber == TA_TEST_PASS &&
+          ( firstBarNbAuto[0] < FIRST_BAR_MIN_AUTO || firstBarNbAuto[1] < FIRST_BAR_MIN_AUTO ) )
+      {
+         printf( "Failed: the first-bar sweep compared only %d and %d function(s) under the "
+                 "Auto levels that lengthened the lookback\n", firstBarNbAuto[0], firstBarNbAuto[1] );
+         errNumber = TA_ABS_TST_FAIL_FIRST_BAR_VACUOUS;
+      }
    }
 
    /* The ParamHolder error contract -- the refusals, not the successes (#164). */
@@ -3539,238 +6076,99 @@ static ErrorNumber test_default_calls(void)
    {
       g_holderTypeErr = g_holderIndexErr = g_holderNullErr = 0;
       g_holderInputErr = g_holderOutputErr = g_holderPriceNullErr = 0;
+      g_holderFuncErr = g_holderFuncBadParam = g_holderForgedErr = 0;
       TA_ForEachFunc( testHolderErrorContract, &errNumber );
 
-      /* Each class must have been reached. Every function contributes to every
-       * one of these, so a zero means the sweep stopped building cases, not
-       * that the corpus lacks them. */
+      /* Each class must have been reached. The corpus reaches every one, so a
+       * zero means the sweep stopped building cases. */
       if( errNumber == TA_TEST_PASS &&
           ( g_holderTypeErr == 0 || g_holderIndexErr == 0 || g_holderNullErr == 0 ||
             g_holderInputErr == 0 || g_holderOutputErr == 0 ||
-            g_holderPriceNullErr == 0 ) )
+            g_holderPriceNullErr == 0 || g_holderFuncErr == 0 ||
+            g_holderFuncBadParam == 0 || g_holderForgedErr == 0 ) )
       {
          printf( "Failed: ParamHolder error-contract gate vacuous "
-                 "(type=%lld index=%lld null=%lld priceNull=%lld input=%lld output=%lld)\n",
+                 "(type=%lld index=%lld null=%lld priceNull=%lld input=%lld output=%lld "
+                 "func=%lld funcBadParam=%lld forged=%lld)\n",
                  g_holderTypeErr, g_holderIndexErr, g_holderNullErr,
-                 g_holderPriceNullErr, g_holderInputErr, g_holderOutputErr );
+                 g_holderPriceNullErr, g_holderInputErr, g_holderOutputErr,
+                 g_holderFuncErr, g_holderFuncBadParam, g_holderForgedErr );
          errNumber = TA_ABS_TST_FAIL_HOLDER_CONTRACT_VACUOUS;
       }
-      if( errNumber == TA_TEST_PASS )
-         printf( "ParamHolder error contract: %lld refusals asserted "
-                 "(%lld wrong-type, %lld bad-index, %lld NULL, %lld NULL price "
-                 "component, %lld unbound-input, %lld unbound-output)\n",
-                 g_holderTypeErr + g_holderIndexErr + g_holderNullErr +
-                 g_holderPriceNullErr + g_holderInputErr + g_holderOutputErr,
-                 g_holderTypeErr, g_holderIndexErr, g_holderNullErr,
-                 g_holderPriceNullErr, g_holderInputErr, g_holderOutputErr );
+   }
+
+   /* The lookups and the tables, each misuse with its own code. */
+   if( errNumber == TA_TEST_PASS )
+   {
+      TA_StringTable *groups = NULL;
+      TA_StringTable *funcs = NULL;
+      const TA_FuncHandle *noHandle = NULL;
+      TA_StringTable notATable;
+
+      notATable.size = 0;
+      notATable.string = NULL;
+      notATable.hiddenData = NULL;
+
+      if( TA_GroupTableAlloc( &groups ) != TA_SUCCESS || groups->size == 0 ||
+          TA_FuncTableAlloc( "No Such Group", &funcs ) != TA_GROUP_NOT_FOUND ||
+          TA_GetFuncHandle( "NO_SUCH_FUNC", &noHandle ) != TA_FUNC_NOT_FOUND ||
+          TA_FuncTableAlloc( groups->string[0], &funcs ) != TA_SUCCESS ||
+          TA_FuncTableFree( &notATable ) != TA_BAD_OBJECT ||
+          TA_GroupTableFree( &notATable ) != TA_BAD_OBJECT ||
+          TA_FuncTableFree( groups ) != TA_BAD_OBJECT ||
+          TA_GroupTableFree( funcs ) != TA_BAD_OBJECT ||
+          TA_FuncTableFree( funcs ) != TA_SUCCESS ||
+          TA_GroupTableFree( groups ) != TA_SUCCESS )
+      {
+         printf( "Failed: a table or lookup misuse did not answer its code\n" );
+         errNumber = TA_ABS_TST_FAIL_HOLDER_CONTRACT;
+      }
+   }
+
+   /* A handle the layer did not give out, an absent one, and an index that
+    * names no parameter. */
+   if( errNumber == TA_TEST_PASS )
+   {
+      static const long long notAHandle[16];
+      const TA_FuncHandle *forged = (const TA_FuncHandle *)notAHandle;
+      const TA_FuncHandle *sma = NULL;
+      const TA_FuncInfo *info = NULL;
+      const TA_FuncInfo *noInfo = NULL;
+      const TA_InputParameterInfo *inInfo = NULL;
+      const TA_OptInputParameterInfo *optInfo = NULL;
+      const TA_OutputParameterInfo *outInfo = NULL;
+      TA_ParamHolder *holder = NULL;
+      const char *attributes = NULL;
+
+      if( TA_GetFuncHandle( "SMA", &sma ) != TA_SUCCESS ||
+          TA_GetFuncInfo( sma, &info ) != TA_SUCCESS ||
+          TA_GetFuncAttributes( sma, &attributes ) != TA_SUCCESS || !attributes ||
+          strcmp( attributes, "{}" ) != 0 ||
+          TA_GetFuncAttributes( forged, &attributes ) != TA_INVALID_HANDLE || attributes != NULL ||
+          TA_GetFuncAttributes( NULL, &attributes ) != TA_BAD_PARAM ||
+          TA_GetFuncAttributes( sma, NULL ) != TA_BAD_PARAM ||
+          TA_GetFuncInfo( forged, &noInfo ) != TA_INVALID_HANDLE ||
+          TA_GetInputParameterInfo( forged, 0, &inInfo ) != TA_INVALID_HANDLE ||
+          TA_GetOptInputParameterInfo( forged, 0, &optInfo ) != TA_INVALID_HANDLE ||
+          TA_GetOutputParameterInfo( forged, 0, &outInfo ) != TA_INVALID_HANDLE ||
+          TA_ParamHolderAlloc( forged, &holder ) != TA_INVALID_HANDLE || holder != NULL ||
+          TA_GetFuncInfo( NULL, &noInfo ) != TA_BAD_PARAM ||
+          TA_ParamHolderAlloc( NULL, &holder ) != TA_BAD_PARAM ||
+          TA_GetInputParameterInfo( sma, info->nbInput, &inInfo ) != TA_BAD_PARAM ||
+          TA_GetOptInputParameterInfo( sma, info->nbOptInput, &optInfo ) != TA_BAD_PARAM ||
+          TA_GetOutputParameterInfo( sma, info->nbOutput, &outInfo ) != TA_BAD_PARAM )
+      {
+         printf( "Failed: a handle or parameter-index misuse did not answer its code\n" );
+         errNumber = TA_ABS_TST_FAIL_HOLDER_CONTRACT;
+      }
    }
 
    /* A rejected SETTER leaves the holder as it found it (#266). */
    if( errNumber == TA_TEST_PASS )
       errNumber = testHolderStaysReusable();
 
+   if( errNumber == TA_TEST_PASS )
+      errNumber = test_sign_probe();
+
    return errNumber;
-}
-
-static ErrorNumber callAndProfile( const char *funcName, ProfilingType type )
-{
-   TA_ParamHolder *paramHolder;
-   const TA_FuncHandle *handle;
-   const TA_FuncInfo *funcInfo;
-   const TA_InputParameterInfo *inputInfo;
-   const TA_OutputParameterInfo *outputInfo;
-
-   TA_RetCode retCode;
-   int h, i, j, k;
-   int outBegIdx, outNbElement;
-
-   /* Variables to control iteration and corresponding input size */
-   int nbInnerLoop, nbOuterLoop;
-   int stepSize;
-   int inputSize;
-
-   /* Variables measuring the execution time */
-#ifdef WIN32
-   LARGE_INTEGER startClock;
-   LARGE_INTEGER endClock;
-#else
-   clock_t startClock;
-   clock_t endClock;
-#endif
-   double clockDelta;
-   int nbProfiledCallLocal;
-   double timeInProfiledCallLocal;
-   double worstProfiledCallLocal;
-
-   nbProfiledCallLocal = 0;
-   timeInProfiledCallLocal = 0.0;
-   worstProfiledCallLocal = 0.0;
-   nbInnerLoop = nbOuterLoop = stepSize = inputSize = 0;
-
-   switch( type )
-   {
-   case PROFILING_10000:
-	   nbInnerLoop = 1;
-	   nbOuterLoop = 100;
-	   stepSize = 10000;
-	   inputSize = 10000;
-	   break;
-   case PROFILING_8000:
-	   nbInnerLoop = 2;
-	   nbOuterLoop = 50;
-	   stepSize = 2000;
-	   inputSize = 8000;
-       break;
-   case PROFILING_5000:
-	   nbInnerLoop = 2;
-	   nbOuterLoop = 50;
-	   stepSize = 5000;
-	   inputSize = 5000;
-	   break;
-   case PROFILING_2000:
-	   nbInnerLoop = 5;
-	   nbOuterLoop = 20;
-	   stepSize = 2000;
-	   inputSize = 2000;
-	   break;
-   case PROFILING_1000:
-	   nbInnerLoop = 10;
-	   nbOuterLoop = 10;
-	   stepSize = 1000;
-	   inputSize = 1000;
-	   break;
-   case PROFILING_500:
-	   nbInnerLoop = 20;
-	   nbOuterLoop = 5;
-	   stepSize = 500;
-	   inputSize = 500;
-	   break;
-   case PROFILING_100:
-	   nbInnerLoop = 100;
-	   nbOuterLoop = 1;
-	   stepSize = 100;
-	   inputSize = 100;
-	   break;
-   }
-
-   retCode = TA_GetFuncHandle( funcName, &handle );
-   if( retCode != TA_SUCCESS )
-   {
-      printf( "Can't get the function handle [%d]\n", retCode );
-      return TA_ABS_TST_FAIL_GETFUNCHANDLE;
-   }
-
-   retCode = TA_ParamHolderAlloc( handle, &paramHolder );
-   if( retCode != TA_SUCCESS )
-   {
-      printf( "Can't allocate the param holder [%d]\n", retCode );
-      return TA_ABS_TST_FAIL_PARAMHOLDERALLOC;
-   }
-
-   TA_GetFuncInfo( handle, &funcInfo );
-
-   for( i=0; i < (int)funcInfo->nbOutput; i++ )
-   {
-      TA_GetOutputParameterInfo( handle, i, &outputInfo );
-	  switch(outputInfo->type)
-	  {
-	  case TA_Output_Real:
-	     TA_SetOutputParamRealPtr(paramHolder,i,&output[i][0]);
-         for( j=0; j < 2000; j++ )
-            output[i][j] = TA_REAL_MIN;
-		 break;
-	  case TA_Output_Integer:
-	     TA_SetOutputParamIntegerPtr(paramHolder,i,&output_int[i][0]);
-         for( j=0; j < 2000; j++ )
-            output_int[i][j] = TA_INTEGER_MIN;
-		 break;
-	  }
-   }
-
-   for( h=0; h < 2; h++ )
-   {
-   for( i=0; i < nbOuterLoop; i++ )
-   {
-	   for( j=0; j < nbInnerLoop; j++ )
-	   {
-		   /* Prepare input. */
-		   for( k=0; k < (int)funcInfo->nbInput; k++ )
-		   {
-			  TA_GetInputParameterInfo( handle, k, &inputInfo );
-			  switch(inputInfo->type)
-			  {
-			  case TA_Input_Price:
-				 TA_SetInputParamPricePtr( paramHolder, k,
-					 inputInfo->flags&TA_IN_PRICE_OPEN?&gDataOpen[j*stepSize]:NULL,
-					 inputInfo->flags&TA_IN_PRICE_HIGH?&gDataHigh[j*stepSize]:NULL,
-					 inputInfo->flags&TA_IN_PRICE_LOW?&gDataLow[j*stepSize]:NULL,
-					 inputInfo->flags&TA_IN_PRICE_CLOSE?&gDataClose[j*stepSize]:NULL,
-					 inputInfo->flags&TA_IN_PRICE_VOLUME?&gDataClose[j*stepSize]:NULL, NULL );
-				 break;
-			  case TA_Input_Real:
-				 TA_SetInputParamRealPtr( paramHolder, k, &gDataClose[j*stepSize] );
-				 break;
-			  case TA_Input_Integer:
-				 printf( "\nError: Integer input not yet supported for profiling.\n" );
-				 return TA_ABS_TST_FAIL_CALLFUNC_1;
-			  }
-		   }
-
-           #ifdef WIN32
-              QueryPerformanceCounter(&startClock);
-           #else
-              startClock = clock();
-           #endif
-
-		   /* Do the function call. */
-		   retCode = TA_CallFunc(paramHolder,0,inputSize-1,&outBegIdx,&outNbElement);
-		   if( retCode != TA_SUCCESS )
-		   {
-		      printf( "TA_CallFunc() failed zero data test [%d]\n", retCode );
-		      TA_ParamHolderFree( paramHolder );
-		      return TA_ABS_TST_FAIL_CALLFUNC_1;
-		   }
-
-		   #ifdef WIN32
-			   QueryPerformanceCounter(&endClock);
-			   clockDelta = (double)((__int64)endClock.QuadPart - (__int64) startClock.QuadPart);
-		   #else
-			   endClock = clock();
-			   clockDelta = (double)(endClock - startClock);
-		   #endif
-
-		   /* Setup global profiling info. */
-		   if( clockDelta <= 0 )
-		   {
-			   printf( "Error: Insufficient timer precision to perform benchmarking on this platform.\n" );
-			   return TA_ABS_TST_FAIL_CALLFUNC_1;
-		   }
-		   else
-		   {
-			   if( clockDelta > worstProfiledCall )
-			      worstProfiledCall = clockDelta;
-			   timeInProfiledCall += clockDelta;
-			   nbProfiledCall++;
-		   }
-
-		   /* Setup local profiling info for this particular function. */
-		   if( clockDelta > worstProfiledCallLocal )
-			   worstProfiledCallLocal = clockDelta;
-		   timeInProfiledCallLocal += clockDelta;
-		   nbProfiledCallLocal++;
-	   }
-   }
-   }
-
-   /* Output statistic (remove worst call, average the others. */
-   printf( "%g ", (timeInProfiledCallLocal-worstProfiledCallLocal)/(double)(nbProfiledCallLocal-1));
-
-   retCode = TA_ParamHolderFree( paramHolder );
-   if( retCode != TA_SUCCESS )
-   {
-      printf( "TA_ParamHolderFree failed [%d]\n", retCode );
-      return TA_ABS_TST_FAIL_PARAMHOLDERFREE;
-   }
-
-   return TA_TEST_PASS;
 }

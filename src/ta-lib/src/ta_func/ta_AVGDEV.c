@@ -47,12 +47,15 @@
  *  Initial  Name/description
  *  -------------------------------------------------------------------
  *  AB       Anatoliy Belsky
+ *  MF       Mario Fortier
+ *  CC       Claude Code (AI assistant)
  *
  * Change history:
  *
  *  MMDDYY BY     Description
  *  -------------------------------------------------------------------
  *  090812 AB     Initial Version
+ *  111726 MF,CC  Bind the window mean once per bar, before the deviation loop.
  */
 
 TA_LIB_API int TA_AVGDEV_Lookback( int optInTimePeriod )
@@ -62,6 +65,15 @@ TA_LIB_API int TA_AVGDEV_Lookback( int optInTimePeriod )
    else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
       return -1;
    return optInTimePeriod - 1;
+}
+
+TA_LIB_API int TA_AVGDEV_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_AVGDEV_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_AVGDEV( int    startIdx,
@@ -76,9 +88,9 @@ TA_LIB_API TA_RetCode TA_AVGDEV( int    startIdx,
    int outIdx;
    int lookback;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -111,6 +123,7 @@ TA_LIB_API TA_RetCode TA_AVGDEV( int    startIdx,
    while( today <= endIdx )
    {
       double todaySum;
+      double todayMean;
       double todayDev;
       int i;
       todaySum = 0.0;
@@ -118,10 +131,11 @@ TA_LIB_API TA_RetCode TA_AVGDEV( int    startIdx,
       {
          todaySum += inReal[today - i];
       }
+      todayMean = todaySum / optInTimePeriod;
       todayDev = 0.0;
       for( i = 0; i < optInTimePeriod; i += 1 )
       {
-         todayDev += fabs(inReal[today - i] - todaySum / optInTimePeriod);
+         todayDev += fabs(inReal[today - i] - todayMean);
       }
       outReal[outIdx] = todayDev / optInTimePeriod;
       outIdx += 1;
@@ -143,9 +157,9 @@ TA_RetCode TA_S_AVGDEV( int    startIdx,
    int outIdx;
    int lookback;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -176,6 +190,7 @@ TA_RetCode TA_S_AVGDEV( int    startIdx,
    while( today <= endIdx )
    {
       double todaySum;
+      double todayMean;
       double todayDev;
       int i;
       todaySum = 0.0;
@@ -183,10 +198,11 @@ TA_RetCode TA_S_AVGDEV( int    startIdx,
       {
          todaySum += (double)inReal[today - i];
       }
+      todayMean = todaySum / optInTimePeriod;
       todayDev = 0.0;
       for( i = 0; i < optInTimePeriod; i += 1 )
       {
-         todayDev += fabs((double)inReal[today - i] - todaySum / optInTimePeriod);
+         todayDev += fabs((double)inReal[today - i] - todayMean);
       }
       outReal[outIdx] = todayDev / optInTimePeriod;
       outIdx += 1;
@@ -199,15 +215,15 @@ TA_RetCode TA_S_AVGDEV( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_AVGDEV_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_AVGDEV_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_AVGDEV_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    int winPos_i;
    int winCap_i;
    double *win_i_inReal;
-   double *winMirror_i_inReal;
 };
 
 /* Private function, not in public API. */
@@ -215,7 +231,6 @@ static void TA_AVGDEV_ReleaseImpl( struct TA_AVGDEV_Stream *sp )
 {
    if( !sp ) return;
    if( sp->win_i_inReal ) TA_Free( sp->win_i_inReal );
-   if( sp->winMirror_i_inReal ) TA_Free( sp->winMirror_i_inReal );
    TA_Free( sp );
 }
 
@@ -223,6 +238,7 @@ static void TA_AVGDEV_ReleaseImpl( struct TA_AVGDEV_Stream *sp )
 static void TA_AVGDEV_StepImpl( struct TA_AVGDEV_Stream *sp, double inReal, double *outReal )
 {
    double todaySum;
+   double todayMean;
    double todayDev;
    int i;
 
@@ -232,12 +248,14 @@ static void TA_AVGDEV_StepImpl( struct TA_AVGDEV_Stream *sp, double inReal, doub
    {
       todaySum += sp->win_i_inReal[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i];
    }
+   todayMean = todaySum / sp->optInTimePeriod;
    todayDev = 0.0;
    for( i = 0; i < sp->optInTimePeriod; i += 1 )
    {
-      todayDev += fabs(sp->win_i_inReal[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i] - todaySum / sp->optInTimePeriod);
+      todayDev += fabs(sp->win_i_inReal[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i] - todayMean);
    }
    *outReal= todayDev / sp->optInTimePeriod;
+   sp->cur_outReal = *outReal;
    sp->winPos_i = sp->winPos_i + 1;
    if( sp->winPos_i >= sp->winCap_i )
    {
@@ -245,33 +263,12 @@ static void TA_AVGDEV_StepImpl( struct TA_AVGDEV_Stream *sp, double inReal, doub
    }
 }
 
-static TA_RetCode TA_AVGDEV_OpenImpl( struct TA_AVGDEV_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_AVGDEV_OpenBody( struct TA_AVGDEV_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_AVGDEV_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 14;
-   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int today;
@@ -296,6 +293,7 @@ static TA_RetCode TA_AVGDEV_OpenImpl( struct TA_AVGDEV_Stream **stream, const do
       while( today <= endIdx )
       {
          double todaySum;
+         double todayMean;
          double todayDev;
          int i;
          todaySum = 0.0;
@@ -303,10 +301,11 @@ static TA_RetCode TA_AVGDEV_OpenImpl( struct TA_AVGDEV_Stream **stream, const do
          {
             todaySum += inReal[today - i];
          }
+         todayMean = todaySum / optInTimePeriod;
          todayDev = 0.0;
          for( i = 0; i < optInTimePeriod; i += 1 )
          {
-            todayDev += fabs(inReal[today - i] - todaySum / optInTimePeriod);
+            todayDev += fabs(inReal[today - i] - todayMean);
          }
          outReal[outIdx * outStride] = todayDev / optInTimePeriod;
          outIdx += 1;
@@ -323,15 +322,50 @@ static TA_RetCode TA_AVGDEV_OpenImpl( struct TA_AVGDEV_Stream **stream, const do
       if( sp->winCap_i < 1 || sp->winCap_i > historyLen ) { TA_AVGDEV_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(190); }
       sp->win_i_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_i );
       if( !sp->win_i_inReal ) { TA_AVGDEV_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_i_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_i );
-      if( !sp->winMirror_i_inReal ) { TA_AVGDEV_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->win_i_inReal, inReal + (historyLen - sp->winCap_i), sizeof(double) * (size_t)sp->winCap_i );
       sp->winPos_i = 0;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_AVGDEV_OpenFillFrame( struct TA_AVGDEV_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_AVGDEV_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_AVGDEV_OpenSinkFrame( struct TA_AVGDEV_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_AVGDEV_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_AVGDEV_OpenImpl( struct TA_AVGDEV_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 14;
+   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_AVGDEV_OpenFillFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_AVGDEV_OpenSinkFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -353,8 +387,7 @@ TA_LIB_API TA_RetCode TA_AVGDEV_Open( TA_AVGDEV_Stream **stream, const double in
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    return TA_AVGDEV_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -363,8 +396,7 @@ TA_LIB_API TA_RetCode TA_AVGDEV_OpenAndFill( TA_AVGDEV_Stream **stream, const do
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_AVGDEV_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -378,45 +410,94 @@ TA_RetCode TA_AVGDEV_OpenAndFillInternal( struct TA_AVGDEV_Stream **stream, cons
 
 TA_LIB_API TA_RetCode TA_AVGDEV_Update( TA_AVGDEV_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_AVGDEV_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_AVGDEV_Peek( const TA_AVGDEV_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_AVGDEV_Stream scratch;
+   const struct TA_AVGDEV_Stream *sp = stream;
+   double todaySum;
+   double todayMean;
+   double todayDev;
+   int i;
+   double *win_i_inReal;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.win_i_inReal = stream->winMirror_i_inReal;
-   memcpy( scratch.win_i_inReal, stream->win_i_inReal, sizeof(double) * (size_t)stream->winCap_i );
-   TA_AVGDEV_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_AVGDEV_UpdateAndFill( TA_AVGDEV_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   win_i_inReal = sp->win_i_inReal;
+   pkSlot0 = sp->winPos_i;
+   pkVal0 = inReal;
+   todaySum = 0.0;
+   for( i = 0; i < sp->optInTimePeriod; i += 1 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_AVGDEV_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      todaySum += (((sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i) != pkSlot0) ? win_i_inReal[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i] : pkVal0;
    }
+   todayMean = todaySum / sp->optInTimePeriod;
+   todayDev = 0.0;
+   for( i = 0; i < sp->optInTimePeriod; i += 1 )
+   {
+      todayDev += fabs(((((sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i) != pkSlot0) ? win_i_inReal[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i] : pkVal0) - todayMean);
+   }
+   *outReal= todayDev / sp->optInTimePeriod;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_AVGDEV_Close( TA_AVGDEV_Stream *stream )
 {
    TA_AVGDEV_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_AVGDEV_Value( const TA_AVGDEV_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_AVGDEV_OutRange( const TA_AVGDEV_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_AVGDEV_Advance( TA_AVGDEV_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_AVGDEV_Clone( const TA_AVGDEV_Stream *stream, TA_AVGDEV_Stream **clone )
+{
+   struct TA_AVGDEV_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_AVGDEV_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->win_i_inReal = NULL;
+   if( stream->win_i_inReal )
+   { size_t copyN = (size_t)(sp->winCap_i);
+     sp->win_i_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->win_i_inReal ) { TA_AVGDEV_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->win_i_inReal, stream->win_i_inReal, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

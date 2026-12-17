@@ -6,12 +6,15 @@
  * and unstable periods.
  */
 #include "test_codegen.h"
+#include "ta_test_priv.h"
 #include "codegen_pipe.h"
+#include "server_verify.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <float.h>
 #include <time.h>
 
 /* Display flag set by ta_regtest.c --no-guarded */
@@ -31,16 +34,11 @@ static int  g_floatCapableLangTested = 0;
 #if defined(WIN32) || defined(_WIN32)
 #include <windows.h>
 /* Portability shims for the report-writing paths (MSVC has the same
- * functionality under different names; PATH_MAX is POSIX-only). */
+ * functionality under different names). */
 #define popen  _popen
 #define pclose _pclose
-#ifndef PATH_MAX
-#define PATH_MAX MAX_PATH
-#endif
-/* realpath(rel, abs) and _fullpath(abs, rel, size) swap their arguments. */
-#define realpath(rel, abs) _fullpath((abs), (rel), PATH_MAX)
-#else
-#include <limits.h> /* PATH_MAX */
+/* Only the allocating form: realpath(rel, NULL) is _fullpath(NULL, rel, 0). */
+#define realpath(rel, abs) _fullpath((abs), (rel), 0)
 #endif
 
 #include "ta_libc.h"
@@ -48,16 +46,14 @@ static int  g_floatCapableLangTested = 0;
 #include "ta_utility.h"  /* TA_IS_ZERO / TA_IS_ZERO_SCALED / TA_IS_ZERO_OR_NEG (predicate parity truth) */
 #include "fuzz_data.h"   /* shared, byte-identical input generator + output hasher */
 #include "ta_stream_frame.h"  /* in-process Open/OpenAndFill/Close dispatch (issue #256) */
+#include "ta_runtime_info_keys.h"
 #include "../ta_alloc_check.h"
-
-/* Timing now comes from each server's JSON-RPC timing_ns field (the reference
- * baseline is ta_ref_serve, task #7), so no in-process timer is needed here. */
 
 /* ---- Language definitions ---- */
 
 typedef struct {
-    const char *name;           /* "rust", "c", "java", "csharp" */
-    const char *display;        /* "Rust", "C", "Java", "C#" */
+    const char *name;           /* "rust", "c", "java", "csharp", "ts", "tswasm", "go" */
+    const char *display;        /* "Rust", "C", "Java", "C#", "TypeScript", "TS-WASM", "Go" */
     const char *const *argv;    /* NULL-terminated command array */
 } CodegenLanguage;
 
@@ -65,29 +61,19 @@ static const char *const argv_rust[]  = {"./ta_codegen_serve_rust", NULL};
 static const char *const argv_c[]     = {"./ta_codegen_serve_c", NULL};
 static const char *const argv_java[]  = {"java", "-cp", "ta_codegen_java", "TaCodegenServe", NULL};
 static const char *const argv_csharp[]= {"dotnet", "ta_codegen_csharp/TaCodegenServe.dll", NULL};
-/* Reference oracle (reference-as-server, task #7): the frozen reference C
- * library exposed as a JSON-RPC server. NOT a tested language — it is the
- * baseline every language server (including the generated C server) is diffed
- * against. Built from the pinned-tag worktree by scripts/regtest.py so it stays
- * frozen once src/ta_func becomes the generated code. */
-static const char *const argv_cref[]  = {"./ta_ref_serve", NULL};
+static const char *const argv_ts[]    = {"node", "ta_codegen_ts/tools/taCodegenServe.js", NULL};
+static const char *const argv_tswasm[]= {"node", "ta_codegen_ts/tools/taCodegenServe.js", "--engine=wasm", NULL};
+static const char *const argv_go[]    = {"./ta_codegen_serve_go", NULL};
 static const CodegenLanguage ALL_LANGUAGES[] = {
     {"c",      "C",            argv_c},
     {"rust",   "Rust",         argv_rust},
     {"java",   "Java",         argv_java},
     {"csharp", "C#",           argv_csharp},
+    {"ts",     "TypeScript",   argv_ts},
+    {"tswasm", "TS-WASM",      argv_tswasm},
+    {"go",     "Go",           argv_go},
 };
 #define NUM_LANGUAGES (sizeof(ALL_LANGUAGES) / sizeof(ALL_LANGUAGES[0]))
-
-/* See test_codegen.h. Rust, Java and (managed) C# pin compatibility to Default
- * and expose no setter, so their Metastock legs are skipped rather than run
- * vacuously. */
-int codegen_lang_has_compatibility_api(const char *lang)
-{
-    if( !lang ) return 1;
-    return !(strcmp(lang, "rust") == 0 || strcmp(lang, "java") == 0
-             || strcmp(lang, "csharp") == 0);
-}
 
 /* Which language servers implement the state-equivalence leg (#240): the
  * handle after Open(P) + (n-P) updates compared field-by-field against the
@@ -106,10 +92,39 @@ static int codegen_lang_has_stream_state_probe(const char *lang)
     return lang && strcmp(lang, "c") == 0;
 }
 
-/* Which languages cannot be held bit-identical on a call that reaches a
- * transcendental. THE single definition — both --xlang-hash (which copies it
- * into XlangServer.tolTranscendental) and server_verify's own per-call check
- * read it, because when they were two separate literals they disagreed.
+/* Which servers answer the peek non-commit leg: a handle peeked across the
+ * history must be bit-identical to a twin that was not.
+ *
+ * It needs its own leg because the value legs cannot see the whole class. They
+ * peek bar t and then update bar t with the SAME arguments, so a peek that
+ * stored what the update was about to store leaves both the values and the
+ * end-of-run state compare alike. Peeking a handle nobody then updates is what
+ * makes the store survive to be seen.
+ *
+ * Measured, against a generator sabotage that commits every shadowed store at
+ * its own slot: over a 32-function sample the leg ran on 23 and caught 15, of
+ * which THREE were its alone — CCI (circular buffer), AVGDEV and IMI (rescan
+ * window) were green on every other leg. It is blind on the extrema family
+ * (MIN/MAX/VAR/LINEARREG/CORREL/MIDPRICE/WILLR/STDDEV) because the state
+ * comparator skips the slack above the live window, which is exactly the slot
+ * a peek touches there — and the next update overwrites it, so that one is
+ * inert. The TOTAL gate for the property is structural, in the generator:
+ * tests/all/peek_suite.rs asserts no peek frame stores into a handle buffer at all.
+ *
+ * C only, for the same structural reason the state-equivalence leg above is:
+ * the probe compares the handle field-by-field around a peek, and only the C
+ * server has the struct as a complete type. All four backends run a
+ * non-committing frame, so what is C-only here is the OBSERVER, not the
+ * property — which is why each backend also carries its own generator sweep. */
+static int codegen_lang_has_peek_probe(const char *lang)
+{
+    return lang && strcmp(lang, "c") == 0;
+}
+
+/* The bound for a language that cannot be held bit-identical on a call that
+ * reaches a transcendental, 0 for one that can. THE single definition — every
+ * gate reads it (--xlang-hash through XlangServer.tolTranscendental), because
+ * when they were separate literals they disagreed.
  *
  * Java: fdlibm is not the C libm (#113).
  * C#:   .NET does not guarantee `Math.*` reaches the platform libm, and on
@@ -120,11 +135,113 @@ static int codegen_lang_has_stream_state_probe(const char *lang)
  *       negatives including the NaN payload, so it is a normal-value 1 ULP
  *       difference. A bitwise claim verified on one machine is a claim about
  *       that machine.
- * Rust: reaches the same libm as the in-process golden — stays bitwise. */
-int codegen_lang_needs_transcendental_tol(const char *lang)
+ * TS:   a JS engine's `Math.*` is neither correctly rounded nor glibc, and can
+ *       differ between engines and engine versions.
+ * Go:   the math package is Go's own, not libm, and its bits move with GOARCH
+ *       and GOAMD64, which decide where its own polynomials fuse. */
+double codegen_lang_transcendental_tol(const char *lang)
 {
-    if( !lang ) return 0;
-    return strcmp(lang, "java") == 0 || strcmp(lang, "csharp") == 0;
+    if( !lang ) return 0.0;
+    if( strcmp(lang, "java") == 0 || strcmp(lang, "csharp") == 0 )
+        return CODEGEN_TRANSCENDENTAL_TOL;
+    if( strcmp(lang, "ts") == 0 || strcmp(lang, "tswasm") == 0 )
+        return CODEGEN_TRANSCENDENTAL_TOL_TS;
+    if( strcmp(lang, "go") == 0 )
+        return CODEGEN_TRANSCENDENTAL_TOL_GO;
+    return 0.0;
+}
+
+/* Rust and Go are concrete f64. */
+int codegen_lang_serves_float(const char *lang)
+{
+    return !(lang && (strcmp(lang, "rust") == 0 || strcmp(lang, "go") == 0));
+}
+
+int codegen_call_needs_vmath_tol(const char *lang, const char *funcName)
+{
+    if( lang && strcmp(lang, "c") == 0 ) return 0;
+    if( codegen_lang_transcendental_tol(lang) > 0.0 ) return 0;
+    return regtest_vmath_batch(funcName);
+}
+
+double codegen_scaled_dev(double c, double s)
+{
+    if( !isfinite(c) || !isfinite(s) )
+        return ((isnan(c) && isnan(s)) || c == s) ? 0.0 : INFINITY;
+    return fabs(c - s) / fmax(1.0, fabs(c));
+}
+
+/* Per language and function, the largest scaled deviation any tolerance-lane
+ * compare saw. Reported for every function the lane compared, not only the
+ * failing ones: the margin under the bound is what says whether it holds. */
+#define TRANSC_MAX_FUNCS 512
+typedef struct { char name[48]; double maxDev; } TranscMax;
+static TranscMax g_transcMax[NUM_LANGUAGES][TRANSC_MAX_FUNCS];
+static int       g_transcMaxCount[NUM_LANGUAGES];
+/* Notes the full table could not hold. The caller has already passed the
+ * compare on the strength of the report failing it later, so a dropped note
+ * must fail the run, never vanish. */
+static long      g_transcMaxDropped[NUM_LANGUAGES];
+
+void codegen_transcendental_note(const char *lang, const char *funcName, double dev)
+{
+    unsigned int li;
+    int f;
+    if( !lang || !funcName ) return;
+    for( li = 0; li < NUM_LANGUAGES; li++ )
+        if( strcmp(ALL_LANGUAGES[li].name, lang) == 0 ) break;
+    if( li == NUM_LANGUAGES ) return;
+    for( f = 0; f < g_transcMaxCount[li]; f++ )
+        if( strcmp(g_transcMax[li][f].name, funcName) == 0 ) break;
+    if( f == g_transcMaxCount[li] )
+    {
+        if( f == TRANSC_MAX_FUNCS ) { g_transcMaxDropped[li]++; return; }
+        snprintf(g_transcMax[li][f].name, sizeof(g_transcMax[li][f].name), "%s", funcName);
+        g_transcMax[li][f].maxDev = 0.0;
+        g_transcMaxCount[li]++;
+    }
+    if( !(dev <= g_transcMax[li][f].maxDev) )
+        g_transcMax[li][f].maxDev = dev;
+}
+
+static int transc_max_by_name(const void *a, const void *b)
+{
+    return strcmp(((const TranscMax *)a)->name, ((const TranscMax *)b)->name);
+}
+
+int codegen_transcendental_report(void)
+{
+    int over = 0;
+    for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
+    {
+        double bound = codegen_lang_transcendental_tol(ALL_LANGUAGES[li].name);
+        if( bound <= 0.0 ) continue;
+        qsort(g_transcMax[li], (size_t)g_transcMaxCount[li], sizeof(TranscMax),
+              transc_max_by_name);
+        for( int f = 0; f < g_transcMaxCount[li]; f++ )
+        {
+            double dev = g_transcMax[li][f].maxDev;
+            printf("TRANSCENDENTAL MAX [%s] TA_%s %.3e\n",
+                   ALL_LANGUAGES[li].name, g_transcMax[li][f].name, dev);
+            if( !(dev <= bound) ) over++;
+        }
+        if( g_transcMaxDropped[li] > 0 )
+        {
+            printf("TRANSCENDENTAL MAX [%s] table full at %d functions: %ld "
+                   "deviation(s) of other functions went unrecorded\n",
+                   ALL_LANGUAGES[li].name, TRANSC_MAX_FUNCS, g_transcMaxDropped[li]);
+            over++;
+        }
+    }
+    if( over > 0 )
+        printf("TRANSCENDENTAL LANE FAILED: %d function(s) over their language's "
+               "bound (the TRANSCENDENTAL MAX lines above)\n", over);
+    return over;
+}
+
+int codegen_vmath_near(double a, double b)
+{
+    return fuzz_vmath_near(a, b);
 }
 
 /* Which languages can be ASKED whether TA_INTEGER_DEFAULT on an enum:MAType
@@ -138,10 +255,11 @@ int codegen_lang_needs_transcendental_tol(const char *lang)
  * mishandled, its server would die constructing one
  * (MAType.values()[Integer.MIN_VALUE] throws), and substituting server-side
  * would only manufacture a green. Withheld vectors are counted and printed.
+ * TS types it as the enum's literal union plus the sentinel, so it is asked.
  *
  * Lives up here with its sibling capability predicates because it has TWO
  * consumers: --xlang-hash's parameter vectors and the sentinel float leg
- * (#170). Same reason codegen_lang_needs_transcendental_tol is one definition. */
+ * (#170). Same reason codegen_lang_transcendental_tol is one definition. */
 static int codegen_lang_can_pass_enum_sentinel(const char *lang)
 {
     if( !lang ) return 1;
@@ -199,10 +317,27 @@ static long g_floatSentinelEnumWithheld = 0;
  * case where the output bound switches off. */
 static long g_startSweepCompared[NUM_LANGUAGES];
 static long g_startSweepWithOutput[NUM_LANGUAGES];
-/* Pairs withheld because the frozen reference is known-wrong there (see
- * ref_diverges_on_partial_range). Printed, so the carve-out cannot quietly grow
- * to swallow the axis. */
-static long g_startSweepSkipped98 = 0;
+
+/* ---- zero-produced-count comparisons ----
+ * Calls where C answered TA_SUCCESS with outNBElement == 0 and the server's own
+ * count was compared against it. Per LANGUAGE, for the reason the two counter
+ * blocks above give: one server dropping out of the check is invisible in a
+ * total the others keep non-zero.
+ *
+ * These are the calls the sibling counters deliberately do NOT count as
+ * coverage — no output element is diffed, so as evidence about VALUES they are
+ * vacuous. That is a statement about values, and it was read as a statement
+ * about the whole response: the count comparison was skipped along with them.
+ * It is cheap and it is not vacuous, because the two sides can disagree.
+ *
+ * What is still NOT compared at a zero count is outBegIdx. C's early returns
+ * write 0 into it, but that is the C library's habit rather than a documented
+ * contract, and the four backends were never held to it; asserting it here
+ * would be a new cross-backend requirement rather than the closing of a hole,
+ * so it stays a separate question. Named rather than left implicit — an
+ * unstated omission here is what this counter exists to prevent. */
+static long g_zeroCountCompared[NUM_LANGUAGES];
+
 /* ---- Return-code census (#236 step 4) ----
  * The retCode of every value-comparison call and every index-range case,
  * counted per LANGUAGE and per code. NOT every code on the wire: the unstable
@@ -235,8 +370,8 @@ static const char *const RC_NAME[RC_BUCKETS] = {
 };
 static long g_retCodeSeen[NUM_LANGUAGES][RC_BUCKETS];
 /* Set when a language's pass COMPLETED, which `g_codegenCompared[]` cannot
- * stand in for: a filter selecting only post-cutover functions compares no
- * values and leaves that counter at 0 on a language that very much ran. */
+ * stand in for: a filter that selects no function compares no values and
+ * leaves that counter at 0 on a language that very much ran. */
 static int g_langRan[NUM_LANGUAGES];
 
 static void record_retcode( int langIndex, int code )
@@ -267,68 +402,78 @@ static void record_retcode( int langIndex, int code )
  * intention: set the pad to 0, or break the server's parsing of it, and the
  * floor stays green over calls that are all exactly sized. */
 static long g_slackCalls[NUM_LANGUAGES];
+/* Padded calls whose spare slots the server reported checking (`out_tail_dirty`).
+ * C is exempt: its server writes into fixed statics, and the in-process range
+ * test already fences every C output with canaries. */
+static long g_tailChecked[NUM_LANGUAGES];
 /* How much larger. Small on purpose — a big pad is the state this replaced, and
  * would not distinguish "the bound is a minimum" from "the bound is unchecked". */
 #define OUT_SLACK_PAD 7
+/* Edge-sweep calls repeated with a pad whose spare slots the server reported
+ * checking, for a language whose arrays drop an out-of-range store silently. */
+static long g_edgeTailChecked[NUM_LANGUAGES];
 
-/* The reference this leg compares against is `ta_ref_serve`, the frozen
- * pre-cutover library — and issue #98 fixed two functions whose OLD behaviour it
- * still has. Both changed what they compute on a PARTIAL range only, so the
- * divergence is exactly `startIdx > lookback`, which is precisely what the
- * startIdx axis sends. `--fuzz-064` makes the same carve-out against v0.6.4 (its
- * `skipped98` counter); this is the same two names for the same reason, and the
- * cases it withholds are covered against the in-process C library by
- * `--xlang-hash`, whose golden is not frozen. */
-static int ref_diverges_on_partial_range( const char *name, TA_Integer startIdx,
-                                          TA_Integer lookback )
+/* A typed-array store past the end is a no-op in JS, so on an exact-size output
+ * buffer TS cannot fail the way Java, C# and Rust do; only a pad can see it. */
+static int lang_drops_oob_stores(const char *lang)
 {
-    if( startIdx <= lookback )
-        return 0;
-    return strcmp(name, "TRIX") == 0 || strcmp(name, "NATR") == 0;
+    return lang && strcmp(lang, "ts") == 0;
 }
 
-/* Functions that reached a real value comparison, per language. The closing
- * banner used to read "All N language(s) passed codegen verification" off
- * `langsTested` alone — a count of servers that STARTED, not of anything
- * compared. A run filtered to post-cutover functions skips every one of them
- * for want of a frozen ta_ref_serve baseline and still printed that line over a
- * "0 passed, 0 failed" table, which is the most confident-sounding output in
- * the tool attached to the least evidence. The skip itself is legitimate (those
- * functions are covered by server_verify, --xlang-hash and their hard-coded
- * tests), so this is not a failure on a filtered run — it is a banner that must
- * stop claiming a pass it did not earn. Unfiltered it IS a failure: 171 shipped
- * functions cannot all legitimately skip, so zero there means the sweep went
- * dark. Mirrors the sentinel floor below. */
+/* Functions that reached a real value comparison, per language: the closing
+ * banner claims a pass only off this, never off a count of servers that
+ * started. Zero on an unfiltered run means the sweep went dark. */
 static long g_codegenCompared[NUM_LANGUAGES];
 
-/* One line per language per kind of skipped leg, so the coverage a language
- * cannot take is stated in the log instead of quietly vanishing. */
-#define MAX_COMPAT_NOTES (NUM_LANGUAGES * 4)
-static void note_compat_skip(const char *lang, const char *what)
-{
-    static const char *reportedLang[MAX_COMPAT_NOTES];
-    static const char *reportedWhat[MAX_COMPAT_NOTES];
-    static int nbReported = 0;
-    int i;
-    for( i = 0; i < nbReported; i++ )
-        if( reportedLang[i] == lang && reportedWhat[i] == what ) return;
-    if( nbReported < (int)MAX_COMPAT_NOTES )
-    {
-        reportedLang[nbReported] = lang;
-        reportedWhat[nbReported] = what;
-        nbReported++;
-    }
-    printf("  NOTE [%s]: %s skipped - no compatibility API in this language\n",
-           lang, what);
-}
+/* Output elements the value comparison held by fuzz_vmath_near instead of by
+ * bits. Per language and two-sided: it must move where a function that
+ * codegen_call_needs_vmath_tol names passed, and nowhere else. */
+static long g_vmathCompared[NUM_LANGUAGES];
+
+/* Offsets above each IntegerRange default that the large-period pass stresses.
+ * Two, because one alone fixes the PARITY of every stressed period: the defaults
+ * are usually even, so +50 reaches only even periods and never the odd arm of a
+ * parity-split body. It also fixes whether the period is a power of two, where
+ * 1/period is exact -- RSI's default+50 is 64, so a scaling change from a divide
+ * to a reciprocal is bit-identical there. */
+static const int LARGE_INT_OFFSETS[] = { 50, 51 };
+#define NB_LARGE_INT_OFFSETS ((int)(sizeof(LARGE_INT_OFFSETS)/sizeof(LARGE_INT_OFFSETS[0])))
+
+/* Output slots visited per large-period offset, one per (function, output) the
+ * pass reached. Not every visit ends in a value diff -- an unsupported or
+ * value-exempt function is counted here and compared nothing -- so this is a
+ * measure of REACH, which is what the floor below needs. */
+static long g_largePeriodCompared[NB_LARGE_INT_OFFSETS];
+
+/* Floors on the large-period pass, deliberately LITERAL rather than derived from
+ * LARGE_INT_OFFSETS: a count computed from the table would shrink with it, so
+ * deleting an offset would still "pass its floor" -- which is the regression this
+ * exists to catch. Same reasoning as LEGACY_FLOOR_* in ta_test_legacy.c. Raising
+ * the corpus only makes the floor easier to clear; lowering it has to be said
+ * here.
+ *
+ * PER LANGUAGE, because g_largePeriodCompared counts one visit per (function,
+ * output, language): the reach of a run is proportional to how many servers it
+ * started, so one total cannot floor both a four-language run and a
+ * --language=rust one. A single 200 floored the two narrowed nightly legs
+ * (--language=c,rust reached 158, --language=rust 79) while asserting nothing
+ * either had actually lost. Measured reach is ~79 per language, so this keeps
+ * about a quarter in hand at every width and is STRICTER than the old total
+ * wherever that one applied. */
+#define LARGE_INT_OFFSETS_EXPECTED  2
+#define LARGE_PERIOD_FLOOR_PER_LANG 60
+
+/* Which fuzz data shapes the stream legs actually requested this run. The
+ * variant->shape mapping has drifted before (#240 left MONO_UP requested by
+ * nobody), and nothing downstream notices a shape that is never asked for. */
+static int g_streamShapeSeen[FUZZ_NSHAPES];
 
 /* ---- Global timing results store (Task 12) ---- */
 
-#define MAX_FUNCTIONS 200
+#define MAX_FUNCTIONS 512
 
 typedef struct {
     char   funcName[64];
-    double c_ref_ns;
     struct {
         int    tested;   /* 0=skipped, 1=pass, -1=fail */
         double avg_ns;
@@ -349,12 +494,11 @@ static int              g_numTimingResults = 0;
  * only symptom is a zero's sign is green in the stream gate, absent from
  * --xlang-hash (batch only), and invisible in the nightly.
  *
- * Compared JAVA vs C# ONLY, deliberately. Those two render identically, down
- * to `Math.Min` keeping -0.0. C and Rust legitimately differ: the C `min()`
- * macro is a ternary that returns +0.0 for `min(-0.0, 0.0)`, and C also
- * counts candidate prefixes rather than successful opens, so its `legs` is on
- * a different accounting entirely. Adding either to the comparison would make
- * this a permanent red that teaches nothing. */
+ * Compared JAVA vs C#, TS and Go, and not against C: C counts candidate
+ * prefixes rather than successful opens, so its `legs` is on a different
+ * accounting entirely. C#'s and Go's max()/min() keep the C macro's tie rule and Java's
+ * rank -0.0 below +0.0, which moves `benign` only where a batch and a stream
+ * tier bring max()/min() differently signed zeros. */
 typedef struct {
     char      funcName[64];
     int       seen[NUM_LANGUAGES];
@@ -412,73 +556,66 @@ static int lang_index_by_name( const char *name )
     return -1;
 }
 
-/* Returns the number of functions whose Java and C# counters disagree. Prints
- * each. Silent (and 0) when either language was not exercised in this run —
- * `--language=csharp` alone has nothing to compare against, which is a
+/* The number of functions whose counters in languages `a` and `b` disagree.
+ * Prints each. Silent (and 0) when either language was not exercised in this
+ * run: `--language=csharp` alone has nothing to compare against, which is a
  * narrowed run, not a failure. */
-static int check_stream_counter_parity( void )
+static int check_stream_counter_pair( const char *a, const char *b )
 {
-    int javaIdx = lang_index_by_name("java");
-    int csIdx   = lang_index_by_name("csharp");
-    int i, bad = 0, compared = 0;
+    int ia = lang_index_by_name(a);
+    int ib = lang_index_by_name(b);
+    int i, bad = 0;
 
-    if( javaIdx < 0 || csIdx < 0 )
+    if( ia < 0 || ib < 0 )
         return 0;
 
     for( i = 0; i < g_numStreamCounters; i++ )
     {
         const FuncStreamCounters *r = &g_streamCounters[i];
-        if( !r->seen[javaIdx] || !r->seen[csIdx] )
+        if( !r->seen[ia] || !r->seen[ib] )
             continue;
-        compared++;
-        if( r->legs[javaIdx] != r->legs[csIdx]
-            || r->benign[javaIdx] != r->benign[csIdx] )
+        if( r->legs[ia] != r->legs[ib] || r->benign[ia] != r->benign[ib] )
         {
-            printf("STREAM COUNTER MISMATCH [TA_%s]: java legs=%d benign=%lld, "
-                   "csharp legs=%d benign=%lld\n",
+            printf("STREAM COUNTER MISMATCH [TA_%s]: %s legs=%d benign=%lld, "
+                   "%s legs=%d benign=%lld\n",
                    r->funcName,
-                   r->legs[javaIdx], r->benign[javaIdx],
-                   r->legs[csIdx], r->benign[csIdx]);
+                   a, r->legs[ia], r->benign[ia],
+                   b, r->legs[ib], r->benign[ib]);
             bad++;
         }
-    }
-    if( compared > 0 )
-    {
-        printf("  Java/C# stream counter parity: %d function(s) compared, "
-               "%d mismatch(es)\n", compared, bad);
     }
     return bad;
 }
 
+static int check_stream_counter_parity( void )
+{
+    return check_stream_counter_pair("java", "csharp")
+         + check_stream_counter_pair("java", "ts")
+         + check_stream_counter_pair("java", "go");
+}
+
 /* ---- Constants ---- */
 
-#define CODEGEN_EPSILON  1e-6   /* float leg (TA_S_*): single-precision noise */
-/* Double-leg cross-language / cross-version tolerance. Tightened from 1e-6 to
- * 1e-9 (issue #113 follow-up): a full-precision measurement of every language
- * server vs the frozen reference showed the real floor is <1e-11 for all 161
- * functions except LINEARREG_ANGLE (~4.4e-10, the authorized #103 recurrence) —
- * the %.15g transport was never the limit. Applied as 1e-9 * max(1, |value|). */
-#define CODEGEN_EPSILON_DOUBLE  1e-9
 #define JSON_BUF_SIZE    (128 * 1024)   /* 128KB: enough for OHLCV inputs */
-#define MAX_OUTPUTS      3              /* Max outputs any TA function has */
+#define MAX_OUTPUTS      CODEGEN_MAX_OUTPUTS   /* enforced at startup, issue #352 */
 
 /* ---- Minimal JSON helpers (no library dependency) ---- */
 
+/* As IEEE-754 bits (the hex-string form every server's array parser takes), so
+ * the double leg's bitwise compare never hinges on a decimal round trip. widen
+ * rounds each value to float first. */
 static int json_write_double_array(char *buf, int buf_size, int pos,
                                    const TA_Real *data, int count, int widen)
 {
-    pos = codegen_appendc(buf, buf_size, pos, '[');
+    pos = codegen_appendc(buf, buf_size, pos, '"');
     for( int i = 0; i < count; i++ )
     {
-        if( i > 0 )
-            pos = codegen_appendc(buf, buf_size, pos, ',');
-        if( widen )
-            /* Round to float then back to double; %.17g round-trips exactly. */
-            pos = codegen_appendf(buf, buf_size, pos, "%.17g", (double)(float)data[i]);
-        else
-            pos = codegen_appendf(buf, buf_size, pos, "%.15g", data[i]);
+        double v = widen ? (double)(float)data[i] : data[i];
+        unsigned long long bits;
+        memcpy(&bits, &v, sizeof(bits));
+        pos = codegen_appendf(buf, buf_size, pos, "%016llx", bits);
     }
-    return codegen_appendc(buf, buf_size, pos, ']');
+    return codegen_appendc(buf, buf_size, pos, '"');
 }
 
 /* Lossless input transport (issue #115, shared via test_codegen.h): serialize
@@ -630,6 +767,13 @@ static int json_is_error(const char *json)
     return strstr(json, "\"error\"") != NULL;
 }
 
+/* json_get_int reads an absent retCode as 0, which is TA_SUCCESS. */
+static int json_lacks_retcode(const char *json)
+{
+    int len;
+    return json_is_error(json) || !json_find_field(json, "retCode", &len);
+}
+
 /* The only error responses a `call` may legitimately answer: a name this
  * backend does not implement. Every other error on that path is a defect --
  * see the caller. */
@@ -642,13 +786,13 @@ static int json_error_is_unsupported(const char *json)
 /* ---- Unstable period lookup ---- */
 
 /* Map function name to TA_FuncUnstId for range-sweep tolerance selection.
- * Entries are the 20 functions that carry TA_FUNC_FLG_UNST_PER, plus the
+ * Entries are the functions that carry TA_FUNC_FLG_UNST_PER, plus the
  * derived functions (DEMA/TEMA/TRIX/MACD/MACDEXT/MACDFIX + APO/PPO via EMA,
  * ADXR/STOCHRSI via ADX/RSI) that converge through an internal callee. APO and PPO now default to EMA (issue #120), so their
  * default-parameter range sweep is EMA-converging and needs the loose convergence
  * envelope; the envelope is a safe superset for their finite-window (SMA/WMA/…)
- * parameterisations too. (MACDEXT defaults to SMA but is in this list on the same
- * safe-superset basis — it converges only when an optional MA type is set to EMA.)
+ * parameterisations too. (MACDEXT and KSTEXT default to SMA but are in this list on the same
+ * safe-superset basis — they converge only when an optional MA type is set to EMA.)
  * IMI and MFI are deliberately excluded (finite-window, stable).
  */
 typedef struct {
@@ -662,6 +806,7 @@ static const UnstableLookup UNSTABLE_MAP[] = {
     {"CMO",          TA_FUNC_UNST_CMO},
     {"DX",           TA_FUNC_UNST_DX},
     {"EMA",          TA_FUNC_UNST_EMA},
+    {"HA",           TA_FUNC_UNST_HA},
     {"HT_DCPERIOD",  TA_FUNC_UNST_HT_DCPERIOD},
     {"HT_DCPHASE",   TA_FUNC_UNST_HT_DCPHASE},
     {"HT_PHASOR",    TA_FUNC_UNST_HT_PHASOR},
@@ -676,13 +821,33 @@ static const UnstableLookup UNSTABLE_MAP[] = {
      * enum entries are retained for ABI but no longer advertise instability.
      */
     {"KAMA",         TA_FUNC_UNST_KAMA},
+    {"ERI",          TA_FUNC_UNST_EMA},
     {"MAMA",         TA_FUNC_UNST_MAMA},
     {"MINUS_DI",     TA_FUNC_UNST_MINUS_DI},
     {"MINUS_DM",     TA_FUNC_UNST_MINUS_DM},
     {"NATR",         TA_FUNC_UNST_NATR},
+    /* PSO inherits: both of its smoothings are sized by ema_lookback, so it
+     * takes no id of its own. Without this row the range-stability leg classifies it
+     * EPSILON and the stream leg never runs it at a non-zero unstable period. */
+    {"PSO",          TA_FUNC_UNST_EMA},
     {"PLUS_DI",      TA_FUNC_UNST_PLUS_DI},
     {"PLUS_DM",      TA_FUNC_UNST_PLUS_DM},
+    {"RMA",          TA_FUNC_UNST_RMA},
     {"RSI",          TA_FUNC_UNST_RSI},
+    {"RVI",          TA_FUNC_UNST_RVI},
+    {"FRAMA",        TA_FUNC_UNST_FRAMA},
+    {"MCGD",         TA_FUNC_UNST_MCGD},
+    {"VIDYA",        TA_FUNC_UNST_VIDYA},
+    /* STC also inherits UNST_EMA through its MACD line; its own id never
+     * varies EMA's, so the sweep needs both rows. */
+    {"STC",          TA_FUNC_UNST_STC},
+    {"STC",          TA_FUNC_UNST_EMA},
+    {"SWAK_2PHP",    TA_FUNC_UNST_SWAK_2PHP},
+    {"SWAK_BP",      TA_FUNC_UNST_SWAK_BP},
+    {"SWAK_BUTTER",  TA_FUNC_UNST_SWAK_BUTTER},
+    {"SWAK_GAUSS",   TA_FUNC_UNST_SWAK_GAUSS},
+    {"SWAK_HP",      TA_FUNC_UNST_SWAK_HP},
+    {"SSF",          TA_FUNC_UNST_SSF},
     {"T3",           TA_FUNC_UNST_T3},
     /* EMA-derived: doRangeTest sweeps UNST_EMA, as the hand MA tests do. */
     {"DEMA",         TA_FUNC_UNST_EMA},
@@ -690,27 +855,117 @@ static const UnstableLookup UNSTABLE_MAP[] = {
     {"TRIX",         TA_FUNC_UNST_EMA},
     {"MACD",         TA_FUNC_UNST_EMA},
     {"MACDEXT",      TA_FUNC_UNST_EMA},
+    {"KSTEXT",       TA_FUNC_UNST_EMA},
     {"MACDFIX",      TA_FUNC_UNST_EMA},
+    {"MACDV",        TA_FUNC_UNST_EMA},
+    {"MACDV",        TA_FUNC_UNST_ATR},
     /* APO/PPO default to EMA (#120) -> EMA-converging, like MACDEXT. PVO is
      * PPO over volume and defaults to EMA the same way, so it belongs here for
-     * the same reason. Its absence classified it EPSILON, and the range gate
-     * that would have said so is the one post-cutover functions never reach --
-     * measured, PVO moves by whole multiples across startIdx (4.7 at 40, 25.1
-     * at 80) where a genuine EPSILON function moves by ~1e-13. */
+     * the same reason. Without it PVO classifies EPSILON -- measured, it moves
+     * by whole multiples across startIdx (4.7 at 40, 25.1 at 80) where a
+     * genuine EPSILON function moves by ~1e-13. */
     {"APO",          TA_FUNC_UNST_EMA},
     {"PPO",          TA_FUNC_UNST_EMA},
     {"PVO",          TA_FUNC_UNST_EMA},
     /* EFI smooths its force series with the same EMA. */
     {"EFI",          TA_FUNC_UNST_EMA},
+    /* ZLEMA de-lags the input and hands it to the same EMA recurrence, seeded
+     * the same way, so its whole trajectory shifts with UNST_EMA. */
+    {"ZLEMA",        TA_FUNC_UNST_EMA},
+    /* CVI smooths the high-low spread with the same EMA and takes a percent
+     * rate of change of it, so both the anchor and the whole line move with
+     * UNST_EMA. */
+    {"CVI",          TA_FUNC_UNST_EMA},
+    /* MASSI stacks two EMA of the high-low range and sums their ratio, so both
+     * of its stage anchors -- and therefore the whole line -- move with
+     * UNST_EMA. Its lookback carries the unstable period TWICE. */
+    {"MASSI",        TA_FUNC_UNST_EMA},
+    /* KC is recursive through BOTH of its callees -- EMA of the typical price
+     * and the Wilder ATR -- so it is converging, not finite-window, and it is
+     * the first function here whose legs carry DIFFERENT ids. BOTH rows are
+     * required: each leg seeds at its own lookback, so sweeping one id warms one
+     * leg and leaves the other exactly as cold as it was, while the envelope
+     * tightens around it. Measured with only UNST_EMA listed, KC moved 1.8%
+     * across startIdx at unstable period 140 where 0.15% was allowed. Without
+     * any entry it classified EPSILON and moved 0.25% where ~1e-13 was allowed. */
+    /* KVO is converging, as ADOSC is: the difference of two EMA of the volume
+     * force, both seeded on the same anchor bar, with a third EMA as trigger.
+     * The cumulative range two starts carry differs only until the first trend
+     * change after both, which resets it for both alike; what is left is the
+     * seed error, fading at the slow EMA's rate (54/56 per bar at the defaults).
+     * It owns no id -- all three smoothings are EMA sub-calls sharing one
+     * anchor -- so this row is what classes it CONVERGING for the range sweep
+     * and what makes the stream K-leg drive it at a non-zero EMA period; the
+     * grace that sweep needs is keyed on its name in perFuncGrace. */
+    {"KVO",          TA_FUNC_UNST_EMA},
+    {"KC",           TA_FUNC_UNST_EMA},
+    {"KC",           TA_FUNC_UNST_ATR},
+    /* WAVETREND inherits EMA three times over -- the price average, the
+     * deviation average and the oscillator smoothing -- all under one id,
+     * so one row carries all three. */
+    {"WAVETREND",    TA_FUNC_UNST_EMA},
+    /* DOSC inherits two ids as well: RSI for its first stage and EMA for the
+     * two smoothings stacked on it. The EMA row has to be here even though
+     * KC already carries one -- the map is keyed by function, not by id. */
+    {"DOSC",         TA_FUNC_UNST_RSI},
+    {"DOSC",         TA_FUNC_UNST_EMA},
     /* SMI's three EMA stages are seeded and advanced exactly as ema.c does,
      * and its lookback is the sum of three ema_lookback() terms, so the whole
      * pipeline shifts with UNST_EMA. Measured: outBegIdx 45 -> 54 at the
      * defaults when the unstable period is set to 3. */
     {"SMI",          TA_FUNC_UNST_EMA},
+    /* TSI carries the raw momentum and its magnitude through two EMA stages
+     * seeded exactly as ema.c seeds, and its lookback sums two ema_lookback()
+     * terms, so both stage anchors and the whole line shift with UNST_EMA. */
+    {"TSI",          TA_FUNC_UNST_EMA},
     /* ADXR/STOCHRSI own knobs were inert and retired (#129); they converge
      * via their internal ADX/RSI, like the EMA-derived set above. */
     {"ADXR",         TA_FUNC_UNST_ADX},
     {"STOCHRSI",     TA_FUNC_UNST_RSI},
+    /* CRSI has no id of its own; both Wilder legs follow UNST_RSI. Without
+     * this row it classifies EPSILON and still passes at the defaults, where
+     * 1+P sets the lookback; at (2,2,2) it moves 16.6 points across startIdx. */
+    {"CRSI",         TA_FUNC_UNST_RSI},
+    /* RVIR averages two RVI legs, one over the highs and one over the lows, and
+     * each leg is the same converging RVI recurrence, so both anchors move with
+     * UNST_RVI. Unlike KC above, ONE row covers both legs: the two legs carry
+     * the SAME id, so sweeping it warms both, where KC's legs carry different
+     * ids and needed a row each. Measured at bar 380 with the defaults: 16.80
+     * at startIdx 0, 48.09 at 40, 89.68 at 80 -- whole multiples, the same
+     * shape RVI itself shows, where a genuine EPSILON function moves by
+     * ~1e-13. Without this row it classifies EPSILON and the range gate fails
+     * it by 5.8%. */
+    {"RVIR",         TA_FUNC_UNST_RVI},
+    /* ALLIGATOR's three legs are TA_RMA of the median price, each seeded at its
+     * own lookback, so one RMA row warms all three. */
+    {"ALLIGATOR",    TA_FUNC_UNST_RMA},
+    {"GATOR",        TA_FUNC_UNST_RMA},
+    {"CKSP",         TA_FUNC_UNST_ATR},
+    {"CE",           TA_FUNC_UNST_ATR},
+    /* SUPERTREND is listed for the SECOND consumer of this map, not the first.
+     * It carries `path_dependent`, so stability_class() answers SKIP before it
+     * ever asks about an unstable id and the range envelope is not what this row
+     * buys. What it buys is the stream K-leg: `isUnstable` is this map OR the
+     * function's own flag, and SUPERTREND declares neither, so without a row
+     * here stream_verify runs every language at K == 0 only -- and the ATR
+     * warm-up loop the body carries for exactly that setting is never entered on
+     * the streaming path in any of the four. */
+    {"SUPERTREND",   TA_FUNC_UNST_ATR},
+    /* ADOSC is the difference of two EMA of the A/D line, both seeded on the
+     * same first A/D value: the offset between two starts' A/D lines cancels
+     * and only the seed error is left, fading at the slower EMA's rate. */
+    {"ADOSC",        TA_FUNC_UNST_EMA},
+    /* KDJ declares no unstable flag of its own -- its instability arrives
+     * through the MA type its two smoothing hops select, and the default is
+     * the recursive RMA. Without a row here stability_class() falls to the
+     * EPSILON default and the range sweep compares a converging function at
+     * ~1e-13; the second consumer is the stream K-leg, whose v == 0 defaults
+     * vector runs only for a function this map calls unstable. */
+    {"KDJ",          TA_FUNC_UNST_RMA},
+    /* FISHER smooths the channel position with a 0.33/0.67 recursion and
+     * the transform with a 0.5 one, both seeded at zero and both its own:
+     * it calls nothing, so the id is its own rather than inherited. */
+    {"FISHER",       TA_FUNC_UNST_FISHER},
 };
 #define NUM_UNSTABLE_MAP (sizeof(UNSTABLE_MAP) / sizeof(UNSTABLE_MAP[0]))
 
@@ -722,6 +977,104 @@ static TA_FuncUnstId get_unst_id(const char *funcName)
             return UNSTABLE_MAP[i].id;
     }
     return TA_TEST_UNST_NONE;
+}
+
+/* Every unstable-period id one function inherits, not just the first.
+ *
+ * A function may appear on more than one row: it is recursive through callees
+ * that carry DIFFERENT ids (KC, through TA_EMA and TA_ATR). The range sweep has
+ * to move all of them together -- it warms only the ids it is handed, so an id
+ * left at zero is a leg that never converges while the envelope tightens around
+ * it, and the sweep then fails for a reason that has nothing to do with the
+ * function being wrong. Returns the count written. */
+static int get_unst_ids(const char *funcName, TA_FuncUnstId *out, int maxOut)
+{
+    int n = 0;
+    for( unsigned int i = 0; i < NUM_UNSTABLE_MAP; i++ )
+    {
+        if( strcmp(funcName, UNSTABLE_MAP[i].name) != 0 )
+            continue;
+        if( n < maxOut )
+            out[n] = UNSTABLE_MAP[i].id;
+        n++;
+    }
+    return n > maxOut ? maxOut : n;
+}
+
+/* Self-check on UNSTABLE_MAP, run on every ta_regtest invocation.
+ *
+ * The table is hand-maintained against the generator's own answer (see
+ * generator/tests/all/stability_suite.rs, which pins what each function inherits),
+ * so the two can drift. What is checked here is the property the sweep depends
+ * on rather than the contents: no row names TA_TEST_UNST_NONE, no (name,id) pair
+ * repeats, setting a function's set moves every member, and at least one
+ * function carries more than one id -- without that last one the multi-id path
+ * below is dead code and nothing would notice it breaking. */
+ErrorNumber test_codegen_unstable_map( void )
+{
+    unsigned int i, j;
+    int multi = 0;
+
+    for( i = 0; i < NUM_UNSTABLE_MAP; i++ )
+    {
+        if( UNSTABLE_MAP[i].id == TA_TEST_UNST_NONE )
+        {
+            printf( "\nUNSTABLE_MAP: row %u (%s) names TA_TEST_UNST_NONE\n",
+                    i, UNSTABLE_MAP[i].name );
+            return TA_UNSTABLE_MAP_INCOMPLETE;
+        }
+        for( j = i + 1; j < NUM_UNSTABLE_MAP; j++ )
+        {
+            if( strcmp( UNSTABLE_MAP[i].name, UNSTABLE_MAP[j].name ) == 0
+                && UNSTABLE_MAP[i].id == UNSTABLE_MAP[j].id )
+            {
+                printf( "\nUNSTABLE_MAP: %s repeats id %d\n",
+                        UNSTABLE_MAP[i].name, (int)UNSTABLE_MAP[i].id );
+                return TA_UNSTABLE_MAP_INCOMPLETE;
+            }
+        }
+    }
+
+    for( i = 0; i < NUM_UNSTABLE_MAP; i++ )
+    {
+        TA_FuncUnstId ids[TA_MAX_SWEPT_UNST];
+        int n, k, seen = 0;
+
+        for( j = 0; j < i; j++ )
+            if( strcmp( UNSTABLE_MAP[i].name, UNSTABLE_MAP[j].name ) == 0 )
+                seen = 1;
+        if( seen )
+            continue;   /* count each function once, not each row */
+
+        n = get_unst_ids( UNSTABLE_MAP[i].name, ids, TA_MAX_SWEPT_UNST );
+        if( n >= 2 )
+            multi++;
+
+        /* Behavioural: the sweep's setter must move every id of the set. */
+        for( k = 0; k < n; k++ )
+            TA_SetUnstablePeriod( ids[k], 0 );
+        sweep_set_unstable( ids, n, 7 );
+        for( k = 0; k < n; k++ )
+        {
+            if( TA_GetUnstablePeriod( ids[k] ) != 7 )
+            {
+                printf( "\nUNSTABLE_MAP: %s id %d did not move with its set\n",
+                        UNSTABLE_MAP[i].name, (int)ids[k] );
+                return TA_UNSTABLE_MAP_INCOMPLETE;
+            }
+            TA_SetUnstablePeriod( ids[k], 0 );
+        }
+    }
+
+    if( multi < 1 )
+    {
+        printf( "\nUNSTABLE_MAP: no function declares more than one unstable id, "
+                "so the multi-id sweep is never exercised. A composite recursive "
+                "through two different ids (KC: TA_EMA + TA_ATR) must list both.\n" );
+        return TA_UNSTABLE_MAP_INCOMPLETE;
+    }
+
+    return TA_TEST_PASS;
 }
 
 /* ---- Generic CodegenRangeTestParam (Task 6) ---- */
@@ -765,19 +1118,23 @@ typedef struct {
      * enum sentinel, the index for its per-language non-vacuity counters. */
     const char *langName;
     int         langIndex;
-    /* Reference oracle pipe (ta_ref_serve) — fills the comparison baseline */
-    CodegenPipe *refCp;
     char *requestBuf;
     char *responseBuf;
 
     /* Error tracking */
     ErrorNumber codegenError;
+    /* A transcendental-lane compare over the bound. Kept out of codegenError,
+     * which stops every later leg, so the function's TRANSCENDENTAL MAX covers
+     * the whole sweep; folded into it before the verdict. */
+    ErrorNumber transcendentalError;
 
-    /* When set, build_json_request uses a large value for every IntegerRange
-     * opt param (Task 10 large-period coverage) instead of the default. */
+    /* When non-zero, the offset above the default that build_json_request uses
+     * for every IntegerRange opt param (Task 10 large-period coverage). Carries
+     * the offset rather than a flag so the two passes below emit the same period
+     * the holder was set to; 0 means "use the default". */
     int useLargePeriod;
 
-    /* Ref differential sweep: when optOverrideActive, build_json_request
+    /* Parameter sweep: when optOverrideActive, build_json_request
      * emits optOverride[i] for optional param i instead of the default (or
      * large-period) value. Stored as double; integer params truncate on
      * emission. Takes precedence over useLargePeriod. */
@@ -785,11 +1142,8 @@ typedef struct {
     double optOverride[SWEEP_MAX_OPT];
 
     /* Float-variant leg: build_json_request adds "use_float":1, routing the
-     * servers through the single-precision TA_S_ API. Comparisons then use
-     * an epsilon widened by epsilonScale (float noise from codegen operation
-     * reordering; 0 means the default scale of 1). */
+     * servers through the single-precision TA_S_ API. */
     int    useFloat;
-    double epsilonScale;
     /* Float leg: when set, build_json_request rounds every input value to float
      * and back to double (serialized with %.17g, exact) so the double-variant
      * baseline and the use_float single-precision leg operate on identical
@@ -821,7 +1175,6 @@ typedef struct {
     int    langSupported;
 
     /* Timing */
-    long long c_ref_total_ns;
     long long server_total_ns;
     int       timing_count;
 } CodegenRangeTestParam;
@@ -840,15 +1193,19 @@ static void run_float_leg(CodegenRangeTestParam *p, int withSentinel);
 
 /* A stress period for an IntegerRange opt param: above the historical CIRCBUF
  * static buffers (50/30), clamped to [min,max] and bounded so meaningful output
- * remains. Uses default+50 (not a fixed constant) so multi-period functions like
- * APO/PPO/ADOSC keep their fast<slow ordering and don't collapse to an all-zero
- * difference series (which would make the comparison pass while verifying nothing). */
-static int compute_large_int(const TA_OptInputParameterInfo *optInfo, int nbBars)
+ * remains. Uses default+offset (not a fixed constant) so multi-period functions
+ * like APO/PPO/ADOSC keep their fast<slow ordering and don't collapse to an
+ * all-zero difference series (which would make the comparison pass while
+ * verifying nothing).
+ *
+ */
+static int compute_large_int(const TA_OptInputParameterInfo *optInfo, int nbBars,
+                             int offset)
 {
     const TA_IntegerRange *r = (const TA_IntegerRange *)optInfo->dataSet;
     int lo = r ? (int)r->min : 1;
     int hi = r ? (int)r->max : 1;
-    int target = (int)optInfo->defaultValue + 50;
+    int target = (int)optInfo->defaultValue + offset;
     if( target > hi ) target = hi;
     if( target > nbBars - 5 ) target = nbBars - 5;
     if( target < lo ) target = lo;
@@ -859,7 +1216,8 @@ static int compute_large_int(const TA_OptInputParameterInfo *optInfo, int nbBars
  * (enums) and Real* params are left at their defaults. Returns the count that
  * ended up strictly larger than the default (so a large-period pass is meaningful). */
 static int set_large_opt_periods(TA_ParamHolder *paramHolder,
-                                 const TA_FuncInfo *funcInfo, int nbBars)
+                                 const TA_FuncInfo *funcInfo, int nbBars,
+                                 int offset)
 {
     unsigned int i;
     int nLarger = 0;
@@ -869,7 +1227,7 @@ static int set_large_opt_periods(TA_ParamHolder *paramHolder,
         TA_GetOptInputParameterInfo(funcInfo->handle, i, &optInfo);
         if( optInfo->type != TA_OptInput_IntegerRange )
             continue;
-        int large = compute_large_int(optInfo, nbBars);
+        int large = compute_large_int(optInfo, nbBars, offset);
         if( large > (int)optInfo->defaultValue )
             nLarger++;
         TA_SetOptInputParamInteger(paramHolder, i, large);
@@ -892,6 +1250,22 @@ static void reset_opt_periods_to_default(TA_ParamHolder *paramHolder,
 }
 
 /* ---- Generic JSON request builder (Task 7) ---- */
+
+/* Optional parameter i as build_json_request sends it: the override, else the
+ * large-period value, else the default. The in-process baseline calls with the
+ * same value, which is what makes it the baseline for that request. */
+static double request_opt_value(const CodegenRangeTestParam *p, unsigned int i)
+{
+    const TA_OptInputParameterInfo *optInfo;
+    TA_GetOptInputParameterInfo(p->funcInfo->handle, i, &optInfo);
+    if( p->optOverrideActive )
+        return optInfo->type == TA_OptInput_IntegerRange || optInfo->type == TA_OptInput_IntegerList
+               ? (double)(int)p->optOverride[i] : p->optOverride[i];
+    if( p->useLargePeriod && optInfo->type == TA_OptInput_IntegerRange )
+        return (double)compute_large_int(optInfo, p->nbBars, p->useLargePeriod);
+    return optInfo->type == TA_OptInput_IntegerRange || optInfo->type == TA_OptInput_IntegerList
+           ? (double)(int)optInfo->defaultValue : optInfo->defaultValue;
+}
 
 static int build_json_request(CodegenRangeTestParam *p,
                               TA_Integer startIdx, TA_Integer endIdx)
@@ -1011,25 +1385,10 @@ static int build_json_request(CodegenRangeTestParam *p,
 
         pos = codegen_appendf(buf, bufSize, pos, ",\"%s\":", optInfo->paramName);
 
-        switch( optInfo->type )
-        {
-        case TA_OptInput_RealRange:
-        case TA_OptInput_RealList:
-            pos = codegen_appendf(buf, bufSize, pos, "%.15g",
-                p->optOverrideActive ? p->optOverride[i] : optInfo->defaultValue);
-            break;
-        case TA_OptInput_IntegerRange:
-            pos = codegen_appendf(buf, bufSize, pos, "%d",
-                p->optOverrideActive ? (int)p->optOverride[i]
-                : p->useLargePeriod  ? compute_large_int(optInfo, p->nbBars)
-                                     : (int)optInfo->defaultValue);
-            break;
-        case TA_OptInput_IntegerList:
-            pos = codegen_appendf(buf, bufSize, pos, "%d",
-                p->optOverrideActive ? (int)p->optOverride[i]
-                                     : (int)optInfo->defaultValue);
-            break;
-        }
+        if( optInfo->type == TA_OptInput_RealRange || optInfo->type == TA_OptInput_RealList )
+            pos = codegen_appendf(buf, bufSize, pos, "%.17g", request_opt_value(p, i));
+        else
+            pos = codegen_appendf(buf, bufSize, pos, "%d", (int)request_opt_value(p, i));
     }
 
     /* Unstable period (for functions with TA_FUNC_FLG_UNST_PER) */
@@ -1050,34 +1409,6 @@ static int build_json_request(CodegenRangeTestParam *p,
 
 /* ---- Generic output comparison (Task 8) ---- */
 
-/* Functions whose OUTPUT VALUES intentionally diverge from the frozen pre-cutover
- * reference (ta_ref_serve) and are pinned by hand-written tests instead.
- * STOCHRSI (issue #107): its internal STOCHF now guards the divide with
- * TA_IS_ZERO where the reference divided a sub-epsilon flat-RSI-window residue
- * into full-scale [0,100] noise — so ta_ref_serve is the wrong value oracle for
- * it (same reason it is excluded from --fuzz-064). STOCHRSI's structural parity
- * (retCode/outBegIdx/outNBElement) stays strict on every backend, and its values
- * are pinned by test_stoch.c (test_stochrsi_epsilon_issue107). Standalone STOCH/
- * STOCHF keep the same guard but do NOT diverge from the reference on raw OHLC
- * (a flat raw window has highest==lowest exactly, diff==0), so they stay strictly
- * value-compared.
- *
- * CORREL (issue #242): the reference carries the one-pass
- * sumX2-(sumX*sumX)/period form, which keeps only the digits that survive that
- * subtraction. It reported a perfect correlation as 0, as -1, and as -1.73 —
- * outside [-1,1] — so it cannot referee the shifted-data form that replaced it.
- * Its values are pinned instead by test_correl.c, against oracles that share no
- * code with either version: a fresh per-window two-pass, NIST StRD Norris's
- * certified R-Squared, and identities exact by construction.
- *
- * This exemption applies ONLY to comparisons whose baseline is
- * the frozen reference — NOT the float leg, whose baseline is the current double
- * variant (a self-consistency check, see the widenFloatInputs guard at callsite). */
-static int codegen_ref_value_exempt(const char *name)
-{
-    return strcmp(name, "STOCHRSI") == 0
-        || strcmp(name, "CORREL") == 0;
-}
 
 /* The JSON response key for output `o`: the type name plus that output's rank
  * among outputs of the SAME type, rank omitted at 0 — so [real, integer, real]
@@ -1169,9 +1500,42 @@ static void compare_codegen_output_generic(
     if( p->lastRetCode != TA_SUCCESS )
         return;
 
-    /* If C produced no output, skip comparison */
-    if( p->lastNbElement == 0 )
+    /* Compare outNBElement.
+     *
+     * BEFORE the zero-output return below, not after it. The produced count is
+     * a claim the server makes whatever its value, and at C's zero it was the
+     * one claim nothing checked: the early return skipped this compare along
+     * with the value diff, so a server answering "success, 3 elements" where C
+     * answered "success, 0" read as agreement. The other direction — C
+     * produces, the server does not — always failed here, so the leg was
+     * one-sided rather than absent, which is why a green run said nothing
+     * about it.
+     *
+     * That is not a corner of the corpus. Every range short of the lookback
+     * lands here, which is most of what the startIdx axis sends (its own
+     * counters split `compared` from `withOutput` for exactly this reason),
+     * and a produced count is precisely what an off-by-one in a backend's
+     * lookback arithmetic gets wrong at the boundary where output begins. */
+    int cg_nbElement = json_get_int(p->responseBuf, "outNBElement");
+    if( p->lastNbElement != cg_nbElement )
+    {
+        printf("CODEGEN MISMATCH [TA_%s]: outNBElement C=%d codegen=%d\n",
+               p->funcInfo->name, (int)p->lastNbElement, cg_nbElement);
+        p->codegenError = TA_CODEGEN_NBELEMENT_MISMATCH;
         return;
+    }
+
+    /* Both sides produced nothing: the counts agreed just above, and there is
+     * no element to diff. outBegIdx is deliberately NOT compared here — see
+     * the counter's comment at the top of this file for what that leaves open
+     * and why it is a separate question. Counted per language and per output
+     * so the check above cannot go quiet unnoticed. */
+    if( p->lastNbElement == 0 )
+    {
+        if( p->langIndex >= 0 && p->langIndex < (int)NUM_LANGUAGES )
+            g_zeroCountCompared[p->langIndex]++;
+        return;
+    }
 
     /* Compare outBegIdx */
     int cg_begIdx = json_get_int(p->responseBuf, "outBegIdx");
@@ -1182,24 +1546,6 @@ static void compare_codegen_output_generic(
         p->codegenError = TA_CODEGEN_BEGIDX_MISMATCH;
         return;
     }
-
-    /* Compare outNBElement */
-    int cg_nbElement = json_get_int(p->responseBuf, "outNBElement");
-    if( p->lastNbElement != cg_nbElement )
-    {
-        printf("CODEGEN MISMATCH [TA_%s]: outNBElement C=%d codegen=%d\n",
-               p->funcInfo->name, (int)p->lastNbElement, cg_nbElement);
-        p->codegenError = TA_CODEGEN_NBELEMENT_MISMATCH;
-        return;
-    }
-
-    /* Structural parity verified above; skip the VALUE diff for functions that
-     * intentionally diverge from the frozen reference (#107 STOCHRSI, #242
-     * CORREL).
-     * NOT in the float leg (widenFloatInputs): there the baseline is the current
-     * double variant, so TA_S_ vs TA_ self-consistency must stay strictly checked. */
-    if( !p->widenFloatInputs && codegen_ref_value_exempt(p->funcInfo->name) )
-        return;
 
     /* Compare output values for the requested outputNb */
     if( p->outputIsInteger[outputNb] )
@@ -1226,7 +1572,7 @@ static void compare_codegen_output_generic(
     }
     else
     {
-        /* Real output comparison (epsilon) */
+        /* Real output comparison */
         char fieldName[64];
         codegen_output_field(fieldName, sizeof(fieldName), p->outputIsInteger, outputNb);
 
@@ -1234,56 +1580,75 @@ static void compare_codegen_output_generic(
         int parsed = json_get_double_array(p->responseBuf, fieldName,
                                             cg_out, MAX_NB_TEST_ELEMENT);
         if( codegen_check_parsed(p, fieldName, parsed) ) return;
+        /* The double leg's baseline is the in-process library on the same
+         * inputs, so every server is held bit for bit, bar the calls that reach
+         * a transcendental on a language whose math is not the C libm. */
+        int transcendental = 0;
+        double transcTol = 0.0, callMaxDev = 0.0;
+        if( !p->widenFloatInputs && p->langIndex >= 0 && p->langIndex < (int)NUM_LANGUAGES )
+            transcTol = codegen_lang_transcendental_tol(ALL_LANGUAGES[p->langIndex].name);
+        if( transcTol > 0.0 )
+        {
+            double optVals[SWEEP_MAX_OPT];
+            unsigned int k;
+            for( k = 0; k < p->funcInfo->nbOptInput && k < SWEEP_MAX_OPT; k++ )
+                optVals[k] = request_opt_value(p, k);
+            transcendental = codegen_call_is_transcendental(p->funcInfo->handle, optVals, (int)k);
+        }
+        int vmath = !p->widenFloatInputs
+                    && p->langIndex >= 0 && p->langIndex < (int)NUM_LANGUAGES
+                    && codegen_call_needs_vmath_tol(ALL_LANGUAGES[p->langIndex].name,
+                                                    p->funcInfo->name);
         for( int i = 0; i < p->lastNbElement && i < parsed; i++ )
         {
             double cVal = p->outRealBufs[outputNb][i];
             double diff = fabs(cVal - cg_out[i]);
             double threshold;
-            if( p->widenFloatInputs )
+            if( vmath )
             {
-                /* Float leg: BOTH sides are the same server on the same
-                 * float-widened inputs — its single-precision entry point vs its
-                 * own double one — so equal computation must give equal doubles
-                 * and the only spread is the transport (it was <1e-11 through
-                 * %.15g; output arrays are exact on every backend since
-                 * #257/#258).
-                 *
-                 * The old 1e-6 here dated from when this leg compared against the
-                 * frozen single-precision reference, which computed IN float.
-                 * That rationale is gone, and 1e-6 is useless against the defect
-                 * this leg exists for: one arithmetic op left in float is ~6e-8
-                 * relative (float's own resolution is 2^-23 = 1.19e-7), i.e.
-                 * BELOW the threshold. Use the same 1e-9 the double leg proved
-                 * holds through this transport.
-                 *
-                 * epsilonScale is still honoured so a caller can widen it. */
-                double scale = (p->epsilonScale > 0.0) ? p->epsilonScale : 1.0;
-                threshold = CODEGEN_EPSILON_DOUBLE * fmax(1.0, fabs(cVal)) * scale;
-            }
-            else
-            {
-                /* Double leg, tightened 1e-6 -> 1e-9 (issue #113 follow-up).
-                 * A full-precision measurement of every language server against the
-                 * frozen reference found the cross-language / cross-version
-                 * divergence is <1e-11 for all 161 functions EXCEPT LINEARREG_ANGLE
-                 * (~4.4e-10, the authorized #103 O(1) sliding-sum recurrence vs the
-                 * frozen O(n) recompute). The 1e-6 floor was never a transport
-                 * limit — the transport contributes <1e-11, and since #257/#258
-                 * only through the %.15g INPUTS — so 1e-9 holds with margin:
-                 * 1e-9 absolute below 1, 1e-9 relative above. Bit-exact
-                 * cross-language parity on seed data is separately gated by
-                 * --xlang-hash. */
-                threshold = CODEGEN_EPSILON_DOUBLE * fmax(1.0, fabs(cVal));
-            }
-            if( diff > threshold )
-            {
-                printf("CODEGEN MISMATCH [TA_%s]: %s[%d] C=%.10f codegen=%.10f diff=%.2e\n",
-                       p->funcInfo->name, fieldName, i,
-                       p->outRealBufs[outputNb][i], cg_out[i], diff);
+                g_vmathCompared[p->langIndex]++;
+                if( fuzz_vmath_near(cVal, cg_out[i]) )
+                    continue;
+                printf("CODEGEN MISMATCH [TA_%s]: %s[%d] C=%.17g (%a) codegen=%.17g (%a), "
+                       "kernel against libm\n", p->funcInfo->name, fieldName, i,
+                       cVal, cVal, cg_out[i], cg_out[i]);
                 p->codegenError = TA_CODEGEN_OUTPUT_MISMATCH;
                 return;
             }
+            /* The float leg compares one server with itself, its float entry
+             * point against its double one on the same widened inputs: the same
+             * computation, so the same bits in every language. */
+            if( p->widenFloatInputs || !transcendental )
+            {
+                if( memcmp(&cVal, &cg_out[i], sizeof(double)) != 0 )
+                {
+                    printf("CODEGEN MISMATCH [TA_%s]: %s[%d] C=%.17g (%a) codegen=%.17g (%a), "
+                           "bitwise\n", p->funcInfo->name, fieldName, i,
+                           cVal, cVal, cg_out[i], cg_out[i]);
+                    p->codegenError = TA_CODEGEN_OUTPUT_MISMATCH;
+                    return;
+                }
+                continue;
+            }
+            /* A bound scaled by |value| is infinite at an infinity, and a NaN
+             * fails every comparison: both must match in kind before it applies
+             * (a NaN's payload may differ between languages). */
+            double dev = codegen_scaled_dev(cVal, cg_out[i]);
+            if( dev > callMaxDev ) callMaxDev = dev;
+            threshold = transcTol * fmax(1.0, fabs(cVal));
+            if( (!isfinite(cVal) || !isfinite(cg_out[i])) ? dev > 0.0 : diff > threshold )
+            {
+                if( p->transcendentalError == TA_TEST_PASS )
+                    printf("CODEGEN MISMATCH [TA_%s]: %s[%d] C=%.17g (%a) codegen=%.17g (%a) "
+                           "scaled diff=%.3e over the transcendental bound %g\n",
+                           p->funcInfo->name, fieldName, i, cVal, cVal, cg_out[i], cg_out[i],
+                           dev, transcTol);
+                p->transcendentalError = TA_CODEGEN_OUTPUT_MISMATCH;
+            }
         }
+        if( transcendental )
+            codegen_transcendental_note(ALL_LANGUAGES[p->langIndex].name,
+                                        p->funcInfo->name, callMaxDev);
     }
 
     /* Parse server timing_ns if present */
@@ -1315,40 +1680,68 @@ static void compare_codegen_output_generic(
  * dead); in a DEBUG-profile server it panics on the overflow check.
  *
  * This sweep drives the server across short ranges near the lookback (startIdx 0,
- * endIdx 0..lookback+margin) and diffs each against ta_ref_serve, so:
+ * endIdx 0..lookback+margin) and diffs each against the in-process library, so:
  *   - release: adds value-coherency coverage at the lookback boundary, and
  *   - debug:   turns any arithmetic overflow/underflow into a hard failure
  *              (a server crash closes the pipe -> a non-PASS read here).
  *
- * Comparing ref-vs-server at the SAME (startIdx, endIdx) is always valid, so no
+ * Comparing both at the SAME (startIdx, endIdx) is always valid, so no
  * DO_NOT_COMPARE exemptions are needed: path-dependence (AD/OBV/SAR/...) only
  * affects cross-range coherency, which this does not test. */
 #define EDGE_SWEEP_MARGIN 3
-static double parse_ref_baseline(CodegenRangeTestParam *p);  /* defined below */
 
-/* One (startIdx, endIdx) pair, reference against the server under test. Returns
- * 0 when the caller should stop (the error is already recorded and printed), 1
- * to carry on -- including when the range was skipped because the reference
- * itself answered an error. */
-static int edge_compare_one(CodegenRangeTestParam *p, TA_Integer startIdx,
-                            TA_Integer endIdx, int countAsStartSweep)
+static void setup_inputs(TA_ParamHolder *paramHolder, const TA_FuncInfo *funcInfo,
+                         const TA_History *history);
+
+/* The baseline every server's double leg is diffed against: the in-process
+ * library, called with exactly what build_json_request sends -- the same
+ * inputs, the optional values of request_opt_value(), and the unstable periods
+ * the request reads from this process. */
+static void inproc_baseline(CodegenRangeTestParam *p, TA_Integer startIdx, TA_Integer endIdx)
 {
-    build_json_request(p, startIdx, endIdx);
+    TA_ParamHolder *h = NULL;
+    TA_Integer beg = 0, nb = 0;
+    unsigned int i;
 
-    /* Reference baseline (ta_ref_serve). */
-    ErrorNumber rref = codegen_pipe_call(p->refCp, p->requestBuf,
-                                         p->responseBuf, JSON_BUF_SIZE);
-    if( rref != TA_TEST_PASS )
+    if( TA_ParamHolderAlloc(p->funcInfo->handle, &h) != TA_SUCCESS )
     {
-        printf("EDGE SWEEP [TA_%s]: reference server call failed at (%d,%d)\n",
-               p->funcInfo->name, (int)startIdx, (int)endIdx);
-        p->codegenError = rref;
-        return 0;
+        p->lastRetCode = TA_ALLOC_ERR;
+        p->lastBegIdx = p->lastNbElement = 0;
+        return;
     }
-    if( json_is_error(p->responseBuf) )
-        return 1;  /* function unsupported / errored at this range */
-    parse_ref_baseline(p);
-    TA_Integer refNb = p->lastNbElement;
+    setup_inputs(h, p->funcInfo, p->history);
+    for( i = 0; i < p->funcInfo->nbOptInput; i++ )
+    {
+        const TA_OptInputParameterInfo *optInfo;
+        TA_GetOptInputParameterInfo(p->funcInfo->handle, i, &optInfo);
+        if( optInfo->type == TA_OptInput_RealRange || optInfo->type == TA_OptInput_RealList )
+            TA_SetOptInputParamReal(h, i, request_opt_value(p, i));
+        else
+            TA_SetOptInputParamInteger(h, i, (TA_Integer)request_opt_value(p, i));
+    }
+    for( i = 0; i < p->funcInfo->nbOutput && i < MAX_OUTPUTS; i++ )
+    {
+        if( p->outputIsInteger[i] )
+            TA_SetOutputParamIntegerPtr(h, i, p->outIntBufs[i]);
+        else
+            TA_SetOutputParamRealPtr(h, i, p->outRealBufs[i]);
+    }
+    p->lastRetCode   = TA_CallFunc(h, startIdx, endIdx, &beg, &nb);
+    p->lastBegIdx    = beg;
+    p->lastNbElement = nb;
+    TA_ParamHolderFree(h);
+}
+
+/* One (startIdx, endIdx) pair, the in-process library against the server under
+ * test, with `pad` spare output slots. Returns 0 when the caller should stop
+ * (the error is already recorded and printed), 1 to carry on. */
+static int edge_call_compare(CodegenRangeTestParam *p, TA_Integer startIdx,
+                             TA_Integer endIdx, int pad)
+{
+    p->outPad = pad;
+    build_json_request(p, startIdx, endIdx);
+    p->outPad = 0;
+    inproc_baseline(p, startIdx, endIdx);
 
     /* Language server under test. A crash (e.g. a debug-build arithmetic
      * overflow) closes the pipe, so the read returns non-PASS here. */
@@ -1357,22 +1750,21 @@ static int edge_compare_one(CodegenRangeTestParam *p, TA_Integer startIdx,
     if( rlang != TA_TEST_PASS )
     {
         printf("CODEGEN EDGE CRASH [TA_%s]: server stopped responding at "
-               "range (%d,%d) -- likely a debug-build arithmetic overflow\n",
-               p->funcInfo->name, (int)startIdx, (int)endIdx);
+               "range (%d,%d) out_pad %d -- likely a debug-build arithmetic overflow\n",
+               p->funcInfo->name, (int)startIdx, (int)endIdx, pad);
         p->codegenError = rlang;
         return 0;
     }
 
-    /* The reference answered this exact request, so an error from a server that
-     * answered the same function at the full range is a divergence, not an
-     * unsupported-skip -- and compare_codegen_output_generic returns SILENTLY on
-     * an error response, so without this the interesting failures land in the
-     * one place nothing looks. */
+    /* An error from a server that answered the same function at the full range
+     * is a divergence, not an unsupported-skip -- and compare_codegen_output_
+     * generic returns SILENTLY on an error response, so without this the
+     * interesting failures land in the one place nothing looks. */
     if( p->langSupported && json_is_error(p->responseBuf) )
     {
         printf("CODEGEN EDGE MISMATCH [TA_%s]: server error at range (%d,%d) "
-               "where the reference produced a result: %.160s\n",
-               p->funcInfo->name, (int)startIdx, (int)endIdx, p->responseBuf);
+               "out_pad %d where the in-process library produced a result: %.160s\n",
+               p->funcInfo->name, (int)startIdx, (int)endIdx, pad, p->responseBuf);
         p->codegenError = TA_CODEGEN_RETCODE_MISMATCH;
         return 0;
     }
@@ -1381,10 +1773,33 @@ static int edge_compare_one(CodegenRangeTestParam *p, TA_Integer startIdx,
         compare_codegen_output_generic(p, o);
     if( p->codegenError != TA_TEST_PASS )
     {
-        printf("  (edge range was (%d,%d))\n", (int)startIdx, (int)endIdx);
+        printf("  (edge range was (%d,%d) out_pad %d)\n", (int)startIdx, (int)endIdx, pad);
         return 0;
     }
-    if( countAsStartSweep && p->langIndex >= 0 && p->langIndex < (int)NUM_LANGUAGES )
+    return 1;
+}
+
+static int edge_compare_one(CodegenRangeTestParam *p, TA_Integer startIdx,
+                            TA_Integer endIdx, int countAsStartSweep)
+{
+    int validLang = p->langIndex >= 0 && p->langIndex < (int)NUM_LANGUAGES;
+
+    if( !edge_call_compare(p, startIdx, endIdx, 0) )
+        return 0;
+    TA_Integer refNb = p->lastNbElement;
+
+    if( validLang && lang_drops_oob_stores(ALL_LANGUAGES[p->langIndex].name) )
+    {
+        long tailReports = codegen_tail_reports_ever();
+        if( !edge_call_compare(p, startIdx, endIdx, OUT_SLACK_PAD) )
+            return 0;
+        if( !json_is_error(p->responseBuf)
+            && json_get_int(p->responseBuf, "out_len") > p->lastNbElement
+            && codegen_tail_reports_ever() > tailReports )
+            g_edgeTailChecked[p->langIndex]++;
+    }
+
+    if( countAsStartSweep && validLang )
     {
         g_startSweepCompared[p->langIndex]++;
         if( refNb > 0 )
@@ -1430,7 +1845,7 @@ static void run_edge_range_sweep(CodegenRangeTestParam *p)
      * lookback and never approached the bound. Sized to the produced extent
      * (see the server emitters), each pair below is now a live test of it.
      *
-     * Comparing ref-vs-server at the SAME (startIdx, endIdx) is valid whatever
+     * Comparing both at the SAME (startIdx, endIdx) is valid whatever
      * the function's range-stability class, so no exemptions are needed here
      * either: path dependence affects cross-range coherency, which this does
      * not test. */
@@ -1459,11 +1874,6 @@ static void run_edge_range_sweep(CodegenRangeTestParam *p)
 
             if( sIdx < 1 || sIdx > N - 1 || eIdx > N - 1 || eIdx < sIdx )
                 continue;   /* startIdx 0 is the sweep above; the rest is off the series */
-            if( ref_diverges_on_partial_range(p->funcInfo->name, sIdx, lookback) )
-            {
-                g_startSweepSkipped98++;
-                continue;
-            }
             for( j = 0; j < i; j++ )
                 if( pairs[j][0] == sIdx && pairs[j][1] == eIdx ) { dup = 1; break; }
             if( dup )
@@ -1487,7 +1897,7 @@ static TA_RetCode codegen_range_generic(
     CodegenRangeTestParam *p = (CodegenRangeTestParam *)opaqueData;
 
     /* Unstable integer outputs (HT_TRENDMODE) go through the real-path
-     * comparator, like the hand tests' FREE_INT_BUFFER conversion. */
+     * comparator. */
     *isOutputInteger = (unsigned int)p->outputIsInteger[outputNb];
     if( p->outputIsInteger[outputNb] && p->unstId != TA_TEST_UNST_NONE )
         *isOutputInteger = 0;
@@ -1500,41 +1910,34 @@ static TA_RetCode codegen_range_generic(
      * output 1, etc. — so the startIdx/endIdx differ between outputNb calls
      * and we cannot cache across them. */
 
-    /* Re-point all output buffers (TA_CallFunc writes into these) */
+    /* The requested output is written straight into the sweep's buffer, so
+     * its out-of-bound checks see every slot the call writes. */
     for( unsigned int i = 0; i < p->funcInfo->nbOutput; i++ )
     {
         if( p->outputIsInteger[i] )
-            TA_SetOutputParamIntegerPtr(p->paramHolder, i, p->outIntBufs[i]);
+            TA_SetOutputParamIntegerPtr(p->paramHolder, i,
+                                        i == outputNb ? outputBufferInt : p->outIntBufs[i]);
         else
-            TA_SetOutputParamRealPtr(p->paramHolder, i, p->outRealBufs[i]);
+            TA_SetOutputParamRealPtr(p->paramHolder, i,
+                                     i == outputNb ? outputBuffer : p->outRealBufs[i]);
     }
 
-    /* Call the C reference function via ta_abstract */
     p->lastRetCode = TA_CallFunc(p->paramHolder, startIdx, endIdx,
                                   &p->lastBegIdx, &p->lastNbElement);
 
+    /* The sweep's buffer is freed when it returns: leave the holder on its own. */
+    if( p->outputIsInteger[outputNb] )
+        TA_SetOutputParamIntegerPtr(p->paramHolder, outputNb, p->outIntBufs[outputNb]);
+    else
+        TA_SetOutputParamRealPtr(p->paramHolder, outputNb, p->outRealBufs[outputNb]);
 
     *outBegIdx = p->lastBegIdx;
     *outNbElement = p->lastNbElement;
 
-    /* Copy the requested output into the doRangeTest buffer */
-    if( p->lastRetCode == TA_SUCCESS && p->lastNbElement > 0 )
+    if( p->lastRetCode == TA_SUCCESS && p->outputIsInteger[outputNb] && !*isOutputInteger )
     {
-        if( *isOutputInteger )
-        {
-            for( int i = 0; i < p->lastNbElement; i++ )
-                outputBufferInt[i] = p->outIntBufs[outputNb][i];
-        }
-        else if( p->outputIsInteger[outputNb] )
-        {
-            for( int i = 0; i < p->lastNbElement; i++ )
-                outputBuffer[i] = (TA_Real)p->outIntBufs[outputNb][i];
-        }
-        else
-        {
-            for( int i = 0; i < p->lastNbElement; i++ )
-                outputBuffer[i] = p->outRealBufs[outputNb][i];
-        }
+        for( int i = 0; i < p->lastNbElement; i++ )
+            outputBuffer[i] = (TA_Real)outputBufferInt[i];
     }
 
     /* Codegen comparison is done once in test_one_function (full range).
@@ -1591,6 +1994,292 @@ static void setup_inputs(TA_ParamHolder *paramHolder,
 }
 
 /* Optional inputs are left at defaults (TA_ParamHolderAlloc sets them). */
+
+/* ---- What raising an unstable period does ----
+ *
+ * SERVER_VERIFY: no output value, since each assertion relates two calls of
+ * the C library to each other. Every function's lookback under the raised
+ * periods is compared with each server's.
+ */
+
+#define SHIFT_K    5
+#define SHIFT_CAP  512
+
+/* Parameter vectors: the defaults, every integer range at its minimum, then
+ * every list parameter (an MA type) at its n-th value. */
+#define SHIFT_VEC_DEFAULT   0
+#define SHIFT_VEC_MINIMUM   1
+#define SHIFT_VEC_LIST      2
+
+typedef struct {
+    TA_RetCode rc;
+    TA_Integer lookback, beg, nb;
+    int        moved;   /* parameters this vector took off their default */
+    int        lists;   /* values in the function's longest list parameter */
+    double     real[MAX_OUTPUTS][SHIFT_CAP];
+    int        integer[MAX_OUTPUTS][SHIFT_CAP];
+} ShiftRun;
+
+typedef struct {
+    const TA_History *history;
+    ErrorNumber error;
+    int owners;          /* functions carrying TA_FUNC_FLG_UNST_PER */
+    int ownersAtMinimum; /* of those, compared again with a parameter at its minimum */
+    int movers;          /* functions whose default call an unstable period reaches */
+    int flatDefault;     /* calls no period reaches, compared unchanged: defaults */
+    int flatMinimum;     /* the same, with an integer parameter at its minimum */
+    int flatList;        /* the same, with a list parameter off its default */
+} ShiftCtx;
+
+/* One call over the whole history at one parameter vector. Reads the unstable
+ * periods in force. */
+static void shift_run(const TA_FuncInfo *funcInfo, const TA_History *history,
+                      int vector, ShiftRun *run)
+{
+    TA_ParamHolder *h = NULL;
+    unsigned int i;
+
+    memset(run, 0, sizeof(*run));
+    run->lookback = -1;
+    run->rc = TA_ParamHolderAlloc(funcInfo->handle, &h);
+    if( run->rc != TA_SUCCESS )
+        return;
+    setup_inputs(h, funcInfo, history);
+    for( i = 0; i < funcInfo->nbOptInput; i++ )
+    {
+        const TA_OptInputParameterInfo *oi;
+        int value;
+
+        TA_GetOptInputParameterInfo(funcInfo->handle, i, &oi);
+        if( oi->type == TA_OptInput_IntegerList && oi->dataSet &&
+            (int)((const TA_IntegerList *)oi->dataSet)->nbElement > run->lists )
+            run->lists = (int)((const TA_IntegerList *)oi->dataSet)->nbElement;
+        if( vector == SHIFT_VEC_MINIMUM && oi->type == TA_OptInput_IntegerRange && oi->dataSet )
+            value = ((const TA_IntegerRange *)oi->dataSet)->min;
+        else if( vector >= SHIFT_VEC_LIST && oi->type == TA_OptInput_IntegerList && oi->dataSet &&
+                 (unsigned int)(vector - SHIFT_VEC_LIST) < ((const TA_IntegerList *)oi->dataSet)->nbElement )
+            value = ((const TA_IntegerList *)oi->dataSet)->data[vector - SHIFT_VEC_LIST].value;
+        else
+            continue;
+        if( value != (int)oi->defaultValue )
+            run->moved++;
+        TA_SetOptInputParamInteger(h, i, value);
+    }
+    for( i = 0; i < funcInfo->nbOutput && i < MAX_OUTPUTS; i++ )
+    {
+        const TA_OutputParameterInfo *oo;
+        TA_GetOutputParameterInfo(funcInfo->handle, i, &oo);
+        if( oo->type == TA_Output_Integer )
+            TA_SetOutputParamIntegerPtr(h, i, run->integer[i]);
+        else
+            TA_SetOutputParamRealPtr(h, i, run->real[i]);
+    }
+    if( TA_GetLookback(h, &run->lookback) != TA_SUCCESS )
+        run->lookback = -1;
+    run->rc = TA_CallFunc(h, 0, (TA_Integer)history->nbBars - 1, &run->beg, &run->nb);
+    TA_ParamHolderFree(h);
+}
+
+/* Is `later` the run `first` with its `delta` leading values removed? */
+static int shift_same_tail(const TA_FuncInfo *funcInfo, const ShiftRun *first,
+                           const ShiftRun *later, int delta)
+{
+    unsigned int o;
+
+    if( later->beg != first->beg + delta || later->nb != first->nb - delta )
+        return 0;
+    for( o = 0; o < funcInfo->nbOutput && o < MAX_OUTPUTS; o++ )
+    {
+        if( memcmp(later->real[o], first->real[o] + delta,
+                   sizeof(double) * (size_t)later->nb) != 0 ||
+            memcmp(later->integer[o], first->integer[o] + delta,
+                   sizeof(int) * (size_t)later->nb) != 0 )
+            return 0;
+    }
+    return 1;
+}
+
+/* Any call: with every id set above its lookback, either the lookback moves,
+ * or no unstable period reaches the call and nothing it writes may change.
+ * Returns 0 once the vectors run out. */
+static int shift_recipe(const TA_FuncInfo *funcInfo, ShiftCtx *ctx, int vector)
+{
+    static ShiftRun at0, raised;
+
+    TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+    shift_run(funcInfo, ctx->history, vector, &at0);
+    if( vector >= SHIFT_VEC_LIST + at0.lists )
+        return 0;
+    if( vector != SHIFT_VEC_DEFAULT && at0.moved == 0 )
+        return 1;   /* repeats the defaults */
+    if( at0.lookback < 0 )
+    {
+        if( vector == SHIFT_VEC_DEFAULT )
+        {
+            printf("\nUNSTABLE SHIFT [%s]: no lookback at the default parameters\n",
+                   funcInfo->name);
+            ctx->error = TA_UNSTABLE_SHIFT_FAIL;
+        }
+        return 1;   /* a combination the function rejects */
+    }
+    if( at0.rc != TA_SUCCESS )
+    {
+        printf("\nUNSTABLE SHIFT [%s]: the call failed (rc=%d, vector %d)\n",
+               funcInfo->name, (int)at0.rc, vector);
+        ctx->error = TA_UNSTABLE_SHIFT_FAIL;
+        return 0;
+    }
+    TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, (unsigned int)at0.lookback + 1);
+    shift_run(funcInfo, ctx->history, vector, &raised);
+    if( vector == SHIFT_VEC_DEFAULT )
+    {
+        ErrorNumber svErr = server_verify_lookback_value(funcInfo->name, NULL, 0);
+        if( svErr != TA_TEST_PASS )
+        {
+            TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+            ctx->error = svErr;
+            return 0;
+        }
+    }
+    TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+    if( raised.lookback != at0.lookback )
+    {
+        if( vector != SHIFT_VEC_DEFAULT )
+            return 1;
+        ctx->movers++;
+        if( get_unst_id(funcInfo->name) == TA_TEST_UNST_NONE )
+        {
+            printf("\nUNSTABLE SHIFT [%s]: an unstable period moves its lookback (%d to %d) "
+                   "but UNSTABLE_MAP has no row for it\n",
+                   funcInfo->name, (int)at0.lookback, (int)raised.lookback);
+            ctx->error = TA_UNSTABLE_SHIFT_FAIL;
+        }
+        return 1;
+    }
+    if( raised.rc != TA_SUCCESS || !shift_same_tail(funcInfo, &at0, &raised, 0) )
+    {
+        printf("\nUNSTABLE SHIFT [%s]: its lookback does not move with the unstable "
+               "periods, yet its output does (vector %d)\n", funcInfo->name, vector);
+        ctx->error = TA_UNSTABLE_SHIFT_FAIL;
+        return 0;
+    }
+    if( at0.nb > 0 )
+    {
+        if( vector == SHIFT_VEC_DEFAULT )      ctx->flatDefault++;
+        else if( vector == SHIFT_VEC_MINIMUM ) ctx->flatMinimum++;
+        else                                   ctx->flatList++;
+    }
+    return 1;
+}
+
+/* An owner: its own id (its first UNSTABLE_MAP row) adds exactly that many bars
+ * and leaves every value it still reports as it was. */
+static void shift_owner(const TA_FuncInfo *funcInfo, ShiftCtx *ctx, int vector)
+{
+    static ShiftRun at0, raised;
+    const char *where = vector == SHIFT_VEC_MINIMUM ? " at minimum parameters" : "";
+    TA_FuncUnstId own = get_unst_id(funcInfo->name);
+    int delta, heldAtPeriod1;
+
+    if( own == TA_TEST_UNST_NONE )
+    {
+        printf("\nUNSTABLE SHIFT [%s]: owns an unstable period but UNSTABLE_MAP has "
+               "no row for it\n", funcInfo->name);
+        ctx->error = TA_UNSTABLE_SHIFT_FAIL;
+        return;
+    }
+    shift_run(funcInfo, ctx->history, vector, &at0);
+    if( vector == SHIFT_VEC_MINIMUM && at0.moved == 0 )
+        return;   /* no integer parameter: the defaults again */
+    TA_SetUnstablePeriod(own, SHIFT_K);
+    shift_run(funcInfo, ctx->history, vector, &raised);
+    TA_SetUnstablePeriod(own, 0);
+
+    /* The four that take no unstable period at period 1. */
+    heldAtPeriod1 = vector == SHIFT_VEC_MINIMUM &&
+        ( strcmp(funcInfo->name, "MINUS_DI") == 0 || strcmp(funcInfo->name, "MINUS_DM") == 0 ||
+          strcmp(funcInfo->name, "PLUS_DI")  == 0 || strcmp(funcInfo->name, "PLUS_DM")  == 0 );
+    delta = heldAtPeriod1 ? 0 : SHIFT_K;
+
+    if( at0.rc != TA_SUCCESS || raised.rc != TA_SUCCESS ||
+        raised.lookback != at0.lookback + delta )
+    {
+        printf("\nUNSTABLE SHIFT [%s]%s: its own unstable period at %d moved the lookback "
+               "from %d to %d, expected %d more (rc %d, %d)\n",
+               funcInfo->name, where, SHIFT_K, (int)at0.lookback, (int)raised.lookback,
+               delta, (int)at0.rc, (int)raised.rc);
+        ctx->error = TA_UNSTABLE_SHIFT_FAIL;
+        return;
+    }
+    if( raised.nb <= 0 )
+    {
+        printf("\nUNSTABLE SHIFT [%s]%s: no value left to compare on %u bars\n",
+               funcInfo->name, where, ctx->history->nbBars);
+        ctx->error = TA_UNSTABLE_SHIFT_VACUOUS;
+        return;
+    }
+    if( !shift_same_tail(funcInfo, &at0, &raised, delta) )
+    {
+        printf("\nUNSTABLE SHIFT [%s]%s: raising its own unstable period to %d changed "
+               "a value it still reports\n", funcInfo->name, where, SHIFT_K);
+        ctx->error = TA_UNSTABLE_SHIFT_FAIL;
+        return;
+    }
+    if( vector == SHIFT_VEC_MINIMUM ) ctx->ownersAtMinimum++;
+    else                              ctx->owners++;
+}
+
+static void shift_one_function(const TA_FuncInfo *funcInfo, void *opaque)
+{
+    ShiftCtx *ctx = (ShiftCtx *)opaque;
+    int vector;
+
+    for( vector = SHIFT_VEC_DEFAULT; ctx->error == TA_TEST_PASS; vector++ )
+        if( !shift_recipe(funcInfo, ctx, vector) )
+            break;
+    TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+    if( ctx->error != TA_TEST_PASS || !(funcInfo->flags & TA_FUNC_FLG_UNST_PER) )
+        return;
+    shift_owner(funcInfo, ctx, SHIFT_VEC_DEFAULT);
+    if( ctx->error == TA_TEST_PASS )
+        shift_owner(funcInfo, ctx, SHIFT_VEC_MINIMUM);
+}
+
+ErrorNumber test_func_unstable_shift( TA_History *history )
+{
+    ShiftCtx ctx;
+    int serverLookbacks = server_verify_lookback_values();
+
+    memset(&ctx, 0, sizeof(ctx));
+    ctx.history = history;
+    ctx.error = TA_TEST_PASS;
+    if( history->nbBars > SHIFT_CAP )
+    {
+        printf("\nUNSTABLE SHIFT: the history outgrew the test's %d-bar buffers\n", SHIFT_CAP);
+        return TA_UNSTABLE_SHIFT_VACUOUS;
+    }
+    TA_ForEachFunc(shift_one_function, &ctx);
+    TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+    if( ctx.error != TA_TEST_PASS )
+        return ctx.error;
+    if( ctx.owners == 0 || ctx.ownersAtMinimum == 0 || ctx.movers <= ctx.owners ||
+        ctx.flatDefault == 0 || ctx.flatMinimum == 0 || ctx.flatList == 0 )
+    {
+        printf("\nUNSTABLE SHIFT: %d owner(s) compared, %d again at a minimum parameter; "
+               "%d function(s) whose lookback moves, which must exceed the owners; "
+               "%d call(s) compared unchanged at the defaults, %d at a minimum parameter "
+               "and %d at another list value\n",
+               ctx.owners, ctx.ownersAtMinimum, ctx.movers, ctx.flatDefault,
+               ctx.flatMinimum, ctx.flatList);
+        return TA_UNSTABLE_SHIFT_VACUOUS;
+    }
+    if( server_verify_active() && server_verify_lookback_values() == serverLookbacks )
+    {
+        printf("\nUNSTABLE SHIFT: no lookback was compared with any language server\n");
+        return TA_UNSTABLE_SHIFT_VACUOUS;
+    }
+    return TA_TEST_PASS;
+}
 
 static void setup_outputs(CodegenRangeTestParam *p)
 {
@@ -1668,6 +2357,43 @@ static unsigned int get_integer_tolerance(const TA_FuncInfo *funcInfo)
     return 0;
 }
 
+/* The grace of the TA_STABLE_CONVERGING envelope, per function: bars left
+ * uncompared, counted from the output's start plus the swept unstable period.
+ * 0 is the id's own (100, or 200 for T3 / STC / SWAK_BP, in test_util.c). A
+ * function listed here inherits its id and converges more slowly than the id's
+ * owner, so the grace is keyed on its name, not on a new id. On the 252-bar
+ * corpus nothing is reachable past 252 - lookback - 1, so a grace that long
+ * compares nothing: doRangeTestMulti fails a CONVERGING sweep that compared
+ * no value, and that floor is what bounds every row here from above. */
+static const struct { const char *name; unsigned int grace; } perFuncGrace[] = {
+    /* KVO is a small difference of two large EMA of the volume force: on the
+     * corpus mean |KVO| is 7% of either average, so one seed error is ~14x the
+     * output.
+     * MEASURED (#484): 160 fails, 175 compares bars 230-251 at worst 0.13 of
+     * the tolerance, 197 and up compares nothing (252 - 55 - 1 = 196). */
+    { "KVO", 175 },
+    /* At its defaults STC's lookback is 67, which leaves the id's own grace
+     * nothing to compare. MEASURED: 150 fails on 4 of 4 seeds, 175 holds on
+     * 48 of 48. */
+    { "STC", 175 },
+};
+
+static unsigned int get_grace_period(const TA_FuncInfo *funcInfo)
+{
+    return codegen_range_grace(funcInfo->name);
+}
+
+/* Documented in test_codegen.h. */
+unsigned int codegen_range_grace(const char *funcName)
+{
+    for( unsigned int i = 0; i < sizeof(perFuncGrace)/sizeof(perFuncGrace[0]); i++ )
+    {
+        if( strcmp(funcName, perFuncGrace[i].name) == 0 )
+            return perFuncGrace[i].grace;
+    }
+    return 0;
+}
+
 /* ---- Determine range-stability class for doRangeTestEx ---- */
 
 /* Explicit per-function range-test tolerance class (see TA_RangeStability).
@@ -1712,13 +2438,21 @@ static TA_RangeStability stability_class(const TA_FuncInfo *funcInfo)
         "ACOS", "ASIN", "ATAN", "CEIL", "COS", "COSH", "EXP", "FLOOR", "LN",
         "LOG10", "SIN", "SINH", "SQRT", "TAN", "TANH", "ADD", "SUB", "MULT", "DIV",
         /* per-bar price transforms */
-        "AVGPRICE", "MEDPRICE", "TYPPRICE", "WCLPRICE", "BOP", "TRANGE",
+        "AVGPRICE", "MEDPRICE", "TYPPRICE", "WCLPRICE", "BOP", "TRANGE", "CPR",
         /* per-bar momentum (difference / ratio of two bars) */
         "MOM", "ROC", "ROCP", "ROCR", "ROCR100",
         /* comparison-selected window extrema (cached min/max, no FP accumulation) */
         "MIN", "MAX", "MINMAX", "MIDPOINT", "MIDPRICE", "WILLR", "AROON", "AROONOSC",
+        "ICHIMOKU",
         /* fresh per-bar rescan (window re-summed in bar-absolute order each output) */
-        "AVGDEV",
+        "AVGDEV", "ALMA", "ULCER_ROLL",
+        /* running sums held exactly, so no rounding is carried across bars */
+        "CG",
+        /* fresh per-bar rescan, integer count -- no FP total carried across bars */
+        "PERCENTRANK",
+        /* incrementally maintained sorted window -- the state is exact copies
+         * of input values, so the output is an input element verbatim */
+        "PERCENTILE",
         /* fresh sliding window, no accumulator */
         "IMI",
         /* NOTE: LINEARREG / LINEARREG_ANGLE / LINEARREG_INTERCEPT / LINEARREG_SLOPE
@@ -1775,32 +2509,31 @@ static TA_RangeStability stability_class(const TA_FuncInfo *funcInfo)
 
 /* ---- Filter helper ---- */
 
-static int codegen_matches_filter(const char *filter, const char *name)
+/* Documented in test_codegen.h. */
+int codegen_short_filter_token_matches(const char *name, const char *token)
 {
-    char filterCopy[1024];
-    char *token;
-    if( filter == NULL ) return 1;
-    strncpy(filterCopy, filter, sizeof(filterCopy) - 1);
-    filterCopy[sizeof(filterCopy) - 1] = '\0';
-    token = strtok(filterCopy, ",");
-    while( token != NULL )
+    size_t len = strlen(token);
+    const char *p = name;
+
+    while( *p )
     {
-        if( strstr(name, token) != NULL ) return 1;
-        token = strtok(NULL, ",");
+        const char *end = strchr(p, '_');
+        size_t segLen = (end == NULL) ? strlen(p) : (size_t)(end - p);
+
+        if( segLen == len && strncmp(p, token, len) == 0 )
+            return 1;
+        if( end == NULL )
+            return 0;
+        p = end + 1;
     }
     return 0;
 }
 
-/* ---- Reference-as-server baseline (task #7) ----
- * Parse a ta_ref_serve JSON-RPC response into the same baseline fields that
- * compare_codegen_output_generic() diffs each language server against. This
- * replaces the former in-process TA_CallFunc baseline so that post-cutover
- * (when src/ta_func is the generated code) the reference comes from the frozen
- * reference library exposed as a server, not from an in-process call that would
- * be the generated code comparing against itself. Field names mirror
- * compare_codegen_output_generic() exactly (output 0 has no numeric suffix).
- * Returns the server's timing_ns (raw indicator time) for the C-ref column. */
-static double parse_ref_baseline(CodegenRangeTestParam *p)
+/* A server's response, read into the baseline fields compare_codegen_output_
+ * generic() diffs against: the float leg's baseline is the server's own double
+ * answer. Field names mirror compare_codegen_output_generic() exactly (output 0
+ * has no numeric suffix). */
+static void parse_server_baseline(CodegenRangeTestParam *p)
 {
     p->lastRetCode   = (TA_RetCode)json_get_int(p->responseBuf, "retCode");
     p->lastBegIdx    = json_get_int(p->responseBuf, "outBegIdx");
@@ -1822,10 +2555,6 @@ static double parse_ref_baseline(CodegenRangeTestParam *p)
                                       p->outRealBufs[o], MAX_NB_TEST_ELEMENT);
         }
     }
-
-    int len;
-    const char *t = json_find_field(p->responseBuf, "timing_ns", &len);
-    return t ? (double)strtoll(t, NULL, 10) : 0.0;
 }
 
 /* ---- Per-function callback for TA_ForEachFunc (Task 9) ---- */
@@ -1834,54 +2563,108 @@ typedef struct {
     const TA_History *history;
     const char       *functionFilter;
     CodegenPipe      *cp;
-    CodegenPipe      *refCp;       /* ta_ref_serve oracle (shared across languages) */
-    const char       *refFuncList; /* ta_ref_serve list_functions payload (subset
-                                    * gate: skip functions the frozen reference
-                                    * lacks — post-tag additions have no baseline) */
     char             *requestBuf;
     char             *responseBuf;
     ErrorNumber       error;
     int               passed;
     int               failed;
     int               skipped;
-    /* Names behind the aggregate `skipped` count. An unnamed "N skipped" reads
-     * as noise; naming them is what makes a post-cutover addition's reduced
-     * coverage visible at a glance (issue #137). */
-    char              skipNames[MAX_FUNCTIONS][20];
-    int               nbSkipNames;
     char              intInputSkipNames[MAX_FUNCTIONS][20];
     int               nbIntInputSkipNames;
-    /* sweep_one_function has its own subset gate that used to `return` with no
-     * counter at all — sweep skips were invisible even in the aggregate. */
-    int               sweepSkipped;
-    /* Post-cutover functions that reached the range-stability leg. Counted so
-     * "post-cutover" cannot quietly come to mean "range-unverified" again. */
-    int               postCutRangeChecked;
-    /* Of those, the ones whose class actually compared VALUES across ranges.
-     * TA_STABLE_SKIP reaches the leg and checks coherency only, so counting it
-     * as "verified" overstates the ratchet below -- and the inert set grows
-     * with every new path-dependent indicator (NVI, PVI, WAD today). */
-    int               postCutRangeValueCompared;
+    /* Passed functions that reached the range-stability leg, and of those the
+     * ones whose class compares VALUES across ranges (TA_STABLE_SKIP checks
+     * coherency only). */
+    int               rangeChecked;
+    int               rangeValueCompared;
     int               langIndex;   /* index into ALL_LANGUAGES */
     const CodegenLanguage *lang;
-    /* Ref differential sweep counters */
+    /* Parameter sweep counters */
     int               sweepVariants;
     int               sweepFunctions;
+    int               sweepEmaFunctions;  /* functions the FIRST_BAR_SEED pass ran */
+    long long         sweepEmaMoved;      /* of its variants, those the setting moved */
     /* Stream verification counters */
     int               streamFunctions;
+    int               streamEmaFunctions; /* streaming functions FIRST_BAR_SEED moves */
+    long long         streamEmaLegs;      /* their requests under it that ran a leg */
+    long long         streamEmaDigests;   /* of those, the ones whose batch digest C held */
     int               streamLegs;
     int               streamSkipped;
     int               streamRejectArms;
     int               streamFillFunctions; /* funcs whose OpenAndFill == batch(0,n-1) bitwise */
-    int               streamUFillFunctions;/* funcs whose UpdateAndFill == batch over the same bars (#246) */
+    long long         streamAutoFillBars[2]; /* output bars fill-compared under PREC_4, PREC_8, where the level moved the first bar */
+    int               streamPeekFunctions; /* funcs that ran the peek non-commit leg */
+    long long         streamPeekProbes;    /* peeks run by that leg */
+    int               streamPeekRepFunctions; /* funcs that ran the repeat probe */
+    long long         streamPeekRepProbes;    /* triples run (peek t, peek t-1, peek t) */
     int               streamStateFunctions; /* funcs whose handle state matched Open(n) (#240) */
     int               streamStateLegs;      /* legs that compared handle state (#240) */
     int               streamRangeFunctions; /* funcs whose handle OutRange matched batch (#241) */
     int               streamRangeLegs;      /* legs that compared the handle's OutRange (#241) */
     int               streamRangeSites;     /* OR of the range-compare sites that fired (#241) */
-    int               streamRangeSitesN;    /* how many sites this server says it has */
+    int               streamRangeSitesAll;  /* the set of sites this server says it has */
+    int               streamCloneFunctions; /* funcs whose fork was driven to the end (#287) */
+    int               streamValueFunctions; /* funcs whose Value accessor was probed (#287) */
+    long long         streamValueLegs;      /* Value probes run */
+    long long         streamCloneLegs;      /* fork legs run */
+    int               streamNonGe1Functions; /* funcs whose stream row has nonGe1Tap */
+    long long         streamRangeMinLegs;   /* value legs compared on a range-minimum vector */
     long long         streamBenign;        /* cross-tier +0.0/-0.0 pairs (#147) — never a failure */
+    long long         streamVmath;         /* pairs the server held by fuzz_vmath_near */
+    int               vmathFunctions;      /* passed functions codegen_call_needs_vmath_tol names */
+    /* Ride-along counters: the server's own batch-vs-stream check on whatever
+     * data the request carried. Separate from every stream_verify counter
+     * above on purpose -- those are already non-zero corpus-wide, so folding
+     * these into them would let the whole leg die unseen. */
+    int               rideResponses;      /* responses that carried the fields at all */
+    int               rideOpenFunctions;  /* funcs that compared >=1 bar via Open+Update */
+    int               rideFillFunctions;  /* funcs that compared >=1 bar via OpenAndFill */
+    long long         rideOpenBars;
+    long long         rideFillBars;
+    int               rideDedup;
+    long long         rideBenign;
+    int               rideEligible;       /* streaming funcs that reached the read site */
+    int               rideSkipFunctions;  /* funcs the server declined to replay */
+    int               rideFnOpen;         /* per-function scratch, folded by the caller */
+    int               rideFnFill;
+    int               rideFnSkip;
 } ForEachFuncContext;
+
+static int stream_flag(const char *resp, const char *key);
+
+/* The server's `ride_skip` numbering, in one place. A collapsed total says the
+ * ride declined; only the reason says whether it walked past a rejection. */
+static const char *const g_rideSkipName[CODEGEN_RIDE_SKIP_N] = {
+    "replayed", "over-cap", "no-bars", "too-short", "non-finite",
+    "batch-empty", "beg!=lb", "lookback-vs-batch"
+};
+
+static void ride_read(ForEachFuncContext *ctx, const char *funcName, const char *resp)
+{
+    int ok = stream_flag(resp, "\"ride_ok\":");
+    (void)funcName;
+    if( ok < 0 ) return;
+    ctx->rideResponses++;
+    /* A divergence is detected and reported by codegen_pipe_call, which sees
+     * EVERY response rather than this one site; here it only stops the run. */
+    if( ok == 0 )
+    {
+        ctx->failed++;
+        ctx->error = TA_CODEGEN_RIDE_MISMATCH;
+        return;
+    }
+    {
+        int ob = stream_flag(resp, "\"ride_open_bars\":");
+        int fb = stream_flag(resp, "\"ride_fill_bars\":");
+        int bn = stream_flag(resp, "\"ride_benign\":");
+        if( ob > 0 ) { ctx->rideOpenBars += ob; ctx->rideFnOpen = 1; }
+        if( fb > 0 ) { ctx->rideFillBars += fb; ctx->rideFnFill = 1; }
+        if( bn > 0 ) ctx->rideBenign += bn;
+        if( stream_flag(resp, "\"ride_dedup\":") > 0 ) ctx->rideDedup++;
+        if( stream_flag(resp, "\"ride_skip\":")  > 0 ) ctx->rideFnSkip = 1;
+    }
+}
+
 
 static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
 {
@@ -1892,15 +2675,8 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         return;
 
     /* Apply function filter */
-    if( !codegen_matches_filter(ctx->functionFilter, funcInfo->name) )
+    if( !filterMatchesName(ctx->functionFilter, funcInfo->name) )
         return;
-
-    /* Subset gate: the comparison baseline is the FROZEN ta_ref_serve, so a
-     * function added after the pinned reference tag has no baseline there
-     * (ta_ref_serve omits it from list_functions and stubs its symbol — see
-     * scripts/serve_version.py). Skip it rather than hard-fail on the missing
-     * baseline; it stays covered by server_verify, --xlang-hash and its
-     * hard-coded tests. Mirrors the --fuzz-064 subset gate. */
 
     /* Skip functions with integer inputs (very rare, no test data) */
     unsigned int hasIntegerInput = 0;
@@ -1941,8 +2717,7 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         return;
     }
 
-    /* Reset all unstable periods to 0 — doRangeTest leaves them at
-     * high values which contaminates subsequent functions. */
+    /* Each function starts from unstable period 0, whatever ran before it. */
     TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
 
     printf("  %-40s ", funcInfo->name);
@@ -1969,7 +2744,6 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     params.cp          = ctx->cp;
     params.langName    = ctx->lang->name;
     params.langIndex   = ctx->langIndex;
-    params.refCp       = ctx->refCp;
     params.requestBuf  = ctx->requestBuf;
     params.responseBuf = ctx->responseBuf;
     params.codegenError = TA_TEST_PASS;
@@ -1980,119 +2754,10 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     /* Set up output buffers */
     setup_outputs(&params);
 
-    /* Frozen-reference subset gate, applied HERE rather than on entry.
-     *
-     * The functions added after the pinned reference tag have no ta_ref_serve
-     * baseline, so everything below that diffs against it must be skipped. The
-     * run names them rather than counting them, because the set only grows.
-     *
-     * Two legs must NOT be skipped, and both are here for the same reason --
-     * they compare against something other than the frozen reference, so the
-     * missing baseline is irrelevant to them:
-     *
-     *   FLOAT — compares a language's single-precision entry point against that
-     *   same language's own double entry point; never touches refCp. Skipping it
-     *   left 14 shipped float entry points (7 Java, 7 C#) with no value
-     *   verification at all.
-     *
-     *   RANGE STABILITY — codegen_range_generic calls TA_CallFunc on the
-     *   in-process library, never a server at all. Skipping it left every
-     *   post-cutover function with no startIdx-stability coverage, which is how
-     *   PVO's missing UNSTABLE_MAP row survived from #119.
-     *
-     * Run both, then skip the reference-dependent remainder. */
-    if( ctx->refFuncList )
-    {
-        char needle[80];
-        snprintf(needle, sizeof(needle), "\"TA_%s\"", funcInfo->name);
-        if( !strstr(ctx->refFuncList, needle) )
-        {
-            if( strcmp(ctx->lang->name, "rust") != 0 )
-                run_float_leg(&params, 1);
-            if( params.codegenError != TA_TEST_PASS )
-            {
-                printf("CODEGEN FAILED (code=%d)  (TA_%s is post-reference: "
-                       "only the float leg ran)\n",
-                       params.codegenError, funcInfo->name);
-                ctx->failed++;
-                ctx->error = params.codegenError;
-                return;
-            }
-            /* The RANGE-STABILITY leg must not be skipped here either, for the
-             * same reason as the float leg above: codegen_range_generic calls
-             * TA_CallFunc on the in-process library and never touches refCp or
-             * the language server, so it needs no frozen baseline. Leaving it
-             * below this gate left every post-cutover function with no
-             * startIdx-stability coverage at all -- which is how PVO's missing
-             * UNSTABLE_MAP row survived since #119. */
-            {
-                TA_Integer postLookback = 0;
-                if( TA_GetLookback( paramHolder, &postLookback ) == TA_SUCCESS &&
-                    (int)ctx->history->nbBars > postLookback )
-                {
-                    TA_RangeStability postStability = stability_class(funcInfo);
-                    ErrorNumber rangeErr = doRangeTestEx(
-                        codegen_range_generic,
-                        postStability,
-                        get_unst_id(funcInfo->name),
-                        (void *)&params,
-                        funcInfo->nbOutput,
-                        get_integer_tolerance(funcInfo));
-                    if( rangeErr != TA_TEST_PASS )
-                    {
-                        printf("RANGE TEST FAILED (code=%d)  (TA_%s is "
-                               "post-reference)\n", rangeErr, funcInfo->name);
-                        ctx->failed++;
-                        ctx->error = rangeErr;
-                        return;
-                    }
-                    ctx->postCutRangeChecked++;
-                    /* Reaching the leg is what the ratchet proves; comparing
-                     * values is a strictly stronger thing that TA_STABLE_SKIP
-                     * does not do. Split the two rather than let one number
-                     * claim both. */
-                    if( postStability != TA_STABLE_SKIP )
-                        ctx->postCutRangeValueCompared++;
-                }
-            }
-            if( ctx->nbSkipNames < MAX_FUNCTIONS )
-                strncpy(ctx->skipNames[ctx->nbSkipNames++], funcInfo->name,
-                        sizeof(ctx->skipNames[0]) - 1);
-            ctx->skipped++;
-            return;
-        }
-    }
-
-    /* ---- Baseline from ta_ref_serve (reference-as-server, task #7) ----
-     * The codegen comparison baseline is the reference C library exposed as a
-     * JSON-RPC server, NOT an in-process call. ta_ref_serve links the frozen
-     * pinned-tag reference and speaks the same protocol, so one request drives
-     * both it and the language server under test. Post-cutover this keeps the
-     * generated C server diffed against a frozen reference, not against itself.
-     * (doRangeTest below still calls the in-process lib for self-coherency.) */
     /* This leg — the full-range value comparison and its baseline — is the one
      * that sends an OVER-SIZED output. See CodegenRangeTestParam::outPad. */
     params.outPad = OUT_SLACK_PAD;
-    build_json_request(&params, 0, params.nbBars - 1);
-    /* Warmup (discard) then measured baseline call (same request). */
-    codegen_pipe_call(params.refCp, params.requestBuf, params.responseBuf, JSON_BUF_SIZE);
-    ErrorNumber refErr = codegen_pipe_call(params.refCp, params.requestBuf,
-                                           params.responseBuf, JSON_BUF_SIZE);
-    if( refErr != TA_TEST_PASS || json_is_error(params.responseBuf) )
-    {
-        printf("FAILED (ta_ref_serve: %s for TA_%s)\n",
-               refErr != TA_TEST_PASS ? "call failed" : "no result",
-               funcInfo->name);
-        free_outputs(&params);
-        TA_ParamHolderFree(paramHolder);
-        ctx->error = (refErr != TA_TEST_PASS) ? refErr : TA_CODEGEN_RETCODE_MISMATCH;
-        ctx->failed++;
-        return;
-    }
-    /* The reference is the frozen pre-cutover server and does not report
-     * `out_len`; only the language server under test does, further down. */
-    double c_avg_ns = parse_ref_baseline(&params);
-    params.c_ref_total_ns = (long long)c_avg_ns;
+    inproc_baseline(&params, 0, params.nbBars - 1);
     /* Default-period element count, captured for the doRangeTest guard below
      * (params.lastNbElement is overwritten by the large-period pass). */
     TA_Integer nbElem = params.lastNbElement;
@@ -2105,10 +2770,11 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
 
     /* Codegen comparison: one full-range JSON-RPC call, compare all outputs.
      * This is done BEFORE doRangeTest to separate concerns:
-     * - codegen comparison: does generated code match C reference?
+     * - codegen comparison: does the server match the in-process library?
      * - range test: is the C function coherent across sub-ranges?
      */
     build_json_request(&params, 0, params.nbBars - 1);
+    long tailReports = codegen_tail_reports_ever();
     ErrorNumber codegenErr = codegen_pipe_call(params.cp, params.requestBuf,
                                                params.responseBuf, JSON_BUF_SIZE);
     if( codegenErr != TA_TEST_PASS )
@@ -2119,6 +2785,18 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     {
         for( unsigned int outNb = 0; outNb < funcInfo->nbOutput; outNb++ )
             compare_codegen_output_generic(&params, outNb);
+        ctx->rideFnOpen = 0;
+        ctx->rideFnFill = 0;
+        ctx->rideFnSkip = 0;
+        ride_read(ctx, funcInfo->name, params.responseBuf);
+        if( ctx->rideFnOpen ) ctx->rideOpenFunctions++;
+        if( ctx->rideFnFill ) ctx->rideFillFunctions++;
+        if( ctx->rideFnSkip ) ctx->rideSkipFunctions++;
+        /* Denominator taken from the published flag, never from the
+         * ride-along's own reporting: a leg that stopped answering must move
+         * the ratio, not the bar it is measured against. */
+        if( (funcInfo->flags & TA_FUNC_FLG_STREAM) && ctx->rideResponses > 0 )
+            ctx->rideEligible++;
     }
 
     /* Back to the produced count for every leg below: the edge sweep and the
@@ -2137,6 +2815,9 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         int outLen = json_get_int(params.responseBuf, "out_len");
         if( outLen > params.lastNbElement )
             g_slackCalls[ctx->langIndex]++;
+        if( outLen > params.lastNbElement
+            && codegen_tail_reports_ever() > tailReports )
+            g_tailChecked[ctx->langIndex]++;
     }
 
     /* Whether the backend supported this function at the default period (non-error
@@ -2146,9 +2827,7 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                            && !json_is_error(params.responseBuf);
     params.langSupported = defaultSupported;
 
-    /* Snapshot server timing from the full-range comparison call. Both c_ref_ns
-     * (ta_ref_serve) and s_avg_ns are single full-range JSON-RPC calls measuring
-     * the raw indicator time server-side — apples-to-apples. */
+    /* Server timing from the full-range comparison call. */
     double s_avg_ns = (params.timing_count > 0)
                       ? (double)params.server_total_ns / (double)params.timing_count
                       : 0.0;
@@ -2159,8 +2838,8 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
      * PR #33's contract, it needs no oracle, and it holds per language.
      *
      * C, Java and C# all ship a float surface (TA_S_<N>, the float[] overload of
-     * the Java core, the float[] overload of the C# core) — 168 functions each.
-     * Rust is concrete f64 and has none, so it is the only exclusion.
+     * the Java core, the float[] overload of the C# core).
+     * Rust and Go are concrete f64 and have none.
      *
      * This ran C-only until the Java and C# servers gained a float path. While
      * it did, a k-factor defect sat in all three float surfaces and only C's was
@@ -2170,9 +2849,9 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
      * the default-parameter sentinel has to be sent (issue #170). It runs after
      * the timing snapshot above, so the extra calls do not skew the reported ns.
      */
-    if( strcmp(ctx->lang->name, "rust") != 0 )
+    if( codegen_lang_serves_float(ctx->lang->name) )
         g_floatCapableLangTested = 1;
-    if( params.codegenError == TA_TEST_PASS && strcmp(ctx->lang->name, "rust") != 0 )
+    if( params.codegenError == TA_TEST_PASS && codegen_lang_serves_float(ctx->lang->name) )
         run_float_leg(&params, 1);
 
     /* ---- Large-period pass (Task 10) ----
@@ -2184,24 +2863,19 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
      * lookback exceeds the test history (e.g. high EMA-multiplier functions like T3)
      * produces no output and is skipped here — such functions have no period-sized
      * buffer, so the overflow class does not apply to them. */
-    if( params.codegenError == TA_TEST_PASS )
+    for( int lo = 0;
+         lo < NB_LARGE_INT_OFFSETS && params.codegenError == TA_TEST_PASS;
+         lo++ )
     {
-        int nLarge = set_large_opt_periods(paramHolder, funcInfo, params.nbBars);
+        const int largeOffset = LARGE_INT_OFFSETS[lo];
+        int nLarge = set_large_opt_periods(paramHolder, funcInfo, params.nbBars,
+                                           largeOffset);
         if( nLarge > 0 )
         {
-            /* Large-period baseline also comes from ta_ref_serve; the same request
-             * (built with useLargePeriod) then drives the language server. */
-            params.useLargePeriod = 1;
+            params.useLargePeriod = largeOffset;
             build_json_request(&params, 0, params.nbBars - 1);
-            ErrorNumber lref = codegen_pipe_call(params.refCp, params.requestBuf,
-                                                 params.responseBuf, JSON_BUF_SIZE);
-            if( lref != TA_TEST_PASS )
+            inproc_baseline(&params, 0, params.nbBars - 1);
             {
-                params.codegenError = lref;
-            }
-            else if( !json_is_error(params.responseBuf) )
-            {
-                parse_ref_baseline(&params);
                 if( params.lastNbElement > 0 )
                 {
                     ErrorNumber le = codegen_pipe_call(params.cp, params.requestBuf,
@@ -2210,21 +2884,25 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                         params.codegenError = le;
                     else if( defaultSupported && json_is_error(params.responseBuf) )
                     {
-                        /* Reference produced output at this period but the backend
+                        /* The library produced output at this period but the backend
                          * errored only at the large period -- a real divergence, not
                          * an unsupported-skip. */
-                        printf("CODEGEN MISMATCH [TA_%s]: large-period (lnb=%d) server "
-                               "error where C reference succeeded\n",
-                               funcInfo->name, (int)params.lastNbElement);
+                        printf("CODEGEN MISMATCH [TA_%s]: large-period +%d (lnb=%d) "
+                               "server error where the in-process library succeeded\n",
+                               funcInfo->name, largeOffset,
+                               (int)params.lastNbElement);
                         params.codegenError = TA_CODEGEN_RETCODE_MISMATCH;
                     }
                     else
                         for( unsigned int o = 0; o < funcInfo->nbOutput; o++ )
+                        {
                             compare_codegen_output_generic(&params, o);
+                            g_largePeriodCompared[lo]++;
+                        }
                 }
             }
-            /* else: reference produced no result at the large period (e.g. lookback
-             * exceeds the test history) — nothing to compare, like the old lnb==0. */
+            /* No output at the large period (the lookback exceeds the test
+             * history): nothing to compare. */
             params.useLargePeriod = 0;
         }
         /* set_large_opt_periods mutated the holder (for every IntegerRange param,
@@ -2234,7 +2912,7 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     }
 
     /* Edge-range server sweep: drive the server across short ranges near the
-     * lookback and diff each against ta_ref_serve (see run_edge_range_sweep).
+     * lookback and diff each against the in-process library (see run_edge_range_sweep).
      * Runs at default params, after the large-period restore above. */
     run_edge_range_sweep(&params);
 
@@ -2242,15 +2920,20 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
      * Skip when lookback exceeds data range (no output possible) or the edge
      * sweep already failed. */
     ErrorNumber errNb = TA_TEST_PASS;
+    int rangeChecked = 0;
     if( nbElem > 0 && params.codegenError == TA_TEST_PASS )
     {
-        errNb = doRangeTestEx(
+        TA_FuncUnstId sweepIds[TA_MAX_SWEPT_UNST];
+        int nbSweepIds = get_unst_ids(funcInfo->name, sweepIds, TA_MAX_SWEPT_UNST);
+        errNb = doRangeTestMulti(
             codegen_range_generic,
             stability_class(funcInfo),
-            get_unst_id(funcInfo->name),
+            sweepIds, nbSweepIds,
             (void *)&params,
             funcInfo->nbOutput,
-            get_integer_tolerance(funcInfo));
+            get_integer_tolerance(funcInfo),
+            get_grace_period(funcInfo));
+        rangeChecked = 1;
     }
 
     /* Record results in global timing table */
@@ -2269,10 +2952,11 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         memset(&g_timingResults[resultIdx], 0, sizeof(FuncTimingResult));
         strncpy(g_timingResults[resultIdx].funcName, funcInfo->name,
                 sizeof(g_timingResults[resultIdx].funcName) - 1);
-        g_timingResults[resultIdx].c_ref_ns = c_avg_ns;
     }
 
     /* Check for codegen mismatch */
+    if( params.codegenError == TA_TEST_PASS )
+        params.codegenError = params.transcendentalError;
     if( params.codegenError != TA_TEST_PASS )
     {
         printf("CODEGEN FAILED (code=%d)\n", params.codegenError);
@@ -2310,65 +2994,46 @@ static void test_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         g_timingResults[resultIdx].langs[ctx->langIndex].avg_ns  = s_avg_ns;
     }
 
-    /* Print result with timing and speedup ratio */
-    if( s_avg_ns > 0 && c_avg_ns > 0 )
-    {
-        double ratio = c_avg_ns / s_avg_ns;
-        printf("PASS   (c-ref: %.0fns, %s: %.0fns, %.2fx %s)\n",
-               c_avg_ns, ctx->lang->display, s_avg_ns,
-               (ratio >= 1.0) ? ratio : 1.0 / ratio,
-               (ratio >= 1.0) ? "faster" : "slower");
-    }
+    if( s_avg_ns > 0 )
+        printf("PASS   (%s: %.0fns)\n", ctx->lang->display, s_avg_ns);
     else
-    {
         printf("PASS\n");
-    }
     ctx->passed++;
+    if( codegen_call_needs_vmath_tol(ctx->lang->name, funcInfo->name) )
+        ctx->vmathFunctions++;
+    if( rangeChecked )
+    {
+        ctx->rangeChecked++;
+        if( stability_class(funcInfo) != TA_STABLE_SKIP )
+            ctx->rangeValueCompared++;
+    }
 
     free_outputs(&params);
     TA_ParamHolderFree(paramHolder);
 }
 
 
-/* ---- Ref differential sweep (#94 groundwork) ----
+/* ---- Parameter sweep (#94 groundwork) ----
  * The default and large-period passes above diff each language server against
- * ta_ref_serve at two parameter points per function. This sweep broadens the
- * sample: every IntegerRange param at a few non-default values, every
- * IntegerList (MAType) value, RealRange params at their suggested bounds,
- * plus a Metastock-compatibility pass and an unstable-period pass at the
- * defaults. Purely differential: for every variant both servers must agree on
- * retCode, outBegIdx, outNBElement and every output value.
- *
- * Integer periods are floored at max(min, 2): period=1 is the intentional
- * divergence from the frozen reference fixed for #48/#59 (the reference is
- * wrong there), and that territory is owned by the PERIOD1/BOUNDARY
- * hand-written group with its own pinned expected values.
+ * the in-process library at two parameter points per function. This sweep
+ * broadens the sample: every IntegerRange param at a few non-default values,
+ * every IntegerList (MAType) value, RealRange params at their suggested bounds,
+ * plus an unstable-period pass at the defaults. For every variant the server
+ * must agree on retCode, outBegIdx, outNBElement and every output value.
  */
 
 /* SWEEP_MAX_OPT is defined with CodegenRangeTestParam, which sizes
  * optOverride[] by it — the two were always coupled (sweep_one_function bails
  * on nbOptInput > SWEEP_MAX_OPT precisely so the writes fit), just not visibly. */
 
-/* --- Post-freeze enum values (issue #139) --------------------------------
- * TA_MAType_HMA (9) exists only in the current library: the frozen oracles
- * (ta_ref_serve @ reference-pre-cutover, ta_064_serve @ v0.6.4) reject it
- * with TA_BAD_PARAM while the current side computes -- a guaranteed false
- * mismatch that would diff the feature itself, not a bug. Vector builders
- * that feed a FROZEN oracle therefore skip IntegerList values above this
- * max, and the affected run summaries print the skip count so the exclusion
- * is loud, never silent. Current-vs-current gates are unaffected and DO
- * exercise the new value: --xlang-hash, stream_verify's enum sweep, the
- * VARIANT gate and the COMPOSITE hand tests (TA_MAType_HMA dispatch parity).
- * When a frozen oracle is re-frozen on a tag that includes #139, raise (or
- * retire) this max accordingly. */
-#define FROZEN_ORACLE_MATYPE_MAX 8   /* == TA_MAType_T3; 9+ postdate the frozen
-                                        oracles (HMA #139, DISABLED #93, DEFAULT #182) */
+/* MAType values a frozen release predates: it rejects them where the current
+ * library computes, so --ref's vectors skip them, and says how many. */
 static long long g_frozenEnumSkips = 0;
 
-static int frozen_excludes_enum_value(const TA_OptInputParameterInfo *oi, int value)
+static int frozen_excludes_enum_value(const TA_OptInputParameterInfo *oi, int value, int max)
 {
     if( oi->paramName && strstr(oi->paramName, "MAType")
-        && value > FROZEN_ORACLE_MATYPE_MAX )
+        && value > max )
     {
         g_frozenEnumSkips++;
         return 1;
@@ -2376,113 +3041,16 @@ static int frozen_excludes_enum_value(const TA_OptInputParameterInfo *oi, int va
     return 0;
 }
 
-/* Send a set_compatibility to one server. Returns 1 on success. */
-static int sweep_set_compat(CodegenPipe *pipe, int mode, char *respBuf)
-{
-    char req[96];
-    snprintf(req, sizeof(req),
-             "{\"method\":\"set_compatibility\",\"params\":{\"mode\":%d}}", mode);
-    if( codegen_pipe_call(pipe, req, respBuf, JSON_BUF_SIZE) != TA_TEST_PASS )
-        return 0;
-    return !json_is_error(respBuf);
-}
-
-/* In-process GUARDED comparison buffers for the sweep triangle (see below). */
-static TA_Real    sweepGuardedReal[MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
-static TA_Integer sweepGuardedInt[MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
-
-/* Compare the in-process GUARDED call against the ta_ref_serve baseline for one
- * sweep variant. This is the one sweep check that does not cross the JSON-RPC
- * boundary, so it cannot be blurred by %.15g. C only — the in-process library IS
- * the C backend. */
-static void sweep_compare_guarded(CodegenRangeTestParam *p)
-{
-    unsigned int i;
-    int outBegIdx = -1, outNbElement = -1;
-
-    if( p->paramHolder == NULL )
-        return;
-
-    /* Apply this variant's optional params to the holder. */
-    for( i = 0; i < p->funcInfo->nbOptInput; i++ )
-    {
-        const TA_OptInputParameterInfo *optInfo;
-        TA_GetOptInputParameterInfo(p->funcInfo->handle, i, &optInfo);
-        if( optInfo->type == TA_OptInput_RealRange ||
-            optInfo->type == TA_OptInput_RealList )
-            TA_SetOptInputParamReal(p->paramHolder, i, p->optOverride[i]);
-        else
-            TA_SetOptInputParamInteger(p->paramHolder, i, (int)p->optOverride[i]);
-    }
-
-    if( TA_CallFunc(p->paramHolder, 0, p->nbBars - 1,
-                    &outBegIdx, &outNbElement) != p->lastRetCode
-        || outBegIdx != p->lastBegIdx
-        || outNbElement != p->lastNbElement )
-    {
-        printf("SWEEP GUARDED MISMATCH [TA_%s]: rc/begIdx/nbElement "
-               "guarded=%d/%d vs ref=%d/%d (nb %d vs %d)\n",
-               p->funcInfo->name, outBegIdx, outNbElement,
-               (int)p->lastBegIdx, (int)p->lastNbElement,
-               outNbElement, (int)p->lastNbElement);
-        p->codegenError = TA_CODEGEN_BEGIDX_MISMATCH;
-        return;
-    }
-
-    /* Structural parity verified above; skip the VALUE diff for functions that
-     * intentionally diverge from the frozen reference (#107 STOCHRSI, #242
-     * CORREL). */
-    if( codegen_ref_value_exempt(p->funcInfo->name) )
-        return;
-
-    for( i = 0; i < p->funcInfo->nbOutput && i < MAX_OUTPUTS; i++ )
-    {
-        int j;
-        if( p->outputIsInteger[i] )
-        {
-            for( j = 0; j < outNbElement; j++ )
-                if( sweepGuardedInt[i][j] != p->outIntBufs[i][j] )
-                {
-                    printf("SWEEP GUARDED MISMATCH [TA_%s]: outInt%u[%d] "
-                           "guarded=%d ref=%d\n", p->funcInfo->name, i, j,
-                           sweepGuardedInt[i][j], p->outIntBufs[i][j]);
-                    p->codegenError = TA_CODEGEN_OUTPUT_MISMATCH;
-                    return;
-                }
-        }
-        else
-        {
-            for( j = 0; j < outNbElement; j++ )
-                if( fabs(sweepGuardedReal[i][j] - p->outRealBufs[i][j]) > 1e-6 )
-                {
-                    printf("SWEEP GUARDED MISMATCH [TA_%s]: out%u[%d] "
-                           "guarded=%.12g ref=%.12g\n", p->funcInfo->name, i, j,
-                           sweepGuardedReal[i][j], p->outRealBufs[i][j]);
-                    p->codegenError = TA_CODEGEN_OUTPUT_MISMATCH;
-                    return;
-                }
-        }
-    }
-}
-
 /* Everything a float-leg pass overwrites in *p, so the leg can be a no-op on
  * the caller's state.
  *
- * Every pass calls parse_ref_baseline(), which rewrites lastRetCode /
- * lastBegIdx / lastNbElement and the output buffers — the exact fields
- * sweep_compare_guarded() diffs the in-process guarded call against — and the
- * sentinel pass additionally rewrites optOverride[]. Before this snapshot the
- * leg was safe only because it happened to be the LAST statement of
- * sweep_run_variant(); an extra pass inserted anywhere else produced
+ * Every pass calls parse_server_baseline(), which rewrites lastRetCode /
+ * lastBegIdx / lastNbElement and the output buffers, and the sentinel pass
+ * additionally rewrites optOverride[]: without the snapshot, any leg run after
+ * this one would compare against the float leg's baseline (issue #170).
  *
- *     SWEEP GUARDED MISMATCH [TA_ACCBANDS]: guarded=2/250 vs ref=19/233
- *
- * — the guarded call at the swept period 3 against a baseline the extra pass
- * had left holding the default period 20. That is an ordering constraint no
- * signature states, so it is removed rather than documented (issue #170).
- *
- * File-static, like this file's other big scratch (sweepGuardedReal): ~10KB,
- * and the structs that reach here are main() locals on a 1MB Windows stack.
+ * File-static (~10KB): the structs that reach here are main() locals on a 1MB
+ * Windows stack.
  * Not reentrant — nothing calls the leg from inside the leg. */
 static struct {
     TA_RetCode lastRetCode;
@@ -2498,7 +3066,6 @@ static struct {
      * re-derive which of these the callers happen to leave at zero. */
     int        useFloat;
     int        widenFloatInputs;
-    double     epsilonScale;
     long long  server_total_ns;
     int        timing_count;
 } g_floatLegSaved;
@@ -2512,7 +3079,6 @@ static void float_leg_save_state(const CodegenRangeTestParam *p)
     g_floatLegSaved.optOverrideActive = p->optOverrideActive;
     g_floatLegSaved.useFloat          = p->useFloat;
     g_floatLegSaved.widenFloatInputs  = p->widenFloatInputs;
-    g_floatLegSaved.epsilonScale      = p->epsilonScale;
     g_floatLegSaved.server_total_ns   = p->server_total_ns;
     g_floatLegSaved.timing_count      = p->timing_count;
     memcpy(g_floatLegSaved.optOverride, p->optOverride,
@@ -2537,7 +3103,6 @@ static void float_leg_restore_state(CodegenRangeTestParam *p)
     p->optOverrideActive = g_floatLegSaved.optOverrideActive;
     p->useFloat          = g_floatLegSaved.useFloat;
     p->widenFloatInputs  = g_floatLegSaved.widenFloatInputs;
-    p->epsilonScale      = g_floatLegSaved.epsilonScale;
     p->server_total_ns   = g_floatLegSaved.server_total_ns;
     p->timing_count      = g_floatLegSaved.timing_count;
     memcpy(p->optOverride, g_floatLegSaved.optOverride,
@@ -2578,7 +3143,6 @@ static int float_leg_pass(CodegenRangeTestParam *p, int strict, const char *what
      * comparison against the frozen single-precision reference, which computed
      * in float. */
     p->widenFloatInputs = 1;
-    p->epsilonScale = 0.0;
 
     /* Baseline: double variant on the float-widened inputs. */
     p->useFloat = 0;
@@ -2587,7 +3151,7 @@ static int float_leg_pass(CodegenRangeTestParam *p, int strict, const char *what
                                     JSON_BUF_SIZE) == TA_TEST_PASS);
     if( callOk && !json_is_error(p->responseBuf) )
     {
-        parse_ref_baseline(p);
+        parse_server_baseline(p);
 
         /* Single-precision variant on the same inputs. */
         p->useFloat = 1;
@@ -2634,7 +3198,6 @@ static int float_leg_pass(CodegenRangeTestParam *p, int strict, const char *what
 
     p->useFloat = 0;
     p->widenFloatInputs = 0;
-    p->epsilonScale = 0.0;
     return compared;
 }
 
@@ -2654,11 +3217,9 @@ static int float_leg_set_sentinels(CodegenRangeTestParam *p)
 
     /* optOverrideActive makes build_json_request read optOverride[i] for EVERY
      * optional parameter, so a function wider than the array would send it off
-     * the end. The ref sweep holds the same invariant by refusing such a
+     * the end. The parameter sweep holds the same invariant by refusing such a
      * function up front; here it cannot be a silent skip — that would drop the
-     * function's sentinel coverage without saying so. Widest shipped function is
-     * SAREXT at 8, so this is a guard against a future definition, not a live
-     * case. */
+     * function's sentinel coverage without saying so. */
     if( p->funcInfo->nbOptInput > SWEEP_MAX_OPT )
     {
         printf("CODEGEN FLOAT SENTINEL OVERFLOW [TA_%s]: %u optional parameters "
@@ -2723,8 +3284,7 @@ static int float_leg_set_sentinels(CodegenRangeTestParam *p)
  * withSentinel adds a SECOND pass with every optional parameter set to
  * TA_INTEGER_DEFAULT / TA_REAL_DEFAULT (issue #170). Both halves of that pass
  * carry the sentinel, so the property under test is "each tier substitutes the
- * SAME declared default" — self-contained, no oracle, and it holds for the
- * post-reference functions that have no ta_ref_serve baseline.
+ * SAME declared default" — self-contained, and needing no baseline.
  *
  * That vector is the one that exposed the TA_S_EMA defect fixed in 2e9767397:
  * the float body derived EMA's k factor from the raw sentinel because the
@@ -2772,32 +3332,165 @@ static void run_float_leg(CodegenRangeTestParam *p, int withSentinel)
     float_leg_restore_state(p);
 }
 
-/* Run one variant: ta_ref_serve fills the baseline, the language server is
- * diffed against it. Returns 1 if the variant was comparable (counted), 0 if
- * the reference could not answer it. Mismatches land in p->codegenError. */
-static int sweep_run_variant(CodegenRangeTestParam *p)
+/* Whether the in-process output moves under TA_EMAVariation_FIRST_BAR_SEED
+ * over `history`, at the defaults or with one MAType parameter on any other
+ * value of its list. The EMA-variation passes of the sweep, the stream legs
+ * and --xlang-hash run on these functions only, so a function that starts
+ * reading the setting joins them without a list to edit. */
+int codegen_ema_variation_moves(const TA_FuncInfo *fi, const TA_History *history)
+{
+    static TA_Real    r[2][MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
+    static TA_Integer n[2][MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
+    double opt[64];
+    unsigned int i, j, e;
+    int moved = 0, nbBars = (int)history->nbBars;
+
+    if( fi->nbOptInput > 64 || fi->nbOutput > MAX_OUTPUTS || nbBars > MAX_NB_TEST_ELEMENT )
+        return 0;
+    for( i = 0; i < fi->nbInput; i++ )
+    {
+        const TA_InputParameterInfo *ii;
+        TA_GetInputParameterInfo(fi->handle, i, &ii);
+        if( ii->type == TA_Input_Integer ) return 0;
+    }
+    for( j = 0; j <= fi->nbOptInput && !moved; j++ )
+    {
+        const TA_OptInputParameterInfo *oj = NULL;
+        const TA_IntegerList *list = NULL;
+        unsigned int nbVal = 1;
+        if( j < fi->nbOptInput )
+        {
+            TA_GetOptInputParameterInfo(fi->handle, j, &oj);
+            if( oj->type != TA_OptInput_IntegerList || !oj->dataSet ) continue;
+            list = (const TA_IntegerList *)oj->dataSet;
+            nbVal = list->nbElement;
+        }
+        for( e = 0; e < nbVal && !moved; e++ )
+        {
+            TA_RetCode rc[2];
+            TA_Integer beg[2], nb[2];
+            int v;
+            for( i = 0; i < fi->nbOptInput; i++ )
+            {
+                const TA_OptInputParameterInfo *oi;
+                TA_GetOptInputParameterInfo(fi->handle, i, &oi);
+                opt[i] = oi->defaultValue;
+            }
+            if( list ) opt[j] = (double)list->data[e].value;
+            for( v = 0; v < 2; v++ )
+            {
+                TA_ParamHolder *h = NULL;
+                rc[v] = TA_ALLOC_ERR;
+                beg[v] = nb[v] = 0;
+                if( TA_ParamHolderAlloc(fi->handle, &h) != TA_SUCCESS ) continue;
+                setup_inputs(h, fi, history);
+                for( i = 0; i < fi->nbOptInput; i++ )
+                {
+                    const TA_OptInputParameterInfo *oi;
+                    TA_GetOptInputParameterInfo(fi->handle, i, &oi);
+                    if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
+                        TA_SetOptInputParamReal(h, i, opt[i]);
+                    else
+                        TA_SetOptInputParamInteger(h, i, (TA_Integer)opt[i]);
+                }
+                for( i = 0; i < fi->nbOutput; i++ )
+                {
+                    const TA_OutputParameterInfo *oo;
+                    TA_GetOutputParameterInfo(fi->handle, i, &oo);
+                    if( oo->type == TA_Output_Integer ) TA_SetOutputParamIntegerPtr(h, i, n[v][i]);
+                    else                                TA_SetOutputParamRealPtr(h, i, r[v][i]);
+                }
+                TA_SetEMAVariation(v ? TA_EMAVariation_FIRST_BAR_SEED : TA_EMAVariation_SMA_SEED);
+                rc[v] = TA_CallFunc(h, 0, nbBars - 1, &beg[v], &nb[v]);
+                TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
+                TA_ParamHolderFree(h);
+            }
+            if( rc[0] != TA_SUCCESS || rc[1] != TA_SUCCESS || nb[0] != nb[1] ) continue;
+            for( i = 0; i < fi->nbOutput && !moved; i++ )
+            {
+                const TA_OutputParameterInfo *oo;
+                TA_GetOutputParameterInfo(fi->handle, i, &oo);
+                if( oo->type == TA_Output_Integer )
+                    moved = memcmp(n[0][i], n[1][i], (size_t)nb[0] * sizeof(TA_Integer)) != 0;
+                else
+                    moved = memcmp(r[0][i], r[1][i], (size_t)nb[0] * sizeof(TA_Real)) != 0;
+            }
+        }
+    }
+    return moved;
+}
+
+/* set_ema_variation on one server; 1 when it acknowledged. */
+static int codegen_set_ema_variation(CodegenPipe *cp, int value, char *respBuf)
+{
+    char req[96];
+    snprintf(req, sizeof(req),
+             "{\"method\":\"set_ema_variation\",\"params\":{\"value\":%d}}", value);
+    if( codegen_pipe_call(cp, req, respBuf, JSON_BUF_SIZE) != TA_TEST_PASS )
+        return 0;
+    return !json_is_error(respBuf);
+}
+
+/* The in-process baseline of the current request under the default, kept to
+ * count the FIRST_BAR_SEED pass's variants that differ from it. */
+static TA_RetCode g_sweepEmaRc;
+static TA_Integer g_sweepEmaBeg, g_sweepEmaNb;
+static TA_Real    g_sweepEmaReal[MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
+static TA_Integer g_sweepEmaInt[MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
+
+static void sweep_ema_snapshot(CodegenRangeTestParam *p)
+{
+    unsigned int o;
+    TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
+    inproc_baseline(p, 0, p->nbBars - 1);
+    TA_SetEMAVariation(TA_EMAVariation_FIRST_BAR_SEED);
+    g_sweepEmaRc = p->lastRetCode;
+    g_sweepEmaBeg = p->lastBegIdx;
+    g_sweepEmaNb = p->lastNbElement;
+    for( o = 0; o < p->funcInfo->nbOutput && o < MAX_OUTPUTS; o++ )
+    {
+        if( p->outputIsInteger[o] )
+            memcpy(g_sweepEmaInt[o], p->outIntBufs[o], sizeof(g_sweepEmaInt[o]));
+        else
+            memcpy(g_sweepEmaReal[o], p->outRealBufs[o], sizeof(g_sweepEmaReal[o]));
+    }
+}
+
+static int sweep_ema_moved(CodegenRangeTestParam *p)
+{
+    unsigned int o;
+    inproc_baseline(p, 0, p->nbBars - 1);
+    if( p->lastRetCode != TA_SUCCESS || g_sweepEmaRc != TA_SUCCESS
+        || p->lastNbElement != g_sweepEmaNb || p->lastBegIdx != g_sweepEmaBeg )
+        return 0;
+    for( o = 0; o < p->funcInfo->nbOutput && o < MAX_OUTPUTS; o++ )
+    {
+        size_t bytes = (size_t)g_sweepEmaNb * (p->outputIsInteger[o] ? sizeof(TA_Integer) : sizeof(TA_Real));
+        if( p->outputIsInteger[o] ? memcmp(g_sweepEmaInt[o], p->outIntBufs[o], bytes) != 0
+                                  : memcmp(g_sweepEmaReal[o], p->outRealBufs[o], bytes) != 0 )
+            return 1;
+    }
+    return 0;
+}
+
+/* Run one variant: the in-process library fills the baseline, the language
+ * server is diffed against it. Mismatches land in p->codegenError. */
+static void sweep_run_variant(CodegenRangeTestParam *p)
 {
     build_json_request(p, 0, p->nbBars - 1);
-    if( codegen_pipe_call(p->refCp, p->requestBuf, p->responseBuf,
-                          JSON_BUF_SIZE) != TA_TEST_PASS
-        || json_is_error(p->responseBuf) )
-        return 0;   /* reference cannot answer this variant -- nothing to diff */
-    parse_ref_baseline(p);
+    inproc_baseline(p, 0, p->nbBars - 1);
 
     if( codegen_pipe_call(p->cp, p->requestBuf, p->responseBuf,
                           JSON_BUF_SIZE) != TA_TEST_PASS )
     {
         p->codegenError = TA_CODEGEN_RETCODE_MISMATCH;
-        return 1;
+        return;
     }
     for( unsigned int o = 0; o < p->funcInfo->nbOutput; o++ )
         compare_codegen_output_generic(p, o);
 
-    if( p->codegenError == TA_TEST_PASS )
-        sweep_compare_guarded(p);
     if( p->sweepFloatLeg )
         run_float_leg(p, 0);
-    return 1;
 }
 
 static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
@@ -2807,19 +3500,10 @@ static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
 
     if( ctx->error != TA_TEST_PASS )
         return;
-    if( !codegen_matches_filter(ctx->functionFilter, funcInfo->name) )
+    if( !filterMatchesName(ctx->functionFilter, funcInfo->name) )
         return;
     if( funcInfo->nbOptInput == 0 || funcInfo->nbOptInput > SWEEP_MAX_OPT )
         return;
-
-    /* Subset gate: this sweep diffs against the FROZEN ta_ref_serve too, so skip
-     * functions the reference lacks (post-tag additions — see test_one_function). */
-    if( ctx->refFuncList )
-    {
-        char needle[80];
-        snprintf(needle, sizeof(needle), "\"TA_%s\"", funcInfo->name);
-        if( !strstr(ctx->refFuncList, needle) ) { ctx->sweepSkipped++; return; }
-    }
 
     /* Skip functions with integer inputs (same rule as the main pass). */
     for( i = 0; i < funcInfo->nbInput; i++ )
@@ -2842,34 +3526,13 @@ static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     params.cp          = ctx->cp;
     params.langName    = ctx->lang->name;
     params.langIndex   = ctx->langIndex;
-    params.refCp       = ctx->refCp;
     params.requestBuf  = ctx->requestBuf;
     params.responseBuf = ctx->responseBuf;
     params.codegenError = TA_TEST_PASS;
     setup_outputs(&params);
 
-    /* In-process GUARDED triangle leg (see sweep_compare_guarded): only while
-     * sweeping the C server — the in-process library is the C backend, so
-     * repeating it for the other language iterations would be identical. */
     if( strcmp(ctx->lang->name, "c") == 0 )
-    {
         params.sweepFloatLeg = 1;
-        if( TA_ParamHolderAlloc(funcInfo->handle, &params.paramHolder) == TA_SUCCESS )
-        {
-            setup_inputs(params.paramHolder, funcInfo, ctx->history);
-            for( i = 0; i < funcInfo->nbOutput && i < MAX_OUTPUTS; i++ )
-            {
-                const TA_OutputParameterInfo *outputInfo;
-                TA_GetOutputParameterInfo(funcInfo->handle, i, &outputInfo);
-                if( outputInfo->type == TA_Output_Real )
-                    TA_SetOutputParamRealPtr(params.paramHolder, i, &sweepGuardedReal[i][0]);
-                else
-                    TA_SetOutputParamIntegerPtr(params.paramHolder, i, &sweepGuardedInt[i][0]);
-            }
-        }
-        else
-            params.paramHolder = NULL;
-    }
 
     /* Seed every override with the default value. */
     double defVals[SWEEP_MAX_OPT];
@@ -2886,23 +3549,39 @@ static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     const char *failParam = NULL;
     double failValue = 0.0;
 
+    /* The second pass repeats the sweep under TA_EMAVariation_FIRST_BAR_SEED,
+     * on the server and in-process, for a function whose output it moves. */
+    int nbEv = codegen_ema_variation_moves(funcInfo, ctx->history) ? 2 : 1;
+    long long evRan = 0, evMoved = 0;
+    for( int ev = 0; ev < nbEv && params.codegenError == TA_TEST_PASS; ev++ )
+    {
+    if( ev )
+    {
+        if( !codegen_set_ema_variation(params.cp, 1, params.responseBuf) )
+        {
+            printf("  SWEEP FAIL [TA_%s]: set_ema_variation(1) refused: %.120s\n",
+                   funcInfo->name, params.responseBuf);
+            params.codegenError = TA_CODEGEN_RETCODE_MISMATCH;
+            break;
+        }
+        TA_SetEMAVariation(TA_EMAVariation_FIRST_BAR_SEED);
+    }
+
     /* One param varied at a time, the others at their defaults. */
     for( i = 0; i < funcInfo->nbOptInput && params.codegenError == TA_TEST_PASS; i++ )
     {
         const TA_OptInputParameterInfo *optInfo;
         TA_GetOptInputParameterInfo(funcInfo->handle, i, &optInfo);
 
-        /* Sized past the widest single-param list (MAType: 12 values today, 11
-         * non-default after #93's DISABLED and #182's DEFAULT) so the cap below never silently drops
-         * a value even if FROZEN_ORACLE_MATYPE_MAX is retired after a re-freeze
-         * (which would let all non-default MATypes through). */
+        /* Sized past the widest single-param list (MAType: 14 values today, 13
+         * non-default). */
         double cand[16];
         int nc = 0;
 
         if( optInfo->type == TA_OptInput_IntegerRange )
         {
             const TA_IntegerRange *r = (const TA_IntegerRange *)optInfo->dataSet;
-            int lo  = (r->min < 2) ? 2 : r->min;       /* floor: see header comment */
+            int lo  = r->min;
             int hi  = (r->max > 100) ? 100 : r->max;   /* keep lookbacks < nbBars */
             int def = (int)optInfo->defaultValue;
             int base[5];
@@ -2929,15 +3608,14 @@ static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
             {
                 if( l->data[e].value == (int)optInfo->defaultValue )
                     continue;
-                /* This sweep diffs against the frozen ta_ref_serve: skip enum
-                 * values it predates (counted; see FROZEN_ORACLE_MATYPE_MAX).
-                 * Evaluated BEFORE the cand cap so the exclusion stays loud --
-                 * an `nc` bound in the loop condition would silently truncate
-                 * the tail value instead of counting it. */
-                if( frozen_excludes_enum_value( optInfo, l->data[e].value ) )
-                    continue;
-                if( nc < 16 )
-                    cand[nc++] = (double)l->data[e].value;
+                if( nc >= 16 )
+                {
+                    printf("  SWEEP CANDIDATE OVERFLOW [TA_%s]: %s has more than 16 values\n",
+                           funcInfo->name, optInfo->paramName);
+                    params.codegenError = TA_CODEGEN_OUTPUT_MISMATCH;
+                    break;
+                }
+                cand[nc++] = (double)l->data[e].value;
             }
         }
         else if( optInfo->type == TA_OptInput_RealRange )
@@ -2962,40 +3640,22 @@ static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         for( int c = 0; c < nc && params.codegenError == TA_TEST_PASS; c++ )
         {
             params.optOverride[i] = cand[c];
-            variants += sweep_run_variant(&params);
-            if( params.codegenError != TA_TEST_PASS )
+            if( ev ) sweep_ema_snapshot(&params);
+            { sweep_run_variant(&params); variants++; }
+            if( ev && params.codegenError == TA_TEST_PASS )
+            {
+                evRan++;
+                evMoved += sweep_ema_moved(&params);
+            }
+            if( params.codegenError != TA_TEST_PASS
+                || (params.transcendentalError != TA_TEST_PASS && !failParam) )
             {
                 failParam = optInfo->paramName;
                 failValue = cand[c];
+                if( ev ) printf("  (under TA_EMAVariation_FIRST_BAR_SEED)\n");
             }
             params.optOverride[i] = defVals[i];
         }
-    }
-
-    /* Metastock-compatibility pass at defaults (both servers AND the
-     * in-process library switched, for the guarded triangle leg). Languages
-     * with no compatibility API cannot take this leg — skip it out loud. */
-    if( params.codegenError == TA_TEST_PASS &&
-        !codegen_lang_has_compatibility_api(ctx->lang->name) )
-    {
-        note_compat_skip(ctx->lang->name, "sweep Metastock pass");
-    }
-    else if( params.codegenError == TA_TEST_PASS )
-    {
-        if( sweep_set_compat(params.refCp, 1, params.responseBuf) &&
-            sweep_set_compat(params.cp,    1, params.responseBuf) )
-        {
-            TA_SetCompatibility(TA_COMPATIBILITY_METASTOCK);
-            variants += sweep_run_variant(&params);
-            TA_SetCompatibility(TA_COMPATIBILITY_DEFAULT);
-            if( params.codegenError != TA_TEST_PASS )
-            {
-                failParam = "compatibility=METASTOCK";
-                failValue = 1;
-            }
-        }
-        sweep_set_compat(params.refCp, 0, params.responseBuf);
-        sweep_set_compat(params.cp,    0, params.responseBuf);
     }
 
     /* Unstable-period pass at defaults (sent per-call to both servers).
@@ -3009,31 +3669,54 @@ static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         params.unstId != TA_TEST_UNST_NONE )
     {
         TA_SetUnstablePeriod(params.unstId, 3);
-        variants += sweep_run_variant(&params);
+        { sweep_run_variant(&params); variants++; }
         TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
         /* The per-call unstablePeriod field is sticky server-side (each call
          * sets the server's global for that function). Send one defaults call
-         * carrying 0 so BOTH servers are restored for later functions and
-         * languages — ta_ref_serve is shared across the language loop, and
-         * dependents like ADOSC read EMA's global without sending the field. */
+         * carrying 0 so the server is restored for later functions: dependents
+         * like ADOSC read EMA's global without sending the field. */
         if( params.codegenError == TA_TEST_PASS )
-            variants += sweep_run_variant(&params);
+            { sweep_run_variant(&params); variants++; }
         if( params.codegenError != TA_TEST_PASS )
         {
-            failParam = "unstablePeriod";
+            failParam = ev ? "unstablePeriod (under FIRST_BAR_SEED)" : "unstablePeriod";
             failValue = 3;
         }
     }
+
+    if( ev )
+    {
+        TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
+        if( !codegen_set_ema_variation(params.cp, 0, params.responseBuf) )
+        {
+            printf("  SWEEP FAIL [TA_%s]: set_ema_variation(0) refused: %.120s\n",
+                   funcInfo->name, params.responseBuf);
+            params.codegenError = TA_CODEGEN_RETCODE_MISMATCH;
+        }
+        else if( params.codegenError == TA_TEST_PASS && evMoved == 0 )
+        {
+            printf("  SWEEP EMA VARIATION VACUOUS [TA_%s]: %lld variant(s) under "
+                   "FIRST_BAR_SEED, none of them moved the in-process output\n",
+                   funcInfo->name, evRan);
+            params.codegenError = TA_CODEGEN_SWEEP_VACUOUS;
+        }
+    }
+    }
+    TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
 
     if( params.paramHolder != NULL )
         TA_ParamHolderFree(params.paramHolder);
 
     ctx->sweepVariants += variants;
     ctx->sweepFunctions++;
+    ctx->sweepEmaFunctions += nbEv - 1;
+    ctx->sweepEmaMoved += evMoved;
 
+    if( params.codegenError == TA_TEST_PASS )
+        params.codegenError = params.transcendentalError;
     if( params.codegenError != TA_TEST_PASS )
     {
-        printf("  REF SWEEP FAIL [TA_%s]: %s=%g (mismatch detail above)\n",
+        printf("  SWEEP FAIL [TA_%s]: %s=%g (mismatch detail above)\n",
                funcInfo->name, failParam ? failParam : "?", failValue);
         ctx->failed++;
         ctx->error = params.codegenError;
@@ -3051,7 +3734,7 @@ static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
  * and compares BITWISE per bar. The driver only reads the match flags, so
  * bit-exactness never rides the lossy JSON float path. Non-streamable
  * functions (and servers without the method) answer with an error and are
- * counted as skips. See docs/streaming-api-proposal.md, Verification. */
+ * counted as skips. See docs/streaming-api-design.md, Verification. */
 
 /* Headroom over the widest shipped function (SAREXT, 8) so a normal-sized new
  * function cannot reach the cap. Overflow is a hard failure, never a skip. */
@@ -3059,14 +3742,16 @@ static void sweep_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
 /* Sized for the widest stream-vector enumeration: MACDEXT carries 3 MAType
  * params, so its count is 8*M-1 in the MAType-list length M (base 4 + 3 params *
  * (2 base-vector crosses * (M-1) non-default arms + 1 out-of-list) + the 2 *
- * (M-1) multi-enum diagonal, #181). M=12 today (#93 added DISABLED, #182
- * DEFAULT) => 95; 128 keeps runway for 4 more MATypes before MACDEXT reaches
- * it again. Overflow is a hard failure, never a skip. */
-#define STREAM_MAX_VEC 128
+ * (M-1) multi-enum diagonal, #181): 127 at M=16. Overflow is a hard failure,
+ * never a skip. */
+#define STREAM_MAX_VEC 160
 #define STREAM_N       240
-/* Stream-leg variants: 0 = ambient defaults, 1 = unstable period, 2 = Metastock,
- * then one per data shape from MONO_UP up (FUZZ_NSHAPES - 1 of them). */
-#define STREAM_NVARIANT (3 + FUZZ_NSHAPES - 1)
+/* Stream-leg variants: 0 = ambient defaults, 1 = unstable period, then one per
+ * data shape from MONO_UP up (FUZZ_NSHAPES - 1 of them). */
+#define STREAM_NVARIANT (2 + FUZZ_NSHAPES - 1)
+/* Two more passes of the unstable-period leg, one per Auto level, numbered
+ * after the shape variants. */
+#define STREAM_NAUTO 2
 
 static int stream_flag(const char *resp, const char *key)
 {
@@ -3075,18 +3760,22 @@ static int stream_flag(const char *resp, const char *key)
     return atoi(p + strlen(key));
 }
 
+#define STREAM_CANDLE_ROUNDS_MASK 0x1F
+
 static void stream_build_request(char *buf, const TA_FuncInfo *fi,
                                  const double *optVals,
                                  int shape, int seed, int n,
-                                 int unstablePeriod, int compat)
+                                 int unstablePeriod)
 {
     int pos = codegen_appendf(buf, JSON_BUF_SIZE, 0,
         "{\"method\":\"stream_verify\",\"params\":{\"funcName\":\"TA_%s\","
         "\"gen_shape\":%d,\"gen_seed\":%d,\"gen_n\":%d,"
-        "\"unstablePeriod\":%d,\"compatibility\":%d",
-        fi->name, shape, seed, n, unstablePeriod, compat);
+        "\"unstablePeriod\":%d",
+        fi->name, shape, seed, n, unstablePeriod);
     /* Candle functions: ask the server for the settings-variation rounds
-     * (avgPeriods bumped, then zeroed) on top of the default-settings legs. */
+     * (avgPeriods bumped, then zeroed; every range type Shadows; every range
+     * type the one that is neither its default nor Shadows) on top of the
+     * default-settings legs. */
     if( fi->flags & TA_FUNC_FLG_CANDLESTICK )
         pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"candleLegs\":1");
     unsigned int i;
@@ -3095,27 +3784,29 @@ static void stream_build_request(char *buf, const TA_FuncInfo *fi,
         const TA_OptInputParameterInfo *oi;
         TA_GetOptInputParameterInfo(fi->handle, i, &oi);
         if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
-            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.15g", oi->paramName, optVals[i]);
+            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.17g", oi->paramName, optVals[i]);
         else
             pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%d", oi->paramName, (int)optVals[i]);
     }
     codegen_appendf(buf, JSON_BUF_SIZE, pos, "}}");
 }
 
+static const TA_StreamEntry *xlang_stream_entry(const char *name);
+
 /* Param vectors: defaults, integer params at their true minimum (period==1
- * territory, issues #93/#94 — deliberately NOT floored at 2 like the 0.6.4
- * fuzz), and min+1. Real params stay at their defaults. Then one extra
+ * territory, issues #93/#94), and min+1. Real params stay at their defaults. Then one extra
  * vector per non-default enum (MAType) list value, everything else at
  * defaults: dispatch streams (MA) select their sub-stream by these values,
  * so every arm gets its own bit-exact legs; arms without a sub-stream are
  * verified as documented Open rejects server-side ("unsupportedArm").
- * vecIsEnum marks the sweep vectors so the variant loop can add K and
- * Metastock legs (the selected arm may be unstable — EMA/KAMA/T3 — or
- * compatibility-seeded — EMA). */
+ * vecIsEnum marks the sweep vectors so the variant loop can add K legs (the
+ * selected arm may be unstable — EMA/KAMA/T3). Last, for a function with a
+ * tap that may be 0 bars deep, the range-minimum vectors (from *firstRangeMin). */
 static int stream_build_vectors(const TA_FuncInfo *fi,
                                 double vec[STREAM_MAX_VEC][STREAM_MAX_OPT],
                                 int vecIsEnum[STREAM_MAX_VEC],
                                 int vecIsMin[STREAM_MAX_VEC],
+                                int *firstRangeMin,
                                 int *overflow)
 {
     unsigned int i, e;
@@ -3158,8 +3849,7 @@ static int stream_build_vectors(const TA_FuncInfo *fi,
      * smallest periods. For a dual-mode function (DI/DM) the min period selects
      * the degenerate arm, which IGNORES the unstable period while the general
      * arm honors it — so the K-leg (variant 1) must run on these vectors too,
-     * else period=1+K (the only place the two arms can diverge) goes untested.
-     * fuzz-064 floors periods at 2, so this is the sole gate covering it. */
+     * else period=1+K (the only place the two arms can diverge) goes untested. */
     for( v = 0; v < nvec; v++ ) vecIsEnum[v] = 0;
     for( v = 1; v < nvec; v++ ) vecIsMin[v] = 1;
 
@@ -3254,7 +3944,7 @@ static int stream_build_vectors(const TA_FuncInfo *fi,
      * all-EMA call to TA_MACD's single lockstep pass, the streaming tier
      * composes the generic three-MA path instead, and no stream leg ever
      * selected all-EMA to hold the two to each other. The full cross is M^N
-     * (1331 vectors for MACDEXT at M=12) and is what makes this deliberately
+     * (2197 vectors for MACDEXT at M=13) and is what makes this deliberately
      * uncovered; the diagonal is M-1 and reaches every "all slots equal" guard.
      *
      * Crossed with the same base vectors as the sweep above, which puts the
@@ -3372,7 +4062,221 @@ static int stream_build_vectors(const TA_FuncInfo *fi,
             }
         }
     }
+
+    /* Asymmetric real vector, for two or more RealRange params: consecutive
+     * ones alternate between two fractions of their suggested ranges, so two
+     * adjacent params that share a range are unequal (BBANDS' deviations take
+     * their unequal arm). Keep the values
+     * off powers of two: a power-of-two multiplier makes its product exact,
+     * which hides whether one tier fused it into a multiply-add. */
+    {
+        static const double frac[2] = { 0.6, 0.85 };
+        unsigned int j;
+        int nReal = 0;
+        double avec[STREAM_MAX_OPT];
+        for( j = 0; j < fi->nbOptInput && j < STREAM_MAX_OPT; j++ )
+            avec[j] = vec[0][j];
+        for( i = 0; i < fi->nbOptInput && i < STREAM_MAX_OPT; i++ )
+        {
+            const TA_OptInputParameterInfo *oi;
+            const TA_RealRange *r;
+            double vv;
+            TA_GetOptInputParameterInfo(fi->handle, i, &oi);
+            if( oi->type != TA_OptInput_RealRange ) continue;
+            r = (const TA_RealRange *)oi->dataSet;
+            if( !r || fabs(r->suggested_start) > 1e30 || fabs(r->suggested_end) > 1e30 ) continue;
+            vv = r->suggested_start + (r->suggested_end - r->suggested_start) * frac[nReal & 1];
+            if( vv < r->min || vv > r->max ) continue;
+            avec[i] = vv;
+            nReal++;
+        }
+        if( nReal >= 2 )
+        {
+            if( nvec >= STREAM_MAX_VEC ) { (*overflow)++; }
+            else
+            {
+                for( j = 0; j < fi->nbOptInput && j < STREAM_MAX_OPT; j++ )
+                    vec[nvec][j] = avec[j];
+                vecIsEnum[nvec] = 0;
+                nvec++;
+            }
+        }
+    }
+    /* The all-EMA MACDEXT whose three periods differ and fit the series under
+     * an Auto level: its batch delegates to MACD while its stream composes
+     * three MAs, each placed by its own lookback. */
+    if( strcmp(fi->name, "MACDEXT") == 0 && fi->nbOptInput == 6 && nvec >= STREAM_MAX_VEC )
+        (*overflow)++;
+    else if( strcmp(fi->name, "MACDEXT") == 0 && fi->nbOptInput == 6 )
+    {
+        static const double fit[6] = { 7, TA_MAType_EMA, 8, TA_MAType_EMA, 2, TA_MAType_EMA };
+        unsigned int j;
+        for( j = 0; j < 6; j++ ) vec[nvec][j] = fit[j];
+        vecIsEnum[nvec] = 1;
+        nvec++;
+    }
+    /* Each integer parameter alone at its range minimum, for a stream with a
+     * delay-line tap that may be 0 bars deep. The vectors above move every
+     * parameter together, so they never order two shifts the other way round
+     * and never put one such tap at 0 beside a deeper one. vecIsMin gives each
+     * one every data shape: the rotation alone can hand it CONSTANT, where a
+     * misplaced tap reads the same value. They come last, so every vector
+     * from *firstRangeMin on is one of them. */
+    *firstRangeMin = nvec;
+    {
+        const TA_StreamEntry *se = xlang_stream_entry(fi->name);
+        if( se && se->nonGe1Tap )
+        {
+            for( i = 0; i < fi->nbOptInput && i < STREAM_MAX_OPT; i++ )
+            {
+                const TA_OptInputParameterInfo *oi;
+                double cand[STREAM_MAX_OPT];
+                unsigned int j;
+                int dup = 0;
+                TA_GetOptInputParameterInfo(fi->handle, i, &oi);
+                if( oi->type != TA_OptInput_IntegerRange || !oi->dataSet ) continue;
+                for( j = 0; j < fi->nbOptInput && j < STREAM_MAX_OPT; j++ )
+                {
+                    const TA_OptInputParameterInfo *oj;
+                    TA_GetOptInputParameterInfo(fi->handle, j, &oj);
+                    cand[j] = oj->defaultValue;
+                }
+                cand[i] = (double)(int)((const TA_IntegerRange *)oi->dataSet)->min;
+                for( v = 0; v < nvec && !dup; v++ )
+                {
+                    dup = 1;
+                    for( j = 0; j < fi->nbOptInput && j < STREAM_MAX_OPT; j++ )
+                        if( vec[v][j] != cand[j] ) dup = 0;
+                }
+                if( dup ) continue;
+                if( nvec >= STREAM_MAX_VEC ) { (*overflow)++; continue; }
+                for( j = 0; j < fi->nbOptInput && j < STREAM_MAX_OPT; j++ )
+                    vec[nvec][j] = cand[j];
+                vecIsEnum[nvec] = 0;
+                vecIsMin[nvec] = 1;
+                nvec++;
+            }
+        }
+    }
     return nvec;
+}
+
+static unsigned long long xlang_parse_hash(const char *resp, const char *field, int *present);
+
+/* A stream_verify request under FIRST_BAR_SEED reports the EMA variation its
+ * round's Core held and a digest of the batch its legs were compared against;
+ * both are held to the in-process library under the same setting, on the
+ * inputs the server generated. Without this a round that built its Core under
+ * the default compares a default stream to a default batch and passes. The
+ * digest of a transcendental call is not compared on a tolerance-lane server.
+ * *moved is set when the setting moves in-process C's batch on these inputs.
+ * Returns 0 on a mismatch, after printing it. */
+#define SV_EV_MAXN 256
+static int stream_ev_round_holds(const ForEachFuncContext *ctx, const TA_FuncInfo *fi,
+                                 const double *vec, int shape, int seed, int n,
+                                 int *hashCompared, int *moved)
+{
+    static double fz[6][SV_EV_MAXN], ramp[SV_EV_MAXN];
+    static TA_Real    outR[MAX_OUTPUTS][SV_EV_MAXN];
+    static TA_Integer outI[MAX_OUTPUTS][SV_EV_MAXN];
+    static const char *const comp[6] = { "inOpen", "inHigh", "inLow", "inClose", "inVolume", "inOpenInterest" };
+    const TA_StreamEntry *se = xlang_stream_entry(fi->name);
+    const char *resp = ctx->responseBuf;
+    const void *bufs[MAX_OUTPUTS];
+    int isInt[MAX_OUTPUTS];
+    TA_ParamHolder *h = NULL;
+    TA_Integer beg = 0, nb = 0;
+    TA_RetCode rc;
+    unsigned long long hash, got, dflt;
+    unsigned int i;
+    int flat = 0, generic = 0, present = 0, t, c;
+
+    *hashCompared = 0;
+    *moved = 0;
+    if( !strstr(resp, "\"ema_variation\":") || json_get_int(resp, "ema_variation") != (int)TA_EMAVariation_FIRST_BAR_SEED )
+    {
+        printf("STREAM EMA VARIATION [TA_%s]: the round's Core did not report FIRST_BAR_SEED\n"
+               "  request:  %s\n  response: %s\n", fi->name, ctx->requestBuf, resp);
+        return 0;
+    }
+    if( n > SV_EV_MAXN || fi->nbOutput > MAX_OUTPUTS || TA_ParamHolderAlloc(fi->handle, &h) != TA_SUCCESS )
+        return 0;
+    fuzz_gen(shape, seed, n, fz[0], fz[1], fz[2], fz[3], fz[4], fz[5]);
+    for( i = 0; i < fi->nbInput; i++ )
+    {
+        const TA_InputParameterInfo *ii;
+        TA_GetInputParameterInfo(fi->handle, i, &ii);
+        if( ii->type == TA_Input_Price )
+        {
+            static const TA_InputFlags flag[6] = { TA_IN_PRICE_OPEN, TA_IN_PRICE_HIGH, TA_IN_PRICE_LOW,
+                                                   TA_IN_PRICE_CLOSE, TA_IN_PRICE_VOLUME, TA_IN_PRICE_OPENINTEREST };
+            for( c = 0; c < 6; c++ ) flat += (ii->flags & flag[c]) != 0;
+            TA_SetInputParamPricePtr(h, i, fz[0], fz[1], fz[2], fz[3], fz[4], fz[5]);
+            continue;
+        }
+        {
+            const double *a = NULL;
+            for( c = 0; c < 6 && !a; c++ )
+                if( strcmp(ii->paramName, comp[c]) == 0 ) a = fz[c];
+            if( !a ) a = generic++ == 0 ? fz[3] : fz[4];
+            if( se && se->periodRamp[0] == flat )
+            {
+                int lo = (int)vec[se->periodRamp[1]], hi = (int)vec[se->periodRamp[2]];
+                for( t = 0; t < n; t++ ) ramp[t] = (double)(lo + (t % (hi - lo + 3)) - 1);
+                a = ramp;
+            }
+            TA_SetInputParamRealPtr(h, i, a);
+            flat++;
+        }
+    }
+    for( i = 0; i < fi->nbOptInput; i++ )
+    {
+        const TA_OptInputParameterInfo *oi;
+        TA_GetOptInputParameterInfo(fi->handle, i, &oi);
+        if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
+            TA_SetOptInputParamReal(h, i, vec[i]);
+        else
+            TA_SetOptInputParamInteger(h, i, (TA_Integer)vec[i]);
+    }
+    for( i = 0; i < fi->nbOutput; i++ )
+    {
+        const TA_OutputParameterInfo *oo;
+        TA_GetOutputParameterInfo(fi->handle, i, &oo);
+        isInt[i] = oo->type == TA_Output_Integer;
+        bufs[i] = isInt[i] ? (const void *)outI[i] : (const void *)outR[i];
+        if( isInt[i] ) TA_SetOutputParamIntegerPtr(h, i, outI[i]);
+        else           TA_SetOutputParamRealPtr(h, i, outR[i]);
+    }
+    rc = TA_CallFunc(h, 0, n - 1, &beg, &nb);
+    dflt = codegen_output_hash(fi->nbOutput, isInt, bufs, rc == TA_SUCCESS ? nb : 0);
+    TA_SetEMAVariation(TA_EMAVariation_FIRST_BAR_SEED);
+    rc = TA_CallFunc(h, 0, n - 1, &beg, &nb);
+    TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
+    TA_ParamHolderFree(h);
+    hash = codegen_output_hash(fi->nbOutput, isInt, bufs, rc == TA_SUCCESS ? nb : 0);
+    *moved = hash != dflt;
+    got = xlang_parse_hash(resp, "batch_hash", &present);
+    if( rc != TA_SUCCESS || !present || json_get_int(resp, "batch_beg") != beg
+        || json_get_int(resp, "batch_nb") != nb )
+    {
+        printf("STREAM EMA VARIATION [TA_%s]: the round's batch is (%d, %d), in-process C under "
+               "FIRST_BAR_SEED (%d, %d) rc=%d\n  request:  %s\n  response: %s\n", fi->name,
+               json_get_int(resp, "batch_beg"), json_get_int(resp, "batch_nb"), beg, nb, (int)rc,
+               ctx->requestBuf, resp);
+        return 0;
+    }
+    if( codegen_lang_transcendental_tol(ctx->lang->name) > 0.0
+        && codegen_call_is_transcendental(fi->handle, vec, (int)fi->nbOptInput) )
+        return 1;
+    *hashCompared = 1;
+    if( got != hash )
+    {
+        printf("STREAM EMA VARIATION [TA_%s]: the round's batch digest %016llx is not in-process "
+               "C's under FIRST_BAR_SEED, %016llx\n  request:  %s\n  response: %s\n", fi->name,
+               got, hash, ctx->requestBuf, resp);
+        return 0;
+    }
+    return 1;
 }
 
 static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
@@ -3382,27 +4286,38 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     int vecIsEnum[STREAM_MAX_VEC];
     int vecIsMin[STREAM_MAX_VEC];
     int nvec, v, variant, legs = 0, rejArms = 0, vecOverflow = 0;
+    int firstRangeMin;     /* vectors from here on are the range-minimum ones */
+    int rangeMinLegs = 0;  /* value legs compared on one of them */
     int fillChecked = 0;   /* set once any leg reports OpenAndFill was verified */
-    int ufillChecked = 0;  /* set once any leg reports UpdateAndFill was verified (#246) */
     int stateChecked = 0;  /* set once any leg reports the state-equivalence compare */
     int stateLegs = 0;     /* how many legs actually compared handle state */
     int stateOfLegs = 0;   /* value legs in the requests that reported it */
     int rangeChecked = 0;  /* set once any leg reports the OutRange compare (#241) */
+    int peekProbes = 0;    /* peeks the non-commit leg ran */
+    int peekReps = 0;      /* repeat probes this request ran */
     int rangeLegs = 0;     /* how many legs actually compared a handle's OutRange */
     int rangeSites = 0;    /* OR of the range-compare sites that fired */
-    int rangeSitesN = 0;   /* how many the server says it has */
+    int rangeSitesAll = 0; /* the set the server says it has */
+    int roundMask = 0;     /* OR of the candle rounds that compared a leg */
+    int cloneChecked = 0;  /* this function ran the fork leg */
+    int valueChecked = 0;  /* this function probed its Value accessor */
+    int valueLegs = 0;
+    int cloneLegs = 0;     /* fork legs it ran */
     long long benign = 0;  /* signed-zero cases this function's legs reported */
-    int isUnstable;
+    long long vmath = 0;   /* pairs the server held by fuzz_vmath_near */
+    int isUnstable, evMoves, evLegs = 0, evHashCmp = 0, evMovedLegs = 0;
+    static char evResp[JSON_BUF_SIZE];
 
     if( ctx->error != TA_TEST_PASS ) return;
-    if( !codegen_matches_filter(ctx->functionFilter, funcInfo->name) ) return;
+    if( !filterMatchesName(ctx->functionFilter, funcInfo->name) ) return;
+    evMoves = codegen_ema_variation_moves(funcInfo, ctx->history);
 
     /* K-leg eligibility: the function's own unstable flag, or an internal
      * unstable dependency (DEMA/TEMA/TRIX/MACD map to EMA in UNSTABLE_MAP —
      * their stream values depend on EMA's ambient K). */
     isUnstable = (funcInfo->flags & TA_FUNC_FLG_UNST_PER) != 0 ||
                  get_unst_id(funcInfo->name) != TA_TEST_UNST_NONE;
-    nvec = stream_build_vectors(funcInfo, vec, vecIsEnum, vecIsMin, &vecOverflow);
+    nvec = stream_build_vectors(funcInfo, vec, vecIsEnum, vecIsMin, &firstRangeMin, &vecOverflow);
 
     /* Silent truncation would quietly stop testing params beyond the cap. */
     if( funcInfo->nbOptInput > STREAM_MAX_OPT )
@@ -3415,7 +4330,7 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     }
     if( vecOverflow > 0 )
     {
-        printf("STREAM VECTOR OVERFLOW [TA_%s]: %d enum value(s) dropped by "
+        printf("STREAM VECTOR OVERFLOW [TA_%s]: %d parameter vector(s) dropped by "
                "STREAM_MAX_VEC — arms would go unverified\n",
                funcInfo->name, vecOverflow);
         ctx->failed++;
@@ -3425,16 +4340,36 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
 
     for( v = 0; v < nvec; v++ )
     {
+        int begAtZero = -1;
         /* Variants: ambient defaults; plus (defaults vector only) one
-         * unstable-period leg, one Metastock-compatibility leg, and the
-         * remaining data shapes so ALL fuzz shapes (incl. CONSTANT, TIE_HEAVY,
-         * and FUZZ_CANDLE — the pattern-rich inside-bar shape that makes the
-         * candlestick streams non-vacuous) are exercised every run. */
-        for( variant = 0; variant < STREAM_NVARIANT; variant++ )
+         * unstable-period leg and the remaining data shapes so ALL fuzz
+         * shapes (incl. CONSTANT, TIE_HEAVY, and FUZZ_CANDLE — the
+         * pattern-rich inside-bar shape that makes the candlestick streams
+         * non-vacuous) are exercised every run. */
+        for( variant = 0; variant < STREAM_NVARIANT + STREAM_NAUTO + 1; variant++ )
         {
-            int K = 0, compat = 0, shape;
+            int K = 0, shape;
             ErrorNumber pipeErr;
-            if( variant == 1 )
+            int evPass = variant == STREAM_NVARIANT + STREAM_NAUTO;
+            int autoPass = variant >= STREAM_NVARIANT && !evPass;
+            if( evPass )
+            {
+                /* Under TA_EMAVariation_FIRST_BAR_SEED, which the server applies
+                 * to the batch and every stream of the request: the defaults
+                 * and every enum-sweep vector, for a function it moves, on
+                 * RANDWALK and the monotone shapes, since no seed moves an
+                 * average of a flat series. */
+                if( !evMoves || !(v == 0 || vecIsEnum[v]) ) continue;
+                if( !codegen_set_ema_variation(ctx->cp, 1, evResp) )
+                {
+                    printf("STREAM EMA VARIATION [TA_%s]: set_ema_variation(1) refused: %.120s\n",
+                           funcInfo->name, evResp);
+                    ctx->failed++;
+                    ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+                    return;
+                }
+            }
+            else if( variant == 1 || autoPass )
             {
                 /* K-leg: defaults vector when the function is unstable, plus
                  * every enum-sweep vector — the selected sub-stream may be
@@ -3446,22 +4381,15 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                 if( !( (v == 0 && isUnstable) || vecIsEnum[v]
                        || (vecIsMin[v] && isUnstable) ) ) continue;
                 K = 3;
+                /* Under a level the count follows the periods, so stream and
+                 * batch are held together where two legs of one function resolve
+                 * different counts. Most default vectors report nothing on this
+                 * series; the minimum-period ones do. */
+                if( autoPass )
+                    K = variant == STREAM_NVARIANT ? (int)TA_UNSTABLE_AUTO_PREC_4
+                                                   : (int)TA_UNSTABLE_AUTO_PREC_8;
             }
-            else if( variant == 2 )
-            {
-                /* Metastock leg: defaults vector + enum-sweep vectors (an
-                 * EMA-family arm seeds differently under Metastock). Skipped
-                 * where the language cannot switch mode — the server would
-                 * otherwise just re-verify the Default leg. */
-                if( v != 0 && !vecIsEnum[v] ) continue;
-                if( !codegen_lang_has_compatibility_api(ctx->lang->name) )
-                {
-                    note_compat_skip(ctx->lang->name, "stream Metastock leg");
-                    continue;
-                }
-                compat = 1;
-            }
-            else if( variant >= 3 )
+            else if( variant >= 2 )
             {
                 /* Extra shapes: defaults vector, plus the below-default
                  * boundary vectors (range.min and min+1).
@@ -3478,33 +4406,64 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                  * 14, where a tie at ONE extremum cannot change the bits of
                  * (highest+lowest)/2. At range.min/min+1 the same shape carries
                  * 5-21 windows per function whose emitted bits are a tie-break
-                 * choice. Costs <= 2 extra vectors x 8 shapes per function. */
+                 * choice. Costs <= 2 extra vectors per shape but RANDWALK, per
+                 * function. */
                 if( v != 0 && !vecIsMin[v] ) continue;
             }
-            /* Variants 3.. walk the shape list from MONO_UP up, so every shape
+            /* Variants 2.. walk the shape list from MONO_UP up, so every shape
              * but RANDWALK (which variant 0 already runs at the defaults) is
-             * reached here — in EVERY language and at ambient K and
-             * compatibility.
+             * reached here — in EVERY language and at ambient K.
              *
              * The rotation alone does not reach them (#240). A function with
              * ONE parameter vector — every candlestick — has only v == 0, so
              * `(v + variant) % 7` yields shape 1 solely at variant 1, the
-             * unstable-period leg, which a non-unstable function skips; and
-             * shape 2 solely at variant 2, the Metastock leg, which the
-             * languages without a compatibility API skip. So MONO_UP was run
-             * by nobody and MONO_DOWN by C alone. Not academic: 58 of
+             * unstable-period leg, which a non-unstable function skips. So
+             * MONO_UP was run by nobody. Not academic: 58 of
              * CDLCOUNTERATTACK's 66 firing bars in this corpus are on
              * MONO_DOWN, and the MONO_DOWN leg is the one that caught a
-             * one-bar ring rotation for it. */
-            shape = (variant >= 3) ? (variant - 2) : (v + variant) % 7;
+             * one-bar ring rotation for it. g_streamShapeSeen is the standing
+             * floor on that: the mapping below must reach every shape. */
+            shape = evPass ? v % 3 : autoPass ? (v + 1) % 7
+                  : (variant >= 2) ? (variant - 1) : (v + variant) % 7;
+            if( shape >= 0 && shape < FUZZ_NSHAPES )
+                g_streamShapeSeen[shape] = 1;
             stream_build_request(ctx->requestBuf, funcInfo, vec[v],
                                  shape, 1234 + v * 7 + variant, STREAM_N,
-                                 K, compat);
+                                 K);
             pipeErr = codegen_pipe_call(ctx->cp, ctx->requestBuf,
                                         ctx->responseBuf, JSON_BUF_SIZE);
+            if( evPass && pipeErr == TA_TEST_PASS )
+            {
+                if( !codegen_set_ema_variation(ctx->cp, 0, evResp) )
+                {
+                    printf("STREAM EMA VARIATION [TA_%s]: set_ema_variation(0) refused: %.120s\n",
+                           funcInfo->name, evResp);
+                    ctx->failed++;
+                    ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+                    return;
+                }
+                if( !json_is_error(ctx->responseBuf)
+                    && stream_flag(ctx->responseBuf, "\"legs\":") > 0 )
+                {
+                    int compared = 0, moved = 0;
+                    evLegs++;
+                    if( !stream_ev_round_holds(ctx, funcInfo, vec[v], shape, 1234 + v * 7 + variant,
+                                               STREAM_N, &compared, &moved) )
+                    {
+                        ctx->failed++;
+                        ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+                        return;
+                    }
+                    evHashCmp += compared;
+                    evMovedLegs += moved;
+                }
+            }
             if( pipeErr != TA_TEST_PASS )
             {
-                printf("STREAM PIPE FAIL [TA_%s]\n", funcInfo->name);
+                /* Print the request: a dead pipe leaves no response to read,
+                 * so without this there is nothing to replay by hand. */
+                printf("STREAM PIPE FAIL [TA_%s]\n  request:  %s\n",
+                       funcInfo->name, ctx->requestBuf);
                 ctx->error = pipeErr;
                 return;
             }
@@ -3539,35 +4498,35 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
              * server-side too, so it fails even if this check regresses. */
             if( stream_flag(ctx->responseBuf, "\"fill_checked\":") == 1 )
             {
+                int bars = stream_flag(ctx->responseBuf, "\"fill_bars\":");
                 fillChecked = 1;
+                /* "nb", not "fill_bars": only the C server reports the latter. A
+                 * leg the level did not move proves nothing about the level. */
+                if( variant == 0 )
+                    begAtZero = stream_flag(ctx->responseBuf, "\"beg\":");
+                if( autoPass && begAtZero >= 0
+                    && stream_flag(ctx->responseBuf, "\"beg\":") > begAtZero
+                    && stream_flag(ctx->responseBuf, "\"nb\":") > 0 )
+                    ctx->streamAutoFillBars[variant - STREAM_NVARIANT] +=
+                        stream_flag(ctx->responseBuf, "\"nb\":");
                 if( stream_flag(ctx->responseBuf, "\"fill_ok\":") != 1 )
                 {
-                    printf("STREAM FILL MISMATCH [TA_%s] vector=%d K=%d compat=%d "
+                    printf("STREAM FILL MISMATCH [TA_%s] vector=%d K=%d shape=%d "
                            "(OpenAndFill array != batch(0,n-1))\n"
                            "  request:  %s\n  response: %s\n",
-                           funcInfo->name, v, K, compat,
+                           funcInfo->name, v, K, shape,
                            ctx->requestBuf, ctx->responseBuf);
                     ctx->failed++;
                     ctx->error = TA_CODEGEN_STREAM_MISMATCH;
                     return;
                 }
-            }
-            /* UpdateAndFill leg (#246): Open(P) plus ONE UpdateAndFill over the
-             * remaining bars must write exactly what batch(0,n-1) reports for
-             * those bars, reject an aliased output, and treat a zero count as a
-             * no-op. Reported apart from fill_ok so a regression names which of
-             * the two filling entry points broke; folded into ok server-side
-             * too, so it fails even if this check regresses. */
-            if( stream_flag(ctx->responseBuf, "\"ufill_checked\":") == 1 )
-            {
-                ufillChecked = 1;
-                if( stream_flag(ctx->responseBuf, "\"ufill_ok\":") != 1 )
+                /* Exactly zero, not <= 0: only the C server reports a count, and
+                 * the other three leave it -1 rather than answering 0. */
+                if( bars == 0 )
                 {
-                    printf("STREAM UPDATEFILL MISMATCH [TA_%s] vector=%d K=%d compat=%d "
-                           "(UpdateAndFill over the tail != batch over the same bars)\n"
-                           "  request:  %s\n  response: %s\n",
-                           funcInfo->name, v, K, compat,
-                           ctx->requestBuf, ctx->responseBuf);
+                    printf("STREAM FILL VACUOUS [TA_%s] vector=%d K=%d shape=%d: the "
+                           "OpenAndFill leg reported checked and compared 0 bar(s)\n",
+                           funcInfo->name, v, K, shape);
                     ctx->failed++;
                     ctx->error = TA_CODEGEN_STREAM_MISMATCH;
                     return;
@@ -3589,10 +4548,10 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                 stateOfLegs += stream_flag(ctx->responseBuf, "\"legs\":");
                 if( stream_flag(ctx->responseBuf, "\"state_ok\":") != 1 )
                 {
-                    printf("STREAM STATE MISMATCH [TA_%s] vector=%d K=%d compat=%d\n"
+                    printf("STREAM STATE MISMATCH [TA_%s] vector=%d K=%d shape=%d\n"
                            "  Open(P)+updates and Open(n) left different handles\n"
                            "  request:  %s\n  response: %s\n",
-                           funcInfo->name, v, K, compat,
+                           funcInfo->name, v, K, shape,
                            ctx->requestBuf, ctx->responseBuf);
                     ctx->failed++;
                     ctx->error = TA_CODEGEN_STREAM_MISMATCH;
@@ -3605,7 +4564,7 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
              * startIdx-anchored open. It ties the streaming tier to the batch
              * tier through one number pair, which no value leg does: every one
              * of those compares outputs, and an output is the same whether the
-             * handle knows how many of them it has produced. Checked before the
+             * handle knows how many bars it has consumed. Checked before the
              * generic ok flag so the failure names the leg; folded into ok
              * server-side too. */
             if( stream_flag(ctx->responseBuf, "\"range_checked\":") == 1 )
@@ -3613,21 +4572,102 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                 rangeChecked = 1;
                 rangeLegs += stream_flag(ctx->responseBuf, "\"range_legs\":");
                 {
-                    /* Which of THIS server's range-compare sites fired, and how
-                     * many it has. Reported by the server rather than held as a
+                    /* Which of THIS server's range-compare sites fired, and
+                     * which it has. Reported by the server rather than held as a
                      * per-language constant here, so the two cannot drift when a
                      * language gains a site. */
                     int m = stream_flag(ctx->responseBuf, "\"range_sites\":");
-                    int nsites = stream_flag(ctx->responseBuf, "\"range_sites_n\":");
+                    int all = stream_flag(ctx->responseBuf, "\"range_sites_all\":");
                     if( m > 0 ) rangeSites |= m;
-                    if( nsites > rangeSitesN ) rangeSitesN = nsites;
+                    if( all > 0 ) rangeSitesAll |= all;
                 }
                 if( stream_flag(ctx->responseBuf, "\"range_ok\":") != 1 )
                 {
-                    printf("STREAM RANGE MISMATCH [TA_%s] vector=%d K=%d compat=%d\n"
+                    printf("STREAM RANGE MISMATCH [TA_%s] vector=%d K=%d shape=%d\n"
                            "  a handle's OutRange != the batch range over the same bars\n"
                            "  request:  %s\n  response: %s\n",
-                           funcInfo->name, v, K, compat,
+                           funcInfo->name, v, K, shape,
+                           ctx->requestBuf, ctx->responseBuf);
+                    ctx->failed++;
+                    ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+                    return;
+                }
+            }
+            {
+                int pc = stream_flag(ctx->responseBuf, "\"peek_checked\":");
+                if( pc > 0 ) peekProbes += pc;
+            }
+            /* Repeat probe: peek(t), peek(t-1), peek(t) with no update in
+             * between must answer the same bits twice. Its own flag so a
+             * failure names the property, and its own counter because
+             * `peek_rep_ok` reads the same whether the probe ran or was
+             * dropped. Every server answers it — this is the cross-language
+             * observer of a committing peek, the non-commit leg above being
+             * C-only. */
+            {
+                int pr = stream_flag(ctx->responseBuf, "\"peek_reps\":");
+                int pj = stream_flag(ctx->responseBuf, "\"peek_rejects\":");
+                if( pr > 0 ) peekReps += pr;
+                /* A peek is allowed to refuse a bar: the probe feeds it one the
+                 * batch never visits, and a composed stream can derive a
+                 * non-finite intermediate from finite inputs. A refusal is
+                 * counted here rather than failed -- but it must stay the
+                 * exception. More refusals than completed probes means the leg
+                 * has stopped measuring and its `peek_rep_ok` is vacuous. */
+                if( pj > 0 && pj > pr )
+                {
+                    printf("STREAM PEEK REJECT FLOOD [TA_%s] vector=%d K=%d shape=%d\n"
+                           "  %d peek refusal(s) against %d completed repeat probe(s)\n"
+                           "  request:  %s\n  response: %s\n",
+                           funcInfo->name, v, K, shape, pj, pr,
+                           ctx->requestBuf, ctx->responseBuf);
+                    ctx->failed++;
+                    ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+                    return;
+                }
+                if( stream_flag(ctx->responseBuf, "\"peek_rep_ok\":") == 0 )
+                {
+                    printf("STREAM PEEK REPEAT MISMATCH [TA_%s] vector=%d K=%d shape=%d\n"
+                           "  peek(t), peek(t-1), peek(t) did not answer the same bits twice\n"
+                           "  request:  %s\n  response: %s\n",
+                           funcInfo->name, v, K, shape,
+                           ctx->requestBuf, ctx->responseBuf);
+                    ctx->failed++;
+                    ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+                    return;
+                }
+            }
+            /* Fork leg (#287). Its own counter: `ok` already folds `clone_ok`
+             * in, so this is not about catching a failure — it is about
+             * catching the leg going ABSENT, which no pass/fail flag can say. */
+            {
+                int cc = stream_flag(ctx->responseBuf, "\"clone_checked\":");
+                int cl = stream_flag(ctx->responseBuf, "\"clone_legs\":");
+                if( cc == 1 ) cloneChecked = 1;
+                if( cl > 0 ) cloneLegs += cl;
+                {
+                    int vc = stream_flag(ctx->responseBuf, "\"value_checked\":");
+                    int vl = stream_flag(ctx->responseBuf, "\"value_legs\":");
+                    if( vc == 1 ) valueChecked = 1;
+                    if( vl > 0 ) valueLegs += vl;
+                    if( stream_flag(ctx->responseBuf, "\"value_ok\":") == 0 )
+                    {
+                        printf("STREAM VALUE MISMATCH [TA_%s] vector=%d K=%d shape=%d\n"
+                               "  the Value accessor did not report the bar the stream is on\n"
+                               "  request:  %s\n  response: %s\n",
+                               funcInfo->name, v, K, shape,
+                               ctx->requestBuf, ctx->responseBuf);
+                        ctx->failed++;
+                        ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+                        return;
+                    }
+                }
+                if( stream_flag(ctx->responseBuf, "\"clone_ok\":") == 0 )
+                {
+                    printf("STREAM CLONE MISMATCH [TA_%s] vector=%d K=%d shape=%d\n"
+                           "  a forked stream did not stay independent of its original\n"
+                           "  request:  %s\n  response: %s\n",
+                           funcInfo->name, v, K, shape,
                            ctx->requestBuf, ctx->responseBuf);
                     ctx->failed++;
                     ctx->error = TA_CODEGEN_STREAM_MISMATCH;
@@ -3637,9 +4677,9 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
             if( stream_flag(ctx->responseBuf, "\"ok\":") != 1 ||
                 stream_flag(ctx->responseBuf, "\"peek_ok\":") != 1 )
             {
-                printf("STREAM MISMATCH [TA_%s] vector=%d K=%d compat=%d\n"
+                printf("STREAM MISMATCH [TA_%s] vector=%d K=%d shape=%d\n"
                        "  request:  %s\n  response: %s\n",
-                       funcInfo->name, v, K, compat,
+                       funcInfo->name, v, K, shape,
                        ctx->requestBuf, ctx->responseBuf);
                 ctx->failed++;
                 ctx->error = TA_CODEGEN_STREAM_MISMATCH;
@@ -3648,15 +4688,22 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
             {
                 int l = stream_flag(ctx->responseBuf, "\"legs\":");
                 if( l > 0 ) legs += l;
+                if( l > 0 && v >= firstRangeMin ) rangeMinLegs += l;
+                {
+                    int rm = stream_flag(ctx->responseBuf, "\"round_mask\":");
+                    if( rm > 0 ) roundMask |= rm;
+                }
                 if( stream_flag(ctx->responseBuf, "\"unsupportedArm\":") == 1 )
                     rejArms++;
                 /* Cross-tier +0.0/-0.0 pairs the server chose not to fail on
                  * (issue #147). Reported, never a failure — the same benign
-                 * class --fuzz-064 carries. `-1` is a server that predates the
+                 * class the frozen-release fuzz carries. `-1` is a server that predates the
                  * field, which stream_flag reports as absent, not as a count. */
                 {
                     int z = stream_flag(ctx->responseBuf, "\"benign\":");
+                    int vm = stream_flag(ctx->responseBuf, "\"vmath\":");
                     if( z > 0 ) benign += z;
+                    if( vm > 0 ) vmath += vm;
                 }
             }
         }
@@ -3674,20 +4721,92 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         ctx->error = TA_CODEGEN_STREAM_MISMATCH;
         return;
     }
+    if( (funcInfo->flags & TA_FUNC_FLG_CANDLESTICK) && roundMask != STREAM_CANDLE_ROUNDS_MASK )
+    {
+        printf("STREAM CANDLE ROUND VACUOUS [TA_%s]: rounds that compared a leg = 0x%x, "
+               "expected 0x%x\n", funcInfo->name, roundMask, STREAM_CANDLE_ROUNDS_MASK);
+        ctx->failed++;
+        ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+        return;
+    }
+    /* The run-wide range-min floor lets one function's dead range-min loop
+     * hide behind another's legs. */
+    {
+        const TA_StreamEntry *se = xlang_stream_entry(funcInfo->name);
+        if( se && se->nonGe1Tap && nvec > firstRangeMin && rangeMinLegs <= 0 )
+        {
+            printf("STREAM RANGE-MIN VACUOUS [TA_%s]: %d range-minimum "
+                   "vector(s) built, 0 value legs compared on them\n",
+                   funcInfo->name, nvec - firstRangeMin);
+            ctx->failed++;
+            ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+            return;
+        }
+    }
+    /* The C server alone compares its own kernel batch with its own libm
+     * step. Two-sided, so a listed function the server does not relax and a
+     * relaxed one that is not listed both fail. */
+    if( strcmp(ctx->lang->name, "c") == 0 &&
+        (vmath > 0) != (regtest_vmath_batch(funcInfo->name) != 0) )
+    {
+        printf("STREAM VMATH MISMATCH [TA_%s]: the server held %lld step-vs-batch "
+               "pair(s) by fuzz_vmath_near, and the function is %sa kernel-batch "
+               "one on this build\n", funcInfo->name, vmath,
+               regtest_vmath_batch(funcInfo->name) ? "" : "not ");
+        ctx->failed++;
+        ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+        return;
+    }
+    /* Its step legs' zero signs go through the lane, so what is left to count
+     * as benign are kernel-against-kernel legs: a zero whose sign depends on
+     * another element. */
+    if( strcmp(ctx->lang->name, "c") == 0 && benign > 0 &&
+        regtest_vmath_batch(funcInfo->name) )
+    {
+        printf("STREAM VMATH MISMATCH [TA_%s]: %lld signed-zero difference(s) between "
+               "two kernel-computed values\n", funcInfo->name, (long long)benign);
+        ctx->failed++;
+        ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+        return;
+    }
+    ctx->streamVmath += vmath;
     ctx->streamFunctions++;
     ctx->streamLegs += legs;
+    ctx->streamEmaFunctions += evMoves;
+    ctx->streamEmaLegs += evLegs;
+    ctx->streamEmaDigests += evHashCmp;
+    if( evMoves && (evLegs == 0 || evMovedLegs == 0) && ctx->error == TA_TEST_PASS )
+    {
+        printf("STREAM EMA VARIATION VACUOUS [TA_%s]: FIRST_BAR_SEED moves its batch "
+               "output, and of %d stream request(s) under it none ran a leg on inputs "
+               "it moves\n", funcInfo->name, evLegs);
+        ctx->failed++;
+        ctx->error = TA_CODEGEN_STREAM_MISMATCH;
+    }
+    {
+        const TA_StreamEntry *se = xlang_stream_entry(funcInfo->name);
+        if( se && se->nonGe1Tap ) ctx->streamNonGe1Functions++;
+    }
+    ctx->streamRangeMinLegs += rangeMinLegs;
     ctx->streamRejectArms += rejArms;
     ctx->streamBenign += benign;
     /* Per-function, per-language, for the Java/C# equality check at the end of
      * the run — see FuncStreamCounters. */
     record_stream_counters(funcInfo->name, ctx->langIndex, legs, benign);
     if( fillChecked ) ctx->streamFillFunctions++;
-    if( ufillChecked ) ctx->streamUFillFunctions++;
     if( stateChecked ) ctx->streamStateFunctions++;
     if( rangeChecked ) ctx->streamRangeFunctions++;
+    if( peekProbes > 0 ) ctx->streamPeekFunctions++;
+    ctx->streamPeekProbes += peekProbes;
+    if( peekReps > 0 ) ctx->streamPeekRepFunctions++;
+    ctx->streamPeekRepProbes += peekReps;
     ctx->streamRangeLegs += rangeLegs;
     ctx->streamRangeSites |= rangeSites;
-    if( rangeSitesN > ctx->streamRangeSitesN ) ctx->streamRangeSitesN = rangeSitesN;
+    ctx->streamRangeSitesAll |= rangeSitesAll;
+    ctx->streamCloneLegs += cloneLegs;
+    if( cloneChecked ) ctx->streamCloneFunctions++;
+    ctx->streamValueLegs += valueLegs;
+    if( valueChecked ) ctx->streamValueFunctions++;
     /* Per-leg, not per-function: a function counts as covered as soon as ONE of
      * its legs compares, so without this a reference open that quietly failed
      * on 15 of 16 legs would still read as full coverage. Every leg that
@@ -3704,7 +4823,7 @@ static void stream_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         return;
     }
     ctx->streamStateLegs += stateLegs;
-    /* Named per function, like --fuzz-064's BENIGN line: a summary total that
+    /* Named per function, like the frozen-release fuzz's BENIGN line: a summary total that
      * starts moving says only that something did, not what. */
     if( benign > 0 )
         printf("  BENIGN TA_%s: %lld cross-tier signed-zero case(s) "
@@ -3797,11 +4916,10 @@ static ErrorNumber test_predicate_parity(CodegenPipe *cp, const CodegenLanguage 
             }
         }
     }
-    printf("  Predicate parity (IS_ZERO family): %d values x 3 builtins match the C macro\n", n);
     return TA_TEST_PASS;
 }
 
-/* TA_MAX_INDEX must bound startIdx/endIdx in EVERY backend, not just C
+/* TA_INDEX_MAX must bound startIdx/endIdx in EVERY backend, not just C
  * (issue #180). Without this, deleting the cap from java.rs, csharp.rs or
  * rust_lang.rs leaves every gate green: test_abstract.c's index-range gate
  * drives the in-process C library only, and no other driver sends an index
@@ -3809,14 +4927,14 @@ static ErrorNumber test_predicate_parity(CodegenPipe *cp, const CodegenLanguage 
  *
  * SPANS ARE DELIBERATELY TINY. The servers size their output buffers
  * `endIdx - startIdx + 1` BEFORE dispatching, so the obvious probe
- * (startIdx=0, endIdx=TA_MAX_INDEX+1) would allocate 800MB per output on each
+ * (startIdx=0, endIdx=TA_INDEX_MAX+1) would allocate 800MB per output on each
  * server and test the allocator rather than the guard. Every pair below spans
  * at most two elements while still being out of range.
  *
  * Two cases C covers that this cannot, by construction:
  *  - negative indices: JSON numbers reach the servers through unsigned parses,
  *    so a negative startIdx is not expressible over the wire.
- *  - endIdx == TA_MAX_INDEX accepted: proving it needs a call that gets PAST
+ *  - endIdx == TA_INDEX_MAX accepted: proving it needs a call that gets PAST
  *    the range check, i.e. a real 800MB-per-array call. test_abstract.c reaches
  *    it in-process instead, via an out-of-range optional parameter.
  * What is left is exactly the part that can diverge silently: the two
@@ -3844,17 +4962,18 @@ typedef struct
 
 static ErrorNumber test_index_range_xlang(CodegenPipe *cp, const CodegenLanguage *lang,
                                           int langIndex,
-                                          char *reqBuf, char *respBuf)
+                                          char *reqBuf, char *respBuf,
+                                          int *nbRejectCases)
 {
     static const XlangIndexRangeCase CASES[] = {
-        { TA_MAX_INDEX+1, TA_MAX_INDEX+1, TA_OUT_OF_RANGE_START_INDEX,
-          "startIdx > TA_MAX_INDEX", NULL },
-        { TA_MAX_INDEX,   TA_MAX_INDEX+1, TA_OUT_OF_RANGE_END_INDEX,
-          "endIdx > TA_MAX_INDEX", NULL },
+        { TA_INDEX_MAX+1, TA_INDEX_MAX+1, TA_OUT_OF_RANGE_START_INDEX,
+          "startIdx > TA_INDEX_MAX", NULL },
+        { TA_INDEX_MAX,   TA_INDEX_MAX+1, TA_OUT_OF_RANGE_END_INDEX,
+          "endIdx > TA_INDEX_MAX", NULL },
         { 10,             9,              TA_OUT_OF_RANGE_END_INDEX,
           "endIdx < startIdx", NULL },
-        { TA_MAX_INDEX,   TA_MAX_INDEX-1, TA_OUT_OF_RANGE_END_INDEX,
-          "startIdx == TA_MAX_INDEX accepted", NULL },
+        { TA_INDEX_MAX,   TA_INDEX_MAX-1, TA_OUT_OF_RANGE_END_INDEX,
+          "startIdx == TA_INDEX_MAX accepted", NULL },
         /* Valid indices, out-of-domain period: the catch-all, on a call every
          * backend has to reject the same way. `optInTimePeriod` is spelled
          * explicitly rather than left absent, because an absent field is a
@@ -3872,7 +4991,6 @@ static ErrorNumber test_index_range_xlang(CodegenPipe *cp, const CodegenLanguage
     static const int NB = 8;
     double data[8] = { 10.0, 11.0, 12.0, 11.5, 13.0, 12.5, 14.0, 13.5 };
     unsigned int f, c;
-    int nbChecked = 0;
 
     for( f = 0; f < sizeof(FUNCS)/sizeof(FUNCS[0]); f++ )
     {
@@ -3905,7 +5023,16 @@ static ErrorNumber test_index_range_xlang(CodegenPipe *cp, const CodegenLanguage
                 pos = json_write_double_array(reqBuf, JSON_BUF_SIZE, pos, data, NB, 0);
             }
             if( tc->extraParams != NULL )
+            {
                 pos = codegen_appendf(reqBuf, JSON_BUF_SIZE, pos, "%s", tc->extraParams);
+                /* Counted because this is the one case that rejects in EVERY
+                 * backend: a row that leaves the parameter absent rejects only
+                 * where an absent field reads as 0, which Rust does not do. The
+                 * ride's rejection floor takes its denominator from here, so
+                 * deleting this case cannot quietly leave that leg with nothing
+                 * to ride. */
+                (*nbRejectCases)++;
+            }
             codegen_appendf(reqBuf, JSON_BUF_SIZE, pos, "}}");
 
             if( codegen_pipe_call(cp, reqBuf, respBuf, JSON_BUF_SIZE) != TA_TEST_PASS
@@ -3929,12 +5056,74 @@ static ErrorNumber test_index_range_xlang(CodegenPipe *cp, const CodegenLanguage
                        rc, (int)tc->expected);
                 return TA_INDEX_RANGE_XLANG_MISMATCH;
             }
-            nbChecked++;
         }
     }
-    printf("  Index range (#180): %d case(s) match C's TA_MAX_INDEX contract\n",
-           nbChecked);
     return TA_TEST_PASS;
+}
+
+/* A request with no optInMAType asks for the function's own default. APO is
+ * the probe because its default (EMA) is not the enum's zero (SMA), so a server
+ * that reads an absent enum field as 0 answers with different values. */
+static ErrorNumber test_absent_matype_xlang(CodegenPipe *cp, const CodegenLanguage *lang,
+                                            char *reqBuf, char *respBuf)
+{
+    #define AM_NB   40
+    #define AM_FAST 3
+    #define AM_SLOW 8
+    TA_Real in[AM_NB], want[AM_NB], sma[AM_NB], got[AM_NB];
+    TA_Integer beg, nb, begSma, nbSma;
+    int i, pos, rc, gotBeg, gotNb, parsed;
+
+    for( i = 0; i < AM_NB; i++ )
+        in[i] = 100.0 + 0.37 * (double)(i % 7) + 0.11 * (double)i;
+
+    if( TA_APO( 0, AM_NB-1, in, AM_FAST, AM_SLOW, TA_MAType_DEFAULT, &beg, &nb, want ) != TA_SUCCESS
+        || TA_APO( 0, AM_NB-1, in, AM_FAST, AM_SLOW, TA_MAType_SMA, &begSma, &nbSma, sma ) != TA_SUCCESS )
+    {
+        printf("  ABSENT MATYPE [%s]: in-process TA_APO failed\n", lang->display);
+        return TA_ABSENT_MATYPE_CALL_FAILED;
+    }
+    if( nb < 1 || (beg == begSma && nb == nbSma && memcmp(want, sma, (size_t)nb * sizeof(TA_Real)) == 0) )
+    {
+        printf("  ABSENT MATYPE [%s]: APO's default is indistinguishable from SMA\n", lang->display);
+        return TA_ABSENT_MATYPE_VACUOUS;
+    }
+
+    pos = codegen_appendf(reqBuf, JSON_BUF_SIZE, 0,
+            "{\"method\":\"TA_APO\",\"params\":{\"startIdx\":0,\"endIdx\":%d,\"inReal\":", AM_NB-1);
+    pos = json_write_double_array(reqBuf, JSON_BUF_SIZE, pos, in, AM_NB, 0);
+    codegen_appendf(reqBuf, JSON_BUF_SIZE, pos,
+            ",\"optInFastPeriod\":%d,\"optInSlowPeriod\":%d}}", AM_FAST, AM_SLOW);
+
+    if( codegen_pipe_call(cp, reqBuf, respBuf, JSON_BUF_SIZE) != TA_TEST_PASS || json_is_error(respBuf) )
+    {
+        printf("  ABSENT MATYPE [%s]: call failed: %s\n", lang->display, respBuf);
+        return TA_ABSENT_MATYPE_CALL_FAILED;
+    }
+    rc = json_get_int(respBuf, "retCode");
+    gotBeg = json_get_int(respBuf, "outBegIdx");
+    gotNb = json_get_int(respBuf, "outNBElement");
+    parsed = json_get_double_array(respBuf, "outReal", got, AM_NB);
+    if( rc != TA_SUCCESS || gotBeg != beg || gotNb != nb || parsed != nb )
+    {
+        printf("  ABSENT MATYPE [%s]: TA_APO without optInMAType returned rc=%d (%d,%d), "
+               "not TA_MAType_DEFAULT's (%d,%d)\n",
+               lang->display, rc, gotBeg, gotNb, (int)beg, (int)nb);
+        return TA_ABSENT_MATYPE_MISMATCH;
+    }
+    for( i = 0; i < nb; i++ )
+    {
+        if( memcmp(&got[i], &want[i], sizeof(TA_Real)) != 0 )
+        {
+            printf("  ABSENT MATYPE [%s]: TA_APO without optInMAType, output %d is %.17g, "
+                   "TA_MAType_DEFAULT gives %.17g\n", lang->display, i, got[i], want[i]);
+            return TA_ABSENT_MATYPE_MISMATCH;
+        }
+    }
+    return TA_TEST_PASS;
+    #undef AM_NB
+    #undef AM_FAST
+    #undef AM_SLOW
 }
 
 /* set_unstable_period's set-all wildcard (id == TA_FUNC_UNST_ALL) must really
@@ -4033,9 +5222,6 @@ static ErrorNumber test_unstable_wildcard(CodegenPipe *cp, const CodegenLanguage
         }
     }
 
-    printf("  Unstable-period wildcard: set-all reaches EMA (ADOSC outBegIdx %d at "
-           "unstable %d, %d at %d)\n",
-           expected[0], periods[0], expected[1], periods[1]);
     return TA_TEST_PASS;
     #undef UW_NBBAR
     #undef UW_FAST
@@ -4052,10 +5238,10 @@ static ErrorNumber test_unstable_wildcard(CodegenPipe *cp, const CodegenLanguage
  * sent was legal.
  *
  * Three things are asserted, in the order that makes each one non-vacuous:
- *   1. TA_MAX_INDEX itself is ACCEPTED. Without this the whole check passes
+ *   1. TA_INDEX_MAX itself is ACCEPTED. Without this the whole check passes
  *      against a server that rejects everything, and a guard tightened by one
  *      ships unnoticed.
- *   2. TA_MAX_INDEX + 1 and 2^31-1 are REJECTED, on the single-id path and on
+ *   2. TA_INDEX_MAX + 1 and 2^31-1 are REJECTED, on the single-id path and on
  *      the set-all wildcard alike.
  *   3. A rejected call WROTE NOTHING. This is the half an "it errored" check
  *      cannot see, and the half C's own test pins (test_internals.c). ADOSC is
@@ -4069,9 +5255,11 @@ static ErrorNumber test_unstable_bounds(CodegenPipe *cp, const CodegenLanguage *
     #define UB_FAST  3
     #define UB_SLOW  10
     TA_Real h[UB_NBBAR], l[UB_NBBAR], c[UB_NBBAR], v[UB_NBBAR];
-    /* Values every backend must refuse. TA_MAX_INDEX+1 is the first one past the
-     * ceiling; 2^31-1 is the value that overflowed the lookback negative. */
-    const long long rejects[2] = { (long long)TA_MAX_INDEX + 1, 2147483647LL };
+    /* Values every backend must refuse. TA_INDEX_MAX+1 is the first one past the
+     * ceiling; 2^31-1 is the value that overflowed the lookback negative; the
+     * two offsets sit beside the Auto levels and name none. */
+    const long long rejects[4] = { (long long)TA_INDEX_MAX + 1, 2147483647LL,
+                                   (long long)TA_INDEX_MAX + 5, (long long)TA_INDEX_MAX + 9 };
     const int ids[2] = { (int)TA_FUNC_UNST_EMA, (int)TA_FUNC_UNST_ALL };
     const int marker = 4;   /* the good value a rejected call must not disturb */
     int expected, i, k, r;
@@ -4085,17 +5273,32 @@ static ErrorNumber test_unstable_bounds(CodegenPipe *cp, const CodegenLanguage *
         v[i] = 1000.0 + (double)((i * 3) % 17) * 10.0;
     }
 
-    /* (1) The ceiling is a bound, not an off-by-one: TA_MAX_INDEX is legal. */
+    /* (1) The ceiling is a bound, not an off-by-one: TA_INDEX_MAX is legal. */
     for( k = 0; k < 2; k++ )
     {
         codegen_appendf(reqBuf, JSON_BUF_SIZE, 0,
                 "{\"method\":\"set_unstable_period\",\"params\":{\"id\":%d,\"period\":%d}}",
-                ids[k], (int)TA_MAX_INDEX);
+                ids[k], (int)TA_INDEX_MAX);
         if( codegen_pipe_call(cp, reqBuf, respBuf, JSON_BUF_SIZE) != TA_TEST_PASS
             || json_is_error(respBuf) )
         {
-            printf("  UNSTABLE BOUND [%s]: id %d rejected the TA_MAX_INDEX ceiling (%d), "
-                   "which C accepts: %s\n", lang->display, ids[k], (int)TA_MAX_INDEX, respBuf);
+            printf("  UNSTABLE BOUND [%s]: id %d rejected the TA_INDEX_MAX ceiling (%d), "
+                   "which C accepts: %s\n", lang->display, ids[k], (int)TA_INDEX_MAX, respBuf);
+            return TA_UNSTABLE_BOUND_CEILING;
+        }
+    }
+
+    /* Above the ceiling the Auto levels, and only they, are values. */
+    for( k = 0; k < 2; k++ )
+    {
+        codegen_appendf(reqBuf, JSON_BUF_SIZE, 0,
+                "{\"method\":\"set_unstable_period\",\"params\":{\"id\":%d,\"period\":%u}}",
+                ids[k], k == 0 ? TA_UNSTABLE_AUTO_PREC_4 : TA_UNSTABLE_AUTO_PREC_8);
+        if( codegen_pipe_call(cp, reqBuf, respBuf, JSON_BUF_SIZE) != TA_TEST_PASS
+            || json_is_error(respBuf) )
+        {
+            printf("  UNSTABLE BOUND [%s]: id %d rejected an Auto level, which C accepts: %s\n",
+                   lang->display, ids[k], respBuf);
             return TA_UNSTABLE_BOUND_CEILING;
         }
     }
@@ -4117,7 +5320,7 @@ static ErrorNumber test_unstable_bounds(CodegenPipe *cp, const CodegenLanguage *
     TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
 
     /* (2) and (3): each out-of-range value is refused, and leaves the marker. */
-    for( r = 0; r < 2; r++ )
+    for( r = 0; r < 4; r++ )
     {
         for( k = 0; k < 2; k++ )
         {
@@ -4177,8 +5380,6 @@ static ErrorNumber test_unstable_bounds(CodegenPipe *cp, const CodegenLanguage *
             (int)TA_FUNC_UNST_ALL);
     codegen_pipe_call(cp, reqBuf, respBuf, JSON_BUF_SIZE);
 
-    printf("  Unstable-period bounds: %d accepted, %lld and %lld refused with no write\n",
-           (int)TA_MAX_INDEX, rejects[0], rejects[1]);
     return TA_TEST_PASS;
     #undef UB_NBBAR
     #undef UB_FAST
@@ -4186,17 +5387,20 @@ static ErrorNumber test_unstable_bounds(CodegenPipe *cp, const CodegenLanguage *
 }
 
 /* Fuzz-port self-check for stream-capable servers (capability-gated): a
- * server that PORTS fuzz_gen (Java FuzzData, Rust fuzz.rs) must reproduce the
- * driver's inputs byte-identically, or every stream leg silently exercises
- * different data. Servers that compile fuzz_data.h directly (the C server)
- * answer no fuzz_in_hash and are skipped. Returns the number of mismatched
- * shapes (0 = port bit-identical or no port to check). */
+ * server that PORTS fuzz_gen (every one but C) must reproduce the driver's
+ * inputs byte-identically, or every stream leg silently exercises different
+ * data. The C server compiles fuzz_data.h directly and answers no
+ * fuzz_in_hash. Any other server must check every shape: one that answers
+ * none is a port nothing verifies, and its stream legs stay self-consistent
+ * on whatever it generates. Returns the number of failed shapes (0 = port
+ * bit-identical, or the C server). */
 #ifndef FUZZ_MAXN
 #define FUZZ_MAXN 256   /* bars per config (kept equal to the fuzz section's define) */
 #endif
 static unsigned long long xlang_in_hash_local(int shape, int seed, int n);
 static unsigned long long xlang_parse_hash(const char *resp, const char *field, int *present);
-static int stream_fuzz_port_selfcheck(CodegenPipe *cp, char *requestBuf, char *responseBuf)
+static int stream_fuzz_port_selfcheck(CodegenPipe *cp, const CodegenLanguage *lang,
+                                      char *requestBuf, char *responseBuf)
 {
     int fuzzChecked = 0, fuzzFails = 0, shape;
     int n = 240;
@@ -4211,7 +5415,7 @@ static int stream_fuzz_port_selfcheck(CodegenPipe *cp, char *requestBuf, char *r
         if( codegen_pipe_call(cp, requestBuf, responseBuf, JSON_BUF_SIZE) != TA_TEST_PASS )
             break;
         ih = xlang_parse_hash(responseBuf, "in_hash", &present);
-        if( !present ) break;   /* in-process fuzz (C server) — nothing to check */
+        if( !present ) break;
         fuzzChecked++;
         if( ih != xlang_in_hash_local(shape, 7, n) )
         {
@@ -4222,15 +5426,198 @@ static int stream_fuzz_port_selfcheck(CodegenPipe *cp, char *requestBuf, char *r
     if( fuzzChecked > 0 )
         printf("  Fuzz-port self-check: %d/%d shapes bit-identical\n",
                fuzzChecked - fuzzFails, fuzzChecked);
+    if( strcmp(lang->name, "c") != 0 && fuzzChecked < FUZZ_NSHAPES )
+    {
+        printf("  STREAM FUZZ PORT UNCHECKED [%s]: fuzz_in_hash answered %d of %d "
+               "shapes; every stream leg would run on unverified inputs\n",
+               lang->display, fuzzChecked, FUZZ_NSHAPES);
+        fuzzFails += FUZZ_NSHAPES - fuzzChecked;
+    }
     return fuzzFails;
+}
+
+/* Java is the one backend whose server carries its OWN copy of the shipped
+ * Core -- spliced from the fragments -- so it is the only one that can measure a
+ * different text than the library ships (#322). Both artifacts are stamped with
+ * a digest of the generated method text at generate time; equal means the pair
+ * came from a single generate. Asked over the WIRE rather than compared on disk,
+ * because that is what a stale class directory is still visible through.
+ *
+ * Counted, not merely compared: a server that answered nothing would otherwise
+ * read exactly like a server that agreed. */
+static long g_gencodeDigestChecked = 0;
+/* Set from the language loop, NOT from the check: a gutted check then leaves the
+   floor below unsatisfied instead of quietly satisfying it. */
+static int g_gencodeDigestEligible = 0;
+
+static int codegen_json_get_string( const char *json, const char *field,
+                                    char *out, int outSize )
+{
+   char key[64];
+   const char *p, *q;
+   int n;
+
+   (void)snprintf( key, sizeof(key), "\"%s\"", field );
+   p = strstr( json, key );
+   if( !p ) return 0;
+   p = strchr( p + strlen(key), ':' );
+   if( !p ) return 0;
+   p = strchr( p, '"' );
+   if( !p ) return 0;
+   p++;
+   q = strchr( p, '"' );
+   if( !q ) return 0;
+   n = (int)(q - p);
+   if( n >= outSize ) n = outSize - 1;
+   memcpy( out, p, (size_t)n );
+   out[n] = '\0';
+   return 1;
+}
+
+static ErrorNumber codegen_check_gencode_digest( CodegenPipe *cp, const CodegenLanguage *lang )
+{
+   char req[64], resp[1024];
+   char spliced[64], shipped[64];
+
+   /* Every other server compiles or links the shipped artifact, so it has no
+      second text that could drift and no stamp to answer with. */
+   if( strcmp( lang->name, "java" ) != 0 ) return TA_TEST_PASS;
+
+   (void)snprintf( req, sizeof(req), "{\"method\":\"gencode_digest\"}" );
+   if( codegen_pipe_call( cp, req, resp, (int)sizeof(resp) ) != TA_TEST_PASS
+       || !codegen_json_get_string( resp, "spliced", spliced, (int)sizeof(spliced) )
+       || !codegen_json_get_string( resp, "shipped", shipped, (int)sizeof(shipped) ) )
+   {
+      printf( "\nCODEGEN FAILED: the %s server did not answer gencode_digest — it\n"
+              "  predates the build-stamp gate, so nothing here can tell whether it is\n"
+              "  running the shipped library or an older copy of it (#322).\n"
+              "  Recover with:  scripts/build.py servers\n",
+              lang->display );
+      return TA_CODEGEN_GENCODE_DIGEST_SKEW;
+   }
+
+   if( strcmp( spliced, shipped ) != 0 )
+   {
+      printf( "\nCODEGEN FAILED: the %s server is NOT running the shipped library.\n"
+              "  spliced into the server: %s\n"
+              "  shipped in Core.java:    %s\n"
+              "  The two came from different generate runs, so every value this\n"
+              "  language reports would describe code that is not what ships (#322).\n"
+              "  Recover with:  scripts/build.py generate && scripts/build.py servers\n"
+              "  (a `generate --func=<NAME>` run deliberately skips the shipped\n"
+              "   Core.java, which is how the two part.)\n",
+              lang->display, spliced, shipped );
+      return TA_CODEGEN_GENCODE_DIGEST_SKEW;
+   }
+
+   g_gencodeDigestChecked++;
+   return TA_TEST_PASS;
+}
+
+/* What each language's library reports about itself, asked before any function
+ * request: afterwards the C server's loops have loaded their own routines.
+ *
+ * A common key is asked of every server, against values stated here per
+ * language. Rust, Java and C# have no kernel and no TA_Initialize; the C server
+ * is this library in another process, which has called TA_Initialize once, and
+ * ta_regtest held its own kernel answer to the platform before any function ran.
+ * A backend's own key is asked of that backend alone, and held to 0..max.
+ */
+static long g_runtimeInfoChecked = 0;
+
+static const char *codegen_backend_name( const char *langName )
+{
+   return strcmp( langName, "tswasm" ) == 0 ? "ts" : langName;
+}
+
+/* 0 for a common key this check states no C value for. */
+static int codegen_runtime_info_want( const char *key, int isC, int *want )
+{
+   *want = 0;
+   if( !isC ) return 1;
+   if( strcmp( key, "vmath.transcendental" ) == 0 ) return TA_GetRuntimeInfo( key, want ) == TA_SUCCESS;
+   if( strcmp( key, "count.initialize" ) == 0 ) { *want = 1; return 1; }
+   return strcmp( key, "count.shutdown" ) == 0;
+}
+
+static ErrorNumber codegen_ask_runtime_info( CodegenPipe *cp, const CodegenLanguage *lang, const char *key,
+                                             int wantCode, int minValue, int maxValue )
+{
+   char req[128], resp[256];
+   ErrorNumber errNb;
+   int value;
+
+   (void)snprintf( req, sizeof(req), "{\"method\":\"TA_GetRuntimeInfo\",\"params\":{\"key\":\"%s\"}}", key );
+   errNb = codegen_pipe_call( cp, req, resp, (int)sizeof(resp) );
+   if( errNb != TA_TEST_PASS )
+   {
+      printf( "\nCODEGEN FAILED: the %s server did not answer TA_GetRuntimeInfo( \"%s\" )\n",
+              lang->display, key );
+      return errNb;
+   }
+   value = json_get_int( resp, "value" );
+   if( !strstr( resp, "\"retCode\":" ) || !strstr( resp, "\"value\":" )
+       || json_get_int( resp, "retCode" ) != wantCode
+       || value < minValue || value > maxValue )
+   {
+      printf( "\nCODEGEN FAILED: the %s server answers TA_GetRuntimeInfo( \"%s\" ) with\n"
+              "  %s\n  want retCode %d and a value in %d..%d\n",
+              lang->display, key, resp, wantCode, minValue, maxValue );
+      return TA_CODEGEN_RUNTIME_INFO;
+   }
+   return TA_TEST_PASS;
+}
+
+static ErrorNumber codegen_check_runtime_info( CodegenPipe *cp, const CodegenLanguage *lang )
+{
+   const int isC = strcmp( lang->name, "c" ) == 0;
+   const char *backend = codegen_backend_name( lang->name );
+   unsigned int i, j;
+   ErrorNumber errNb;
+
+   for( i = 0; i < sizeof(TA_RUNTIME_INFO_KEYS)/sizeof(TA_RUNTIME_INFO_KEYS[0]); i++ )
+   {
+      const RuntimeInfoKeyRow *row = &TA_RUNTIME_INFO_KEYS[i];
+      int want;
+
+      if( row->backend[0] == '\0' )
+      {
+         if( !codegen_runtime_info_want( row->key, isC, &want ) )
+         {
+            printf( "\nCODEGEN FAILED: no value is stated here for the common key \"%s\" in %s\n",
+                    row->key, lang->display );
+            return TA_CODEGEN_RUNTIME_INFO;
+         }
+         errNb = codegen_ask_runtime_info( cp, lang, row->key, (int)TA_SUCCESS, want, want );
+      }
+      else
+      {
+         for( j = 0; j < NUM_LANGUAGES; j++ )
+            if( strcmp( codegen_backend_name( ALL_LANGUAGES[j].name ), row->backend ) == 0 ) break;
+         if( j == NUM_LANGUAGES )
+         {
+            printf( "\nCODEGEN FAILED: the runtime info key \"%s\" belongs to \"%s\", which no server is\n",
+                    row->key, row->backend );
+            return TA_CODEGEN_RUNTIME_INFO;
+         }
+         if( strcmp( row->backend, backend ) != 0 ) continue;
+         errNb = codegen_ask_runtime_info( cp, lang, row->key, (int)TA_SUCCESS, 0, row->max );
+      }
+      if( errNb != TA_TEST_PASS ) return errNb;
+   }
+
+   errNb = codegen_ask_runtime_info( cp, lang, "vmath", (int)TA_BAD_PARAM, 0, 0 );
+   if( errNb != TA_TEST_PASS ) return errNb;
+
+   g_runtimeInfoChecked++;
+   return TA_TEST_PASS;
 }
 
 static ErrorNumber test_codegen_for_language(
     const CodegenLanguage *lang,
     int langIndex,
     const TA_History *history,
-    const char *functionFilter,
-    CodegenPipe *refCp)
+    const char *functionFilter)
 {
     CodegenPipe cp;
     ErrorNumber errNb;
@@ -4239,6 +5626,8 @@ static ErrorNumber test_codegen_for_language(
     printf("Codegen verification: %s\n", lang->display);
     printf("---------------------------------------------\n");
 
+    if( strcmp(lang->name, "java") == 0 ) g_gencodeDigestEligible = 1;
+
     errNb = codegen_pipe_open(&cp, lang->argv);
     if( errNb != TA_TEST_PASS )
     {
@@ -4246,11 +5635,25 @@ static ErrorNumber test_codegen_for_language(
         if( strcmp(lang->name, "rust") == 0 )
             printf(" (is ./ta_codegen built?)");
         else
-            printf(" (run: ta_codegen build --lang=%s)", lang->name);
+            printf(" (run: ta_codegen build --backend=%s)", codegen_backend_name(lang->name));
         printf("\n");
         return errNb;
     }
-    printf("  Server started (pid=%d)\n", cp.child_pid);
+
+    /* Before anything is measured: prove this server IS the shipped library. */
+    errNb = codegen_check_gencode_digest(&cp, lang);
+    if( errNb != TA_TEST_PASS )
+    {
+        codegen_pipe_close(&cp);
+        return errNb;
+    }
+
+    errNb = codegen_check_runtime_info(&cp, lang);
+    if( errNb != TA_TEST_PASS )
+    {
+        codegen_pipe_close(&cp);
+        return errNb;
+    }
 
     /* Allocate reusable JSON buffers */
     char *requestBuf = malloc(JSON_BUF_SIZE);
@@ -4265,60 +5668,26 @@ static ErrorNumber test_codegen_for_language(
 
     /* Use TA_ForEachFunc to iterate all functions */
     ForEachFuncContext ctx;
+    int idxRejectCases = 0;
     memset(&ctx, 0, sizeof(ctx));
+    codegen_ride_reset();
     ctx.history        = history;
     ctx.functionFilter = functionFilter;
     ctx.cp             = &cp;
-    ctx.refCp          = refCp;
     ctx.requestBuf     = requestBuf;
     ctx.responseBuf    = responseBuf;
     ctx.error          = TA_TEST_PASS;
     ctx.passed         = 0;
     ctx.failed         = 0;
     ctx.skipped        = 0;
-    ctx.nbSkipNames    = 0;
     ctx.nbIntInputSkipNames = 0;
-    ctx.sweepSkipped   = 0;
-    ctx.postCutRangeChecked = 0;
-    ctx.postCutRangeValueCompared = 0;
     ctx.langIndex      = langIndex;
     ctx.lang           = lang;
-
-    /* Cache the frozen reference's supported-function set for the subset gate:
-     * functions added after the pinned tag have no ta_ref_serve baseline and are
-     * skipped (see test_one_function / sweep_one_function). Mirrors --fuzz-064. */
-    char *refFuncList = NULL;
-    if( refCp )
-    {
-        refFuncList = malloc(JSON_BUF_SIZE);
-        if( refFuncList
-            && codegen_pipe_call(refCp, "{\"method\":\"list_functions\",\"params\":{}}",
-                                 refFuncList, JSON_BUF_SIZE) == TA_TEST_PASS
-            && strstr(refFuncList, "\"functions\"") )
-            ctx.refFuncList = refFuncList;
-        else
-        {
-            /* Fail, don't warn. With refFuncList NULL the subset gate is off,
-             * every function is compared against a reference that does not
-             * have all of them, and the run still prints "0 skipped" — which
-             * reads as MORE coverage than a healthy run, not less (#137). */
-            printf("\nCODEGEN FAILED: ta_ref_serve list_functions failed, so the "
-                   "subset gate cannot be applied.\n"
-                   "  Continuing would report '0 skipped' while silently comparing "
-                   "post-cutover functions\n  against a reference that lacks them.\n");
-            free(refFuncList);
-            free(requestBuf);
-            free(responseBuf);
-            codegen_pipe_close(&cp);
-            return TA_CODEGEN_SUBSET_GATE_UNAVAILABLE;
-        }
-    }
 
     TA_ForEachFunc(test_one_function, &ctx);
 
     /* Cross-language boolean-builtin parity (IS_ZERO family) vs the in-process
-     * C macro. Independent of the frozen reference (ta_ref_serve predates the
-     * eval_predicate method), so it runs against the current language server. */
+     * C macro. */
     if( ctx.error == TA_TEST_PASS )
     {
         ErrorNumber predErr = test_predicate_parity(&cp, lang, requestBuf, responseBuf);
@@ -4329,15 +5698,25 @@ static ErrorNumber test_codegen_for_language(
         }
     }
 
-    /* TA_MAX_INDEX bounds startIdx/endIdx in this backend too (#180). Not
-     * frozen-reference-dependent: ta_ref_serve predates the cap, so the
+    /* TA_INDEX_MAX bounds startIdx/endIdx in this backend too (#180); the
      * expectation comes from the in-process C contract. */
     if( ctx.error == TA_TEST_PASS )
     {
-        ErrorNumber idxErr = test_index_range_xlang(&cp, lang, langIndex, requestBuf, responseBuf);
+        ErrorNumber idxErr = test_index_range_xlang(&cp, lang, langIndex, requestBuf, responseBuf,
+                                                    &idxRejectCases);
         if( idxErr != TA_TEST_PASS )
         {
             ctx.error = idxErr;
+            ctx.failed++;
+        }
+    }
+
+    if( ctx.error == TA_TEST_PASS )
+    {
+        ErrorNumber amErr = test_absent_matype_xlang(&cp, lang, requestBuf, responseBuf);
+        if( amErr != TA_TEST_PASS )
+        {
+            ctx.error = amErr;
             ctx.failed++;
         }
     }
@@ -4354,7 +5733,7 @@ static ErrorNumber test_codegen_for_language(
         }
     }
 
-    /* The value domain that wildcard leaves untested: TA_MAX_INDEX accepted,
+    /* The value domain that wildcard leaves untested: TA_INDEX_MAX accepted,
      * anything above it refused with no write, on every server (#186). Also
      * leaves the server back at all-zeros. */
     if( ctx.error == TA_TEST_PASS )
@@ -4367,55 +5746,33 @@ static ErrorNumber test_codegen_for_language(
         }
     }
 
-    /* Ref differential sweep: broaden the ta_ref_serve comparison beyond the
-     * default and large-period points (see sweep_one_function). */
-    if( ctx.error == TA_TEST_PASS && refCp )
+    /* Parameter sweep: broaden the comparison beyond the default and
+     * large-period points (see sweep_one_function). */
+    if( ctx.error == TA_TEST_PASS )
     {
         ctx.sweepVariants  = 0;
         ctx.sweepFunctions = 0;
-        g_frozenEnumSkips  = 0;
+        ctx.sweepEmaFunctions = 0;
+        ctx.sweepEmaMoved = 0;
         TA_ForEachFunc(sweep_one_function, &ctx);
 
-        /* Vacuity floor. A sweep MISMATCH is already loud (REF SWEEP FAIL,
-         * nonzero exit); this catches the opposite — a green run that verified
-         * nothing. Every guard in sweep_one_function `return`s without failing:
-         * the filter, the nbOptInput bounds, and the refFuncList subset gate. So
-         * an empty/garbled refFuncList, or a broken enumeration, prints
-         * "0 variants across 0 functions, all match ta_ref_serve" and passes.
-         * Two floors, both self-scaling (no coverage constant to maintain):
-         * an unfiltered sweep must verify something, and it must not skip more
-         * functions as absent-from-the-reference than it actually sweeps.
-         * Skipped under --function, where sweeping one function — or zero, for a
-         * post-reference one like CMF — is exactly the intent. Same shape as the
-         * STREAM VACUOUS / STREAM FILL VACUOUS floors above. */
-        if( ctx.error == TA_TEST_PASS && ctx.functionFilter == NULL )
+        /* Vacuity floor. A sweep MISMATCH is already loud (SWEEP FAIL, nonzero
+         * exit); this catches the opposite: every guard in sweep_one_function
+         * `return`s without failing, so a broken enumeration would print "0
+         * variants" and pass. Skipped under --function, where sweeping one
+         * function, or none, is the intent. */
+        if( ctx.error == TA_TEST_PASS && ctx.functionFilter == NULL
+            && (ctx.sweepFunctions <= 0 || ctx.sweepVariants <= 0
+                || ctx.sweepEmaFunctions <= 0 || ctx.sweepEmaMoved <= 0) )
         {
-            if( ctx.sweepFunctions <= 0 || ctx.sweepVariants <= 0 )
-            {
-                printf("REF SWEEP VACUOUS: %d variants across %d functions — an "
-                       "unfiltered sweep must verify something\n",
-                       ctx.sweepVariants, ctx.sweepFunctions);
-                ctx.error = TA_CODEGEN_SWEEP_VACUOUS;
-                ctx.failed++;
-            }
-            else if( ctx.sweepSkipped > ctx.sweepFunctions )
-            {
-                printf("REF SWEEP VACUOUS: %d function(s) skipped as absent from "
-                       "ta_ref_serve, only %d swept — the subset gate is skipping "
-                       "more than it verifies\n",
-                       ctx.sweepSkipped, ctx.sweepFunctions);
-                ctx.error = TA_CODEGEN_SWEEP_VACUOUS;
-                ctx.failed++;
-            }
+            printf("SWEEP VACUOUS: %d variants across %d functions, %d function(s) "
+                   "under FIRST_BAR_SEED with %lld moved variant(s) — an unfiltered "
+                   "sweep must verify something\n",
+                   ctx.sweepVariants, ctx.sweepFunctions, ctx.sweepEmaFunctions,
+                   ctx.sweepEmaMoved);
+            ctx.error = TA_CODEGEN_SWEEP_VACUOUS;
+            ctx.failed++;
         }
-
-        printf("  Ref differential sweep: %d variants across %d functions%s\n",
-               ctx.sweepVariants, ctx.sweepFunctions,
-               ctx.error == TA_TEST_PASS ? ", all match ta_ref_serve" : "");
-        if( g_frozenEnumSkips > 0 )
-            printf("  post-freeze enums: %lld MAType value(s) > %d excluded vs ta_ref_serve "
-                   "(#139, #93, #182; covered current-vs-current by xlang-hash/stream/COMPOSITE)\n",
-                   g_frozenEnumSkips, FROZEN_ORACLE_MATYPE_MAX);
     }
 
     /* Stream verification: batch-vs-stream bitwise, computed in-server.
@@ -4423,50 +5780,55 @@ static ErrorNumber test_codegen_for_language(
      * answers an unknown-function probe with "not_streamable"; anything
      * else (unknown method, loose foreign dispatch) would misfire on the
      * real requests, so the pass is skipped for that server. */
-    if( ctx.error == TA_TEST_PASS )
+    /* Streams are the ./js ones in both TypeScript entries; "ts" verifies them. */
+    if( ctx.error == TA_TEST_PASS && strcmp(lang->name, "tswasm") == 0 )
+        printf("  Stream verify: not run (the default entry's streams are ts's)\n");
+    else if( ctx.error == TA_TEST_PASS )
     {
         ErrorNumber probeErr;
         codegen_appendf(requestBuf, JSON_BUF_SIZE, 0,
                 "{\"method\":\"stream_verify\",\"params\":{\"funcName\":\"TA_STREAM_PROBE\","
-                "\"gen_shape\":0,\"gen_seed\":1,\"gen_n\":2,\"unstablePeriod\":0,\"compatibility\":0}}");
+                "\"gen_shape\":0,\"gen_seed\":1,\"gen_n\":2,\"unstablePeriod\":0}}");
         probeErr = codegen_pipe_call(&cp, requestBuf, responseBuf, JSON_BUF_SIZE);
         if( probeErr == TA_TEST_PASS && strstr(responseBuf, "not_streamable") )
         {
-            if( stream_fuzz_port_selfcheck(&cp, requestBuf, responseBuf) > 0 )
+            if( stream_fuzz_port_selfcheck(&cp, lang, requestBuf, responseBuf) > 0 )
                 ctx.error = TA_CODEGEN_OUTPUT_MISMATCH;
             ctx.streamFunctions     = 0;
             ctx.streamLegs          = 0;
             ctx.streamSkipped       = 0;
             ctx.streamRejectArms    = 0;
             ctx.streamFillFunctions = 0;
-            ctx.streamUFillFunctions = 0;
+            ctx.streamAutoFillBars[0] = ctx.streamAutoFillBars[1] = 0;
+            ctx.streamPeekFunctions = 0;
+            ctx.streamPeekProbes = 0;
+            ctx.streamPeekRepFunctions = 0;
+            ctx.streamPeekRepProbes = 0;
             ctx.streamStateFunctions = 0;
             ctx.streamStateLegs     = 0;
             ctx.streamRangeFunctions = 0;
             ctx.streamRangeLegs     = 0;
             ctx.streamRangeSites    = 0;
-            ctx.streamRangeSitesN   = 0;
+            ctx.streamRangeSitesAll = 0;
+            ctx.streamCloneFunctions = 0;
+            ctx.streamCloneLegs     = 0;
+            ctx.streamValueFunctions = 0;
+            ctx.streamValueLegs     = 0;
+            ctx.streamNonGe1Functions = 0;
+            ctx.streamRangeMinLegs  = 0;
             ctx.streamBenign        = 0;
+            ctx.streamVmath         = 0;
             TA_ForEachFunc(stream_one_function, &ctx);
-            /* The benign total is printed unconditionally, zero included: the
-             * whole point of counting the +/-0 class rather than ignoring it is
-             * that a change which starts flipping zeros shows up as a number
-             * moving off 0, in a line that is always there to compare against. */
-            printf("  Stream verify: %d functions, %d legs bit-exact vs batch, "
-                   "%d expected-reject probes, %d without a stream, "
-                   "%lld benign signed-zero\n"
-                   "  OpenAndFill verify: %d functions, filled array == batch(0,n-1) bitwise\n"
-                   "  UpdateAndFill verify: %d functions, n bars in one call == batch over the same bars\n"
-                   "  State-equivalence verify: %d functions, %d legs, handle after "
-                   "Open(P)+updates == handle after Open(n) bitwise\n"
-                   "  OutRange verify: %d functions, %d legs across %d of %d compare "
-                   "site(s), the handle's range == the batch range over the same bars\n",
-                   ctx.streamFunctions, ctx.streamLegs, ctx.streamRejectArms,
-                   ctx.streamSkipped, ctx.streamBenign, ctx.streamFillFunctions,
-                   ctx.streamUFillFunctions,
-                   ctx.streamStateFunctions, ctx.streamStateLegs,
-                   ctx.streamRangeFunctions, ctx.streamRangeLegs,
-                   codegen_popcount(ctx.streamRangeSites), ctx.streamRangeSitesN);
+            /* Every floor below is a ratio to streamFunctions or is skipped at
+             * zero, so a server that passed the probe and then streamed nothing
+             * would read green on all of them. */
+            if( ctx.error == TA_TEST_PASS && ctx.functionFilter == NULL &&
+                ctx.streamFunctions == 0 )
+            {
+                printf("STREAM VACUOUS: the %s server answered the stream probe but "
+                       "streamed 0 functions on an unfiltered run\n", lang->name);
+                ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
             /* Coverage ratchet: every function with a server stream must ALSO
              * verify OpenAndFill (the emit side and this verify side both gate on
              * the same has_open_and_fill, so they cannot desync silently — but if
@@ -4483,20 +5845,47 @@ static ErrorNumber test_codegen_for_language(
                        ctx.streamFillFunctions, ctx.streamFunctions);
                 ctx.error = TA_CODEGEN_STREAM_MISMATCH;
             }
-            /* The same ratchet for UpdateAndFill (#246). It has the same shape
-             * as the fill floor above and exists for the same reason: the leg
-             * is unconditional in every server, so a function that streams and
-             * reports no UpdateAndFill leg is a tier whose emitter was missed —
-             * which the legs floor and the value legs both read as full
-             * coverage. */
-            if( ctx.error == TA_TEST_PASS &&
-                ctx.streamUFillFunctions != ctx.streamFunctions )
+            if( ctx.error == TA_TEST_PASS && ctx.functionFilter == NULL && ctx.streamFunctions > 0
+                && (ctx.streamEmaFunctions == 0 || ctx.streamEmaLegs == 0 || ctx.streamEmaDigests == 0) )
             {
-                printf("STREAM UPDATEFILL VACUOUS: only %d of %d streaming functions "
-                       "verified UpdateAndFill — every streamable function must also "
-                       "gate-verify its n-bar filler\n",
-                       ctx.streamUFillFunctions, ctx.streamFunctions);
+                printf("STREAM EMA VARIATION VACUOUS: %d function(s), %lld request(s) under "
+                       "FIRST_BAR_SEED, %lld batch digest(s) compared\n", ctx.streamEmaFunctions,
+                       ctx.streamEmaLegs, ctx.streamEmaDigests);
                 ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
+            /* An Auto lookback longer than the series compares nothing. */
+            printf("  stream under Auto levels (#492): %lld / %lld output bar(s) compared "
+                   "past a moved first bar\n",
+                   ctx.streamAutoFillBars[0], ctx.streamAutoFillBars[1]);
+            if( ctx.error == TA_TEST_PASS && ctx.functionFilter == NULL && ctx.streamFunctions > 0 &&
+                ( ctx.streamAutoFillBars[0] < 40000 || ctx.streamAutoFillBars[1] < 30000 ) )
+            {
+                printf("STREAM AUTO VACUOUS: %lld / %lld output bar(s) compared under the two "
+                       "Auto unstable levels\n",
+                       ctx.streamAutoFillBars[0], ctx.streamAutoFillBars[1]);
+                ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
+            /* Shape floor: the variant->shape mapping is three coupled
+             * literals (STREAM_NVARIANT, the `variant >= N` leg, the `variant
+             * - N` offset), and #240 was a drift in exactly those that left
+             * MONO_UP requested by nobody with every gate green. Nothing else
+             * observes a shape that is never asked for. Filtered runs cover
+             * fewer functions but the mapping is per-variant, so this holds
+             * there too. */
+            if( ctx.error == TA_TEST_PASS && ctx.streamFunctions > 0 )
+            {
+                int sh;
+                for( sh = 0; sh < FUZZ_NSHAPES; sh++ )
+                {
+                    if( !g_streamShapeSeen[sh] )
+                    {
+                        printf("STREAM SHAPE VACUOUS: fuzz shape %d of %d was "
+                               "never requested — the variant->shape mapping "
+                               "no longer covers every shape\n",
+                               sh, (int)FUZZ_NSHAPES);
+                        ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+                    }
+                }
             }
             /* The same ratchet for the state-equivalence leg (#240). The
              * comparators are generated from the state struct itself and drop
@@ -4529,6 +5918,157 @@ static ErrorNumber test_codegen_for_language(
                        "streaming functions\n", lang->name, ctx.streamFunctions);
                 ctx.error = TA_CODEGEN_STREAM_MISMATCH;
             }
+            if( ctx.error == TA_TEST_PASS && ctx.streamValueFunctions > 0 &&
+                ctx.streamValueFunctions != ctx.streamFunctions )
+            {
+                printf("STREAM VALUE VACUOUS: only %d of %d streaming functions probed "
+                       "their Value accessor\n",
+                       ctx.streamValueFunctions, ctx.streamFunctions);
+                ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
+            /* The range-minimum vectors' own floor: the vectors they are
+             * appended to meet every count above whether or not one ran. */
+            if( ctx.error == TA_TEST_PASS && ctx.streamNonGe1Functions > 0 &&
+                ctx.streamRangeMinLegs == 0 )
+            {
+                printf("STREAM RANGE-MIN VACUOUS: %d streaming function(s) have a "
+                       "delay-line tap that may be 0 bars deep, and no value leg "
+                       "compared on a range-minimum vector\n",
+                       ctx.streamNonGe1Functions);
+                ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
+            /* Ride-along floors. Two numerators, one per leg: a single
+             * combined floor passes while either leg is dead, which is how the
+             * OpenAndFill compare stayed green across 178 functions.
+             * rideResponses == 0 means the server does not offer the check at
+             * all (a pre-feature build) -- that is a skip, and
+             * the language table below is what makes a MISSING server loud. */
+            if( ctx.error == TA_TEST_PASS && ctx.rideResponses > 0 &&
+                ctx.rideOpenFunctions + ctx.rideSkipFunctions != ctx.rideEligible )
+            {
+                printf("RIDE VACUOUS: %d of %d streaming functions compared a bar "
+                       "through Open+Update and %d declined -- the two must "
+                       "account for every eligible function\n",
+                       ctx.rideOpenFunctions, ctx.rideEligible, ctx.rideSkipFunctions);
+                ctx.error = TA_CODEGEN_RIDE_VACUOUS;
+            }
+            if( ctx.error == TA_TEST_PASS && ctx.rideResponses > 0 &&
+                ctx.rideFillFunctions != ctx.rideOpenFunctions )
+            {
+                printf("RIDE FILL VACUOUS: %d of %d functions that compared bars "
+                       "through Open+Update also compared their OpenAndFill array\n",
+                       ctx.rideFillFunctions, ctx.rideOpenFunctions);
+                ctx.error = TA_CODEGEN_RIDE_VACUOUS;
+            }
+            /* A run where every eligible function declined is a gate that ran and
+             * compared nothing; the ratio above is satisfied by it. */
+            if( ctx.error == TA_TEST_PASS && ctx.rideEligible > 0 &&
+                ctx.rideOpenFunctions == 0 )
+            {
+                printf("RIDE VACUOUS: the %s server offers the ride-along but "
+                       "compared 0 bars across %d eligible functions\n",
+                       lang->name, ctx.rideEligible);
+                ctx.error = TA_CODEGEN_RIDE_VACUOUS;
+            }
+            /* The rejection leg's own floor (#425). It rides a different class of
+             * call from the value comparison -- one the batch tier REFUSED -- so
+             * every bar counter above is satisfied while it never runs. A floor,
+             * not a calibration: a backend that reads an absent field as 0
+             * rejects more calls than the denominator names. The denominator is
+             * the driver's own rejected calls rather than a constant, so
+             * deleting the probe that sends them fails the first arm instead of
+             * turning the second one vacuous. */
+            if( ctx.error == TA_TEST_PASS && ctx.rideResponses > 0 && idxRejectCases <= 0 )
+            {
+                printf("RIDE REJECT VACUOUS: the driver no longer sends a rejected "
+                       "parameter, so the rejection leg has nothing to ride\n");
+                ctx.error = TA_CODEGEN_RIDE_VACUOUS;
+            }
+            if( ctx.error == TA_TEST_PASS && ctx.rideResponses > 0 &&
+                codegen_ride_rejects() < 2L * idxRejectCases )
+            {
+                printf("RIDE REJECT VACUOUS: the %s server compared %ld rejection "
+                       "leg(s) against %d call(s) the driver had rejected, two legs "
+                       "each -- batch refusing a call and a streaming tier accepting "
+                       "it is invisible\n",
+                       lang->name, codegen_ride_rejects(), idxRejectCases);
+                ctx.error = TA_CODEGEN_RIDE_VACUOUS;
+            }
+            /* The verdict is now read by the transport, so a divergence found by
+             * the parameter sweep or the large-period pass fails the run instead
+             * of being overwritten by the next request. */
+            if( ctx.error == TA_TEST_PASS && codegen_ride_mismatches() > 0 )
+            {
+                printf("RIDE MISMATCH: %d diverging replay(s) on the %s server\n",
+                       codegen_ride_mismatches(), lang->name);
+                ctx.error = TA_CODEGEN_RIDE_MISMATCH;
+            }
+            /* Own counter for the coverage the transport read adds: the driver
+             * reads one response per function, so a transport count that never
+             * exceeds it means every other call site went dark. */
+            if( ctx.error == TA_TEST_PASS && ctx.rideResponses > 0 &&
+                codegen_ride_verdicts() <= (long)ctx.rideResponses )
+            {
+                printf("RIDE VACUOUS: the transport saw %ld ride verdict(s) against "
+                       "%d read per function -- every call site beyond the per-function "
+                       "one is dark\n", codegen_ride_verdicts(), ctx.rideResponses);
+                ctx.error = TA_CODEGEN_RIDE_VACUOUS;
+            }
+            /* The one number that says how much streaming the batch corpus now
+             * exercises. Printed on success too: the floors above only speak when
+             * something is wrong, and a silent gate is how this feature shipped
+             * three backends that rode almost nothing. */
+            if( ctx.rideResponses > 0 )
+            {
+                int i;
+                printf("  ride-along: %ld verdict(s) over %d function(s), "
+                       "%lld bar(s) bit-compared through Open+Update and OpenAndFill\n",
+                       codegen_ride_verdicts(), ctx.rideOpenFunctions,
+                       codegen_ride_bars());
+                printf("  ride-along declined:");
+                for( i = 1; i < CODEGEN_RIDE_SKIP_N; i++ )
+                    printf(" %s=%ld", g_rideSkipName[i], codegen_ride_skips(i));
+                printf("; rejection legs compared: %ld\n", codegen_ride_rejects());
+            }
+            if( ctx.rideBenign > 0 )
+                printf("  BENIGN ride-along: %lld cross-tier signed-zero case(s)\n",
+                       ctx.rideBenign);
+            if( ctx.streamVmath > 0 )
+                printf("  kernel lane (stream_verify): %lld step-vs-batch pair(s) within "
+                       "%d representable double(s)\n",
+                       ctx.streamVmath, FUZZ_VMATH_MAX_STEPS);
+            /* Without this floor a server that stopped peeking reads exactly
+             * like one that peeked and passed. */
+            if( ctx.error == TA_TEST_PASS && ctx.streamFunctions != 0 &&
+                codegen_lang_has_peek_probe(lang->name) &&
+                ctx.streamPeekFunctions != ctx.streamFunctions )
+            {
+                printf("STREAM PEEK VACUOUS: only %d of %d streaming functions ran "
+                       "the peek non-commit leg\n",
+                       ctx.streamPeekFunctions, ctx.streamFunctions);
+                ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
+            /* The repeat probe's floor, and it is UNCONDITIONAL: every server
+             * answers it, so a language reporting none is one whose emitter was
+             * missed — which is exactly how the peek probe went unwatched
+             * outside C for as long as it did. A probe count floor rides along
+             * because the per-function one survives a probe that fired once. */
+            if( ctx.error == TA_TEST_PASS && ctx.streamFunctions != 0 &&
+                ctx.streamPeekRepFunctions != ctx.streamFunctions )
+            {
+                printf("STREAM PEEK REPEAT VACUOUS: only %d of %d streaming functions "
+                       "ran the repeat probe\n",
+                       ctx.streamPeekRepFunctions, ctx.streamFunctions);
+                ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
+            if( ctx.error == TA_TEST_PASS && ctx.streamFunctions != 0 &&
+                ctx.streamPeekRepProbes < (long long)ctx.streamFunctions * 4 )
+            {
+                printf("STREAM PEEK REPEAT THIN: %lld repeat probe(s) over %d "
+                       "streaming functions\n",
+                       ctx.streamPeekRepProbes, ctx.streamFunctions);
+                ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
             /* The range leg's ratchet (#241). Unlike the state leg this one is
              * offered by EVERY server — the range is public API in all four
              * backends — so the floor is unconditional: any streaming function
@@ -4543,6 +6083,21 @@ static ErrorNumber test_codegen_for_language(
                        ctx.streamRangeFunctions, ctx.streamFunctions);
                 ctx.error = TA_CODEGEN_STREAM_MISMATCH;
             }
+            /* The fork leg's own floor (#287), the same shape as the range one
+             * above and for the same reason: `clone_ok` says a fork MISBEHAVED,
+             * and says nothing at all when the leg stopped being emitted. Every
+             * streaming function has a fork in every backend, so the floor is
+             * unconditional — a function that did not report one is a tier whose
+             * emitter was missed. Servers with no fork leg report 0 and are
+             * skipped, so this cannot fire on a backend that has not got one. */
+            if( ctx.error == TA_TEST_PASS && ctx.streamCloneFunctions > 0 &&
+                ctx.streamCloneFunctions != ctx.streamFunctions )
+            {
+                printf("STREAM CLONE VACUOUS: only %d of %d streaming functions "
+                       "drove a forked stream to the end\n",
+                       ctx.streamCloneFunctions, ctx.streamFunctions);
+                ctx.error = TA_CODEGEN_STREAM_MISMATCH;
+            }
             /* Per-SITE, not per-total. The floor above counts functions and
              * the leg total is far above any threshold worth setting, so a whole
              * compare site going dead — the anchored open, say, or the fill —
@@ -4551,35 +6106,47 @@ static ErrorNumber test_codegen_for_language(
              * fired somewhere in the run. Corpus-wide rather than per function,
              * because a site can legitimately not run for a given function or
              * vector (C's anchored compare needs lb < Sidx < svN-1). */
-            /* Fails CLOSED on a server that stops declaring its site count.
-             * `range_sites_n` is the server's own claim about itself, so
+            /* A SET, not a count. It was a count, and the ratchet demanded
+             * (1 << n) - 1 — which can only be spelled while every server's
+             * sites are a prefix of one list. The copy/clone site (#287) ends
+             * that: it runs in Java, C# and Rust, the anchored site in C, Java
+             * and C#, so C and Rust have four sites each and neither set is a
+             * prefix of the other. The server now names the set it has, and
+             * what fired has to equal it exactly. */
+            /* Fails CLOSED on a server that stops declaring its sites.
+             * `range_sites_all` is the server's own claim about itself, so
              * skipping the ratchet when it is absent would let the leg be
              * disarmed by deleting one field — the exact shape this ratchet
              * exists to catch. A server that answered the leg at all must say
-             * how many sites it has. */
+             * which sites it has. */
             if( ctx.error == TA_TEST_PASS && ctx.streamRangeFunctions > 0 &&
-                ctx.streamRangeSitesN <= 0 )
+                ctx.streamRangeSitesAll <= 0 )
             {
                 printf("STREAM RANGE PARTIAL: the %s server compared ranges for "
-                       "%d function(s) but never declared how many compare sites "
+                       "%d function(s) but never declared which compare sites "
                        "it has — the per-site ratchet cannot run\n",
                        lang->name, ctx.streamRangeFunctions);
                 ctx.error = TA_CODEGEN_STREAM_MISMATCH;
             }
             if( ctx.error == TA_TEST_PASS && ctx.streamFunctions > 0 &&
-                ctx.streamRangeSitesN > 0 &&
-                ctx.streamRangeSites != (1 << ctx.streamRangeSitesN) - 1 )
+                ctx.streamRangeSitesAll > 0 &&
+                ctx.streamRangeSites != ctx.streamRangeSitesAll )
             {
                 printf("STREAM RANGE PARTIAL: only %d of %d range compare site(s) "
-                       "ever fired (mask 0x%x) — a whole site class is dead\n",
-                       codegen_popcount(ctx.streamRangeSites), ctx.streamRangeSitesN,
-                       (unsigned)ctx.streamRangeSites);
+                       "ever fired (fired 0x%x, declared 0x%x) — a whole site "
+                       "class is dead\n",
+                       codegen_popcount(ctx.streamRangeSites),
+                       codegen_popcount(ctx.streamRangeSitesAll),
+                       (unsigned)ctx.streamRangeSites,
+                       (unsigned)ctx.streamRangeSitesAll);
                 ctx.error = TA_CODEGEN_STREAM_MISMATCH;
             }
         }
         else if( probeErr == TA_TEST_PASS )
         {
-            printf("  Stream verify: not supported by this server (stage 1 is C-only)\n");
+            printf("STREAM PROBE FAILED: the %s server declares a streaming tier but did "
+                   "not answer the stream probe: %.160s\n", lang->display, responseBuf);
+            ctx.error = TA_CODEGEN_STREAM_MISMATCH;
         }
         else
         {
@@ -4589,7 +6156,6 @@ static ErrorNumber test_codegen_for_language(
 
     free(requestBuf);
     free(responseBuf);
-    free(refFuncList);
     codegen_pipe_close(&cp);
 
     if( ctx.error != TA_TEST_PASS )
@@ -4602,42 +6168,32 @@ static ErrorNumber test_codegen_for_language(
         g_codegenCompared[langIndex] = ctx.passed;
     g_langRan[langIndex] = 1;
 
+    if( (g_vmathCompared[langIndex] > 0) != (ctx.vmathFunctions > 0) )
+    {
+        printf("CODEGEN FAILED: fuzz_vmath_near held %ld value(s) on %s, where %d "
+               "passed function(s) call for it\n",
+               g_vmathCompared[langIndex], lang->name, ctx.vmathFunctions);
+        return TA_CODEGEN_OUTPUT_MISMATCH;
+    }
+    if( ctx.vmathFunctions > 0 )
+        printf("  kernel lane: %ld value(s) of %d function(s) within %d "
+               "representable double(s) of the in-process library\n",
+               g_vmathCompared[langIndex], ctx.vmathFunctions, FUZZ_VMATH_MAX_STEPS);
+
+    /* Every passed function with output at its defaults reaches the
+     * range-stability leg; one that did not has gone unverified. */
+    if( ctx.functionFilter == NULL && ctx.rangeChecked < ctx.passed )
+    {
+        printf("CODEGEN FAILED: %d of %d passed function(s) reached the "
+               "range-stability leg on %s\n", ctx.rangeChecked, ctx.passed, lang->name);
+        return TA_CODEGEN_RANGE_VACUOUS;
+    }
+
     /* Name the skips — an unnamed "6 skipped" reads as noise. The set is the
-     * same for every language, so print it once (issue #137). All four variants
-     * of every function are gated bitwise anyway by the VARIANT group. */
+     * same for every language, so print it once (issue #137). */
     if( langIndex == 0 )
     {
         int s;
-        /* Name the value-exempt functions too. Their structural parity is
-         * checked here, but the frozen reference is the wrong VALUE oracle for
-         * them, so this leg compares no numbers -- and a gate that silently
-         * compares nothing reads exactly like one that compared and agreed.
-         * Say so, and say what does pin them instead. */
-        printf("    values not ref-compared (reference is the wrong oracle): "
-               "STOCHRSI (#107, pinned by test_stoch.c), "
-               "CORREL (#242, pinned by test_correl.c + --xlang-hash)\n");
-        if( ctx.nbSkipNames > 0 )
-        {
-            printf("    no frozen-reference baseline (post-cutover): ");
-            for( s = 0; s < ctx.nbSkipNames; s++ )
-                printf("%s%s", ctx.skipNames[s], (s + 1 < ctx.nbSkipNames) ? "," : "");
-            printf("  [sweep skipped %d; all still bitwise-gated by VARIANT]\n",
-                   ctx.sweepSkipped);
-            /* The reference-independent legs still run for these, and must:
-             * a post-cutover function is not an unverified one. */
-            printf("    post-cutover range-stability verified: %d of %d"
-                   " (%d value-compared, %d path-dependent: coherency only)\n",
-                   ctx.postCutRangeChecked, ctx.nbSkipNames,
-                   ctx.postCutRangeValueCompared,
-                   ctx.postCutRangeChecked - ctx.postCutRangeValueCompared);
-            if( ctx.postCutRangeChecked < ctx.nbSkipNames )
-            {
-                printf("CODEGEN FAILED: %d post-cutover function(s) skipped the "
-                       "range-stability leg, which needs no frozen baseline\n",
-                       ctx.nbSkipNames - ctx.postCutRangeChecked);
-                return TA_CODEGEN_RANGE_VACUOUS;
-            }
-        }
         if( ctx.nbIntInputSkipNames > 0 )
         {
             printf("    integer inputs (no test data): ");
@@ -4689,7 +6245,7 @@ static void print_timing_table(const char *languageFilter)
     int showGuarded = !g_hideGuarded;
 
     /* Header */
-    printf("%-20s %9s", "Function", "C-ref");
+    printf("%-20s", "Function");
     for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
     {
         if( showLang[li] )
@@ -4700,11 +6256,10 @@ static void print_timing_table(const char *languageFilter)
     }
     printf("\n");
 
-    /* Rows — C column uses ANSI color: red if slower than C-ref, green if faster */
     for( int ri = 0; ri < g_numTimingResults; ri++ )
     {
         FuncTimingResult *r = &g_timingResults[ri];
-        printf("%-20s %9.0f", r->funcName, r->c_ref_ns);
+        printf("%-20s", r->funcName);
         for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
         {
             if( !showLang[li] )
@@ -4720,21 +6275,8 @@ static void print_timing_table(const char *languageFilter)
             }
             else
             {
-                /* Guarded column: color relative to C-ref */
                 if( showGuarded )
-                {
-                    if( r->c_ref_ns > 0 )
-                    {
-                        if( r->langs[li].avg_ns > r->c_ref_ns )
-                            printf(" \033[31m%9.0f\033[0m", r->langs[li].avg_ns);
-                        else if( r->langs[li].avg_ns < r->c_ref_ns )
-                            printf(" \033[32m%9.0f\033[0m", r->langs[li].avg_ns);
-                        else
-                            printf(" %9.0f", r->langs[li].avg_ns);
-                    }
-                    else
-                        printf(" %9.0f", r->langs[li].avg_ns);
-                }
+                    printf(" %9.0f", r->langs[li].avg_ns);
 
             }
         }
@@ -4771,7 +6313,7 @@ static void write_timing_report(const char *filepath)
         FuncTimingResult *r = &g_timingResults[ri];
         if( !first ) fprintf(f, ",");
         first = 0;
-        fprintf(f, "\"%s\":{\"c_ref_ns\":%.3f,\"langs\":{", r->funcName, r->c_ref_ns);
+        fprintf(f, "\"%s\":{\"langs\":{", r->funcName);
         int firstLang = 1;
         for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
         {
@@ -4801,15 +6343,6 @@ static void fmt_ns(char *buf, int buf_size, double ns)
     else               snprintf(buf, buf_size, "%.0f", ns);
 }
 
-static void fmt_ratio(char *buf, int buf_size, double val, double ref)
-{
-    if( val <= 0 || ref <= 0 ) { snprintf(buf, buf_size, "\xe2\x80\x94"); return; }
-    double ratio = val / ref;
-    if( ratio > 1.1 )      snprintf(buf, buf_size, "%.1f\xc3\x97 slower", ratio);
-    else if( ratio < 0.9 ) snprintf(buf, buf_size, "%.1f\xc3\x97 faster", 1.0/ratio);
-    else                    snprintf(buf, buf_size, "\xe2\x89\x88 same");
-}
-
 static void write_markdown_report(const char *filepath, const char *languageFilter)
 {
     if( g_numTimingResults == 0 ) return;
@@ -4819,10 +6352,8 @@ static void write_markdown_report(const char *filepath, const char *languageFilt
 
     /* Collect which languages to include */
     int showLang[NUM_LANGUAGES];
-    int numShown = 0;
     for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
         showLang[li] = language_matches_filter(languageFilter, ALL_LANGUAGES[li].name);
-        if( showLang[li] ) numShown++;
     }
 
     /* Git SHA */
@@ -4846,10 +6377,8 @@ static void write_markdown_report(const char *filepath, const char *languageFilt
     memset(langSum, 0, sizeof(langSum));
     memset(langMeasured, 0, sizeof(langMeasured));
 
-    double cRefSum = 0; int cRefCount = 0;
     for( int ri = 0; ri < g_numTimingResults; ri++ ) {
         FuncTimingResult *r = &g_timingResults[ri];
-        if( r->c_ref_ns > 0 ) { cRefSum += r->c_ref_ns; cRefCount++; }
         for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
             if( r->langs[li].tested == 1 ) langPass[li]++;
             if( r->langs[li].tested == 1 && r->langs[li].avg_ns > 0 ) {
@@ -4858,7 +6387,6 @@ static void write_markdown_report(const char *filepath, const char *languageFilt
             }
         }
     }
-    double cRefAvg = cRefCount > 0 ? cRefSum / cRefCount : 0;
 
     /* Header */
     fprintf(f, "# ta_regtest Cross-Language Report\n\n");
@@ -4879,62 +6407,51 @@ static void write_markdown_report(const char *filepath, const char *languageFilt
             "\xe2\x94\xac\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xac\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xac\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
-            "\xe2\x94\xac\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\x90\n");
 
-    fprintf(f, "\xe2\x94\x82 %-9s\xe2\x94\x82 %-5s\xe2\x94\x82 %-5s\xe2\x94\x82 %-11s\xe2\x94\x82 %-15s\xe2\x94\x82\n",
-            "Language", "Pass", "Fail", "Avg (ns)", "vs C-ref");
+    fprintf(f, "\xe2\x94\x82 %-9s\xe2\x94\x82 %-5s\xe2\x94\x82 %-5s\xe2\x94\x82 %-11s\xe2\x94\x82\n",
+            "Language", "Pass", "Fail", "Avg (ns)");
 
     fprintf(f, "\xe2\x94\x9c\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
-            "\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xa4\n");
 
-    /* C-ref row */
-    {
-        char avg[32]; fmt_ns(avg, sizeof(avg), cRefAvg);
-        fprintf(f, "\xe2\x94\x82 %-9s\xe2\x94\x82 %-5d\xe2\x94\x82 %-5d\xe2\x94\x82 %-11s\xe2\x94\x82 %-15s\xe2\x94\x82\n",
-                "C-ref", total, 0, avg, "baseline");
-    }
 
     /* Per-language rows */
     for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
         if( !showLang[li] ) continue;
         double avg = langMeasured[li] > 0 ? langSum[li] / langMeasured[li] : 0;
-        char avgStr[32], vsStr[32];
+        char avgStr[40];
         if( langMeasured[li] < total / 2 ) {
-            fmt_ns(avgStr, sizeof(avgStr), avg);
-            char tmp[40]; snprintf(tmp, sizeof(tmp), "~%s*", avgStr);
-            avgStr[0] = '\0'; strncat(avgStr, tmp, sizeof(avgStr) - 1);
-            snprintf(vsStr, sizeof(vsStr), "*%d/%d measured", langMeasured[li], total);
+            char raw[32];
+            fmt_ns(raw, sizeof(raw), avg);
+            snprintf(avgStr, sizeof(avgStr), "~%s", raw);
         } else {
             fmt_ns(avgStr, sizeof(avgStr), avg);
-            fmt_ratio(vsStr, sizeof(vsStr), avg, cRefAvg);
         }
         int fail = total - langPass[li];
-        fprintf(f, "\xe2\x94\x82 %-9s\xe2\x94\x82 %-5d\xe2\x94\x82 %-5d\xe2\x94\x82 %-11s\xe2\x94\x82 %-15s\xe2\x94\x82\n",
-                ALL_LANGUAGES[li].display, langPass[li], fail, avgStr, vsStr);
+        fprintf(f, "\xe2\x94\x82 %-9s\xe2\x94\x82 %-5d\xe2\x94\x82 %-5d\xe2\x94\x82 %-11s\xe2\x94\x82\n",
+                ALL_LANGUAGES[li].display, langPass[li], fail, avgStr);
     }
 
     fprintf(f, "\xe2\x94\x94\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
-            "\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
             "\xe2\x94\x98\n");
     fprintf(f, "```\n\n");
 
     /* Detailed per-function table */
     fprintf(f, "## Results (ns/call)\n\n");
-    fprintf(f, "| Function |  C-ref |");
+    fprintf(f, "| Function |");
     for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
         if( showLang[li] ) {
             fprintf(f, " %s |", ALL_LANGUAGES[li].display);
         }
     }
-    fprintf(f, "\n|----------|--------|");
+    fprintf(f, "\n|----------|");
     for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
         if( showLang[li] ) {
             fprintf(f, "--------|");
@@ -4944,8 +6461,7 @@ static void write_markdown_report(const char *filepath, const char *languageFilt
 
     for( int ri = 0; ri < g_numTimingResults; ri++ ) {
         FuncTimingResult *r = &g_timingResults[ri];
-        char cref[32]; fmt_ns(cref, sizeof(cref), r->c_ref_ns);
-        fprintf(f, "| %-8s | %6s |", r->funcName, cref);
+        fprintf(f, "| %-8s |", r->funcName);
         for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
             if( !showLang[li] ) continue;
             if( r->langs[li].tested == -1 ) {
@@ -4964,11 +6480,12 @@ static void write_markdown_report(const char *filepath, const char *languageFilt
     fclose(f);
 }
 
-/* Bit-exact differential fuzz of the current library vs frozen v0.6.4.
- * Seed-generated inputs (fuzz_data.h), outputs compared by hash.
- * Full spec: src/tools/ta_regtest/CLAUDE.md (--fuzz-064). */
-
-static const char *const argv_064[] = {"./ta_064_serve", NULL};
+/* --ref=<X_Y_Z>: differential fuzz of the current library vs a frozen release,
+ * served by bin/ta_ref_<X_Y_Z>_serve. Seed-generated inputs (fuzz_data.h),
+ * outputs compared by hash. Everything specific to the release -- tolerance
+ * rows, waivers, exclusions, the period floor -- comes from the serve, which
+ * compiles the member ta_ref/ta_ref_<X_Y_Z>.c.
+ * Full spec: src/tools/ta_regtest/CLAUDE.md (--ref). */
 
 #define FUZZ_MAXN     256   /* bars per config (<= MAX_NB_TEST_ELEMENT) */
 #define FUZZ_MAX_OPT  16
@@ -4978,52 +6495,73 @@ static const char *const argv_064[] = {"./ta_064_serve", NULL};
                              * counted into *overflow so it fails the run LOUDLY —
                              * without this the MAType sweep would truncate
                              * silently (it never reaches the FUZZ_MAX_VEC guard). */
-#define FUZZ_MAX_VEC  80    /* parameter vectors per function. MACDEXT is widest:
-                             * 3 period ranges (<= 6 candidates + 2 reject + 1
-                             * sentinel each) + 3 MAType lists (M-1 values + 1
-                             * sentinel each, #162) + the defaults vector <= 3*M+28
-                             * in the MAType-list length M. M=12 today => 64 worst
-                             * case, 63 actually built (one of optInSignalPeriod's
-                             * boundary candidates lands on its own default and is
-                             * dropped). 80 gives runway to M=17, and still matches
-                             * STREAM_MAX_VEC.
+#define FUZZ_MAX_VEC  160   /* parameter vectors per function: each integer range
+                             * takes <= 8 candidates + 2 reject + 1 sentinel, each
+                             * MAType list M-1 values + 1 sentinel (#162), plus the
+                             * defaults vector. Keep it within STREAM_MAX_VEC.
                              * fuzz_build_vectors reports any overflow (this cap or
                              * the cand cap) and the caller fails the run loudly. */
-#define FUZZ_MIN_PERIOD 2   /* period 1 is out of scope vs 0.6.4 (see CLAUDE.md) */
+#define FUZZ_LARGE_OFFSET 50
+#define FUZZ_REF_UNST     3 /* the --ref unstable pass */
 typedef char fuzz_maxn_fits_output_bufs[FUZZ_MAXN <= MAX_NB_TEST_ELEMENT ? 1 : -1];
-
-static double fuzz_canon15(double x)
-{
-    char b[40];
-    snprintf(b, sizeof(b), "%.15g", x);
-    return strtod(b, NULL);
-}
 
 /* Static scratch (one function at a time; TA_ForEachFunc is serial). */
 static double     g_fzBuf[6][FUZZ_MAXN];              /* O,H,L,C,V,OI          */
-static TA_Real    g_fz064Real[MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
-static TA_Integer g_fz064Int[MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
+static TA_Real    g_fzRefReal[MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
+static TA_Integer g_fzRefInt[MAX_OUTPUTS][MAX_NB_TEST_ELEMENT];
+
+#define REF_MAX_TOL      64
+#define REF_MAX_WAIVERS  16
+#define REF_MAX_EXCLUDED 16
+
+/* Same order as ta_ref.h's TaRefTolMode; the wire carries the names. */
+enum { TOL_ABS = 0, TOL_REL_IN, TOL_REL_OUT, TOL_REL_OUT_INFLOOR, TOL_REL_OUT_FLOOR1, TOL_NAN_TO };
+
+typedef struct {
+    char      func[32];
+    int       mode;
+    double    tol, cap;
+    double    maxSeen;    /* largest divergence absorbed, in the row's own units */
+    long long cases, funcCases;
+} RefTol;
+
+typedef struct {
+    char      id[48];
+    char      why[256];
+    double    maxFraction;
+    long long cases, funcCases;
+} RefWaiver;
+
+typedef struct {
+    char      version[16];
+    char      commit[48];
+    char      libVersion[32];
+    int       nbFunctions, intFloor, maTypeMax, metastock;
+    char      excluded[REF_MAX_EXCLUDED][32];
+    int       nbExcluded;
+    RefTol    tol[REF_MAX_TOL];
+    int       nbTol;
+    RefWaiver waiver[REF_MAX_WAIVERS];
+    int       nbWaivers;
+} RefMember;
 
 typedef struct {
     const char  *functionFilter;
+    const char  *const *argv;
     CodegenPipe *cp;
     char        *reqBuf;
     char        *respBuf;
-    const char  *funcList;   /* 0.6.4's list_functions payload (subset gate) */
-    long long    comparisons, matches, benign, failures;
-    long long    skipped98;   /* TRIX startIdx>lookback cases (issue #98 fix) */
-    long long    cciTol;      /* CCI near-zero cases tolerated vs 0.6.4 (issue #7 fix) */
-    long long    fmaTol;      /* cases tolerated by the one-time FMA re-baselining gate (PR #96) */
-    double       maxFmaRel;   /* largest FMA-tolerated relative divergence observed (evidence vs the 1e-9 contract) */
-    long long    stochRsiSkipped; /* STOCHRSI cases skipped: intentionally diverges from 0.6.4 (issue #107) */
-    long long    mfiSkipped;      /* MFI cases skipped: v0.6.4 categorically wrong there (issue #244) */
-    long long    kamaSkipped;     /* KAMA (and KAMA-smoothed STOCH/STOCHF): v0.6.4 divides residue (issue #253) */
-    long long    ultoscSkipped;   /* ULTOSC: same (issue #253) */
-    long long    varianceSkipped; /* VAR/STDDEV/BBANDS cases skipped: cancellation-free variance re-baseline (issue #118) */
-    long long    xySkipped;      /* CORREL/BETA cases skipped: same re-baseline over two series (issue #242) */
+    const char  *funcList;   /* the release's list_functions payload (subset gate) */
+    RefMember   *m;
+    long long    comparisons, matches, benign, tolerated, waived, failures;
+    long long    vmath;             /* cases fuzz_vmath_near alone absorbed */
     int          reportedThisFunc;
-    int          funcsWithFailures, funcsBenign, funcsSkipped;
+    int          funcsWithFailures, funcsBenign, funcsAbsent, funcsExcluded;
+    int          funcsUncompared;   /* every case waived: the function went untested */
+    int          funcsLargeEligible, funcsLargeOutput;
     int          serverRestarts;
+    int          msOracleCompared[16], msExcludedDiverged[16];
+    long long    msCases;
     ErrorNumber  error;
 } FuzzContext;
 
@@ -5035,7 +6573,7 @@ static int fuzz_call(FuzzContext *ctx)
         return 1;
     ctx->serverRestarts++;
     codegen_pipe_close(ctx->cp);
-    if( codegen_pipe_open(ctx->cp, argv_064) != TA_TEST_PASS )
+    if( codegen_pipe_open(ctx->cp, ctx->argv) != TA_TEST_PASS )
     {
         ctx->error = TA_CODEGEN_ALLOC_FAILED;
         return 0;
@@ -5077,11 +6615,15 @@ static unsigned long long fuzz_hash_local(const CodegenRangeTestParam *p, int nb
     return codegen_output_hash(p->funcInfo->nbOutput, p->outputIsInteger, bufs, nb);
 }
 
+/* Set while the --ref MetaStock pass runs: every abstract_call asks the frozen
+ * serve to switch TA_SetCompatibility to TA_COMPATIBILITY_METASTOCK. */
+static int g_fuzzMetastock;
+
 /* Build an abstract_call request that generates its inputs from (shape,seed,n).
  * hash mode unless fullOutput. */
 static void fuzz_build_request(char *buf, const TA_FuncInfo *fi,
                                int s, int e, int shape, int seed, int n,
-                               const double *optVals, int fullOutput)
+                               const double *optVals, int fullOutput, int unst)
 {
     int pos = codegen_appendf(buf, JSON_BUF_SIZE, 0,
         "{\"method\":\"abstract_call\",\"params\":{\"funcName\":\"%s\","
@@ -5095,12 +6637,14 @@ static void fuzz_build_request(char *buf, const TA_FuncInfo *fi,
         const TA_OptInputParameterInfo *oi;
         TA_GetOptInputParameterInfo(fi->handle, i, &oi);
         if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
-            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.15g", oi->paramName, optVals[i]);
+            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.17g", oi->paramName, optVals[i]);
         else
             pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%d", oi->paramName, (int)optVals[i]);
     }
     if( fi->flags & TA_FUNC_FLG_UNST_PER )
-        pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"unstablePeriod\":0");
+        pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"unstablePeriod\":%d", unst);
+    if( g_fuzzMetastock )
+        pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"metastock\":1");
     codegen_appendf(buf, JSON_BUF_SIZE, pos, "}}");
 }
 
@@ -5190,17 +6734,18 @@ static void fuzz_add_default_sentinel(const TA_OptInputParameterInfo *oi,
 }
 
 /* Parameter vectors: defaults + one-param-varied boundary/list sweeps, plus the
- * two contract classes (see the !frozenOracle guard below). */
-/* frozenOracle: 1 when the vectors feed a frozen oracle (--fuzz-064's
- * ta_064_serve) -- IntegerList values the freeze predates are then excluded
- * (see FROZEN_ORACLE_MATYPE_MAX). --xlang-hash is current-vs-current and
- * passes 0, so the new values stay bitwise-gated there.
+ * two contract classes (see the !frozenOracle guard below).
  *
+ * frozenOracle: 1 when the vectors feed a frozen release (--ref), which then
+ * gets no contract candidates and no MAType value above maTypeMax.
+ * intFloor: the lowest IntegerRange value swept; 0 keeps each declared minimum.
  * kind: one FUZZ_VEC_* class per returned vector, or NULL if not needed. */
 static int fuzz_build_vectors(const TA_FuncInfo *fi,
                               double vec[FUZZ_MAX_VEC][FUZZ_MAX_OPT],
                               int *overflow,
                               int frozenOracle,
+                              int intFloor,
+                              int maTypeMax,
                               char kind[FUZZ_MAX_VEC])
 {
     *overflow = 0;
@@ -5211,7 +6756,7 @@ static int fuzz_build_vectors(const TA_FuncInfo *fi,
         const TA_OptInputParameterInfo *oi;
         TA_GetOptInputParameterInfo(fi->handle, i, &oi);
         def[i] = (oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList)
-                 ? fuzz_canon15(oi->defaultValue) : (double)(int)oi->defaultValue;
+                 ? oi->defaultValue : (double)(int)oi->defaultValue;
     }
 
     int nvec = 0;
@@ -5231,22 +6776,23 @@ static int fuzz_build_vectors(const TA_FuncInfo *fi,
         {
             const TA_IntegerRange *r = (const TA_IntegerRange *)oi->dataSet;
             int def_i = (int)oi->defaultValue;
-            int lo = r ? (int)r->min : FUZZ_MIN_PERIOD;
-            if( lo < FUZZ_MIN_PERIOD ) lo = FUZZ_MIN_PERIOD;  /* period 1 tested by non-0.6.4 comparisons */
-            /* min / min+1 / min+7 boundary, plus the tight neighbourhood around
-             * the default (default-1, default+1) and one a bit further out
-             * (default+3). vec[0] already carries the default itself, so the
-             * full {default-1, default, default+1} triple is covered. */
-            int base[6]; base[0]=lo; base[1]=lo+1; base[2]=lo+7;
+            int lo = r ? (int)r->min : intFloor;
+            if( lo < intFloor ) lo = intFloor;
+            /* min / min+1 / min+7 boundary, the tight neighbourhood around the
+             * default (default-1, default+1), one a bit further out (default+3),
+             * and default+50/+51, past the period-sized static buffers, one of
+             * each parity. vec[0] already carries the default itself. */
+            int base[8]; base[0]=lo; base[1]=lo+1; base[2]=lo+7;
             base[3]=def_i-1; base[4]=def_i+1; base[5]=def_i+3;
-            for( int b = 0; b < 6; b++ )
+            base[6]=def_i+FUZZ_LARGE_OFFSET; base[7]=def_i+FUZZ_LARGE_OFFSET+1;
+            for( int b = 0; b < 8; b++ )
             {
                 int v = base[b];
                 if( v < lo ) v = lo;
                 if( r && v > (int)r->max ) v = (int)r->max;
                 if( v == def_i ) continue;
                 int dup = 0; for( c = 0; c < nc; c++ ) if( (int)cand[c] == v ) dup = 1;
-                if( !dup && nc < FUZZ_MAX_CAND ) cand[nc++] = (double)v;  /* <= 6, cannot overflow */
+                if( !dup && nc < FUZZ_MAX_CAND ) cand[nc++] = (double)v;  /* <= 8, cannot overflow */
             }
         }
         else if( oi->type == TA_OptInput_IntegerList )
@@ -5255,7 +6801,7 @@ static int fuzz_build_vectors(const TA_FuncInfo *fi,
             for( unsigned int e2 = 0; l && e2 < l->nbElement; e2++ )
             {
                 if( l->data[e2].value == (int)oi->defaultValue ) continue;
-                if( frozenOracle && frozen_excludes_enum_value( oi, l->data[e2].value ) )
+                if( frozenOracle && frozen_excludes_enum_value( oi, l->data[e2].value, maTypeMax ) )
                     continue;
                 /* A MAType list longer than cand[] would otherwise truncate
                  * SILENTLY here (this loop never reaches the FUZZ_MAX_VEC guard
@@ -5272,7 +6818,7 @@ static int fuzz_build_vectors(const TA_FuncInfo *fi,
             double s2[2]; s2[0] = r ? r->suggested_start : 0; s2[1] = r ? r->suggested_end : 0;
             for( int b = 0; b < 2; b++ )
             {
-                double v = fuzz_canon15(s2[b]);
+                double v = s2[b];
                 if( fabs(v) > 1e30 ) continue;
                 if( r && (v < r->min || v > r->max) ) continue;
                 if( v == def[i] ) continue;
@@ -5289,8 +6835,8 @@ static int fuzz_build_vectors(const TA_FuncInfo *fi,
 
         for( c = 0; c < nc; c++ )
         {
-            /* Silent truncation would quietly stop comparing parameter values
-             * vs 0.6.4 — count drops so the caller fails the run loudly. */
+            /* Silent truncation would quietly stop comparing parameter values —
+             * count drops so the caller fails the run loudly. */
             if( nvec >= FUZZ_MAX_VEC ) { (*overflow)++; continue; }
             for( unsigned int j = 0; j < fi->nbOptInput && j < FUZZ_MAX_OPT; j++ )
                 vec[nvec][j] = def[j];
@@ -5302,552 +6848,170 @@ static int fuzz_build_vectors(const TA_FuncInfo *fi,
     return nvec;
 }
 
-/* Tolerance for CCI vs 0.6.4 (issue #7 / SF bug 107 only). CCI's algorithm is
- * byte-identical to 0.6.4 except the final guard: where prices over the period
- * are (near-)identical the fix now returns exactly 0.0, whereas 0.6.4 divided
- * sub-epsilon residue into a near-zero value (observed ~5e-14). This tolerance
- * absorbs exactly that — orders of magnitude below any real CCI value, so a
- * genuine divergence still fails. Applied ONLY to CCI. */
-/* latest -> 0.6.4 tolerance manifest: the authorized, bounded numeric
- * divergences from the frozen reference. Everything not listed here must be
- * bit-exact (hash-equal). Each entry cites the issue that authorized it.
- *
- *   TOL_ABS    : |current - v0.6.4| <= tol                (a fixed absolute bound)
- *   TOL_REL_IN : |current - v0.6.4| <= min(tol * inScale, cap), where inScale is
- *                the max |primary input| over the case. Used for algebraic
- *                re-orderings whose rounding is proportional to the DATA
- *                magnitude, which a fixed absolute bound cannot express because
- *                the fuzz shapes span 1e-7 .. 1e9 (FUZZ_EXTREME) and cross slope
- *                zero (the running-sum LINEARREG family, #103). Certified max
- *                ratio 2.9e-11 (ANGLE) -> tol 1e-9 keeps ~35x margin while staying
- *                tight on real prices.
- *                `cap` (0 = none) bounds the data-scaled tolerance for outputs
- *                that DON'T grow with input magnitude: ANGLE is atan-compressed
- *                degrees in [-90,90], so on FUZZ_EXTREME (inScale ~2e9) an
- *                uncapped bound would balloon to ~2 deg; the cap holds it near
- *                ANGLE's true worst-case drift (measured 0.065 deg) so a real
- *                future ANGLE regression can't hide, while realistic-scale cases
- *                (bound ~1e-7 deg) are unaffected (cap never binds there).
- *
- *   TOL_NAN_TO : 0.6.4 emitted NaN from an unguarded x/0 in a *successful* call;
- *                the fix substitutes a defined neutral value. This is NOT a
- *                numeric bound — it is the categorical divergence NaN(0.6.4) ->
- *                finite. Tolerated ONLY when 0.6.4 is NaN AND current equals the
- *                authorized value carried in `tol` (e.g. IMI #112: 50.0). Any
- *                other element diff for such a function is a real failure, so a
- *                regression that returns a *different* value where 0.6.4 was NaN
- *                (or diverges anywhere 0.6.4 was finite) still fails. Kept
- *                maximally tight by requiring the exact neutral value, not merely
- *                "any finite". */
-/* ---- One-time FMA re-baselining transition gate (PR #96) -------------------
- * TA-Lib adopted an explicit-FMA numerical contract: each function is faithful
- * to its algorithm within 1e-9 relative, NOT bit-for-bit
- * (docs/studies/fma-readiness-audit.md). The current library now fuses `a*b + c`
- * into `fma()` wherever the shared codegen detector fires; the frozen v0.6.4
- * oracle does not. So the two differ by <=~1.7e-10 relative on the fused
- * functions — authorized, below the 1e-9 contract, but no longer hash-exact.
- *
- * While this is 1, any per-element diff NOT covered by an explicit FUZZ_064_TOL
- * entry is tolerated when it is within the contract itself:
- *     |current - v0.6.4| <= 1e-9 * max(|current|, |v0.6.4|, inScale)
- * Output-relative (so it scales correctly for volume-magnitude outputs like
- * ADOSC and bounded oscillators alike), floored at the input scale so the few
- * functions that difference two large near-equal quantities (DEMA/MACDFIX/
- * MACDEXT EMA cascades, HT_PHASOR) are judged against the ULP-of-operands drift
- * near a zero-crossing rather than the ill-posed near-zero output. These cases
- * are counted and reported on their OWN summary line, with the largest relative
- * divergence seen, so a genuine >1e-9 regression still fails loudly and is never
- * folded into the authorized-manifest bucket. Integer outputs are NOT given any
- * tolerance here — a candlestick/index flip must still fail.
- *
- * RE-FREEZE (once a FMA-enabled release is tagged): point
- * scripts/build_064_serve.py's REF_TAG at that release, rebuild the oracle, then
- * set FMA_TRANSITION_TOLERANCE to 0 — current == new reference bitwise, so every
- * function returns to strict hash-exact comparison against the FMA baseline. */
-#define FMA_TRANSITION_TOLERANCE 1
-#define FMA_TRANSITION_REL 1e-9
-
-/* Functions whose output differences two large near-equal quantities (EMA
- * cascades near a zero-crossing, near-zero phasor components). Their FMA drift
- * is bounded by the ULP of the ~price-scale operands, not the tiny output, so
- * the transition tolerance for them is floored at the input scale rather than
- * the ill-posed output-relative bound. Kept to the SHORT list that empirically
- * needs it (all four exceed output-relative 1e-9 near a crossing without it);
- * every other function — bounded oscillators included — stays tight
- * output-relative so an extreme-scale regression cannot hide behind inScale. */
-static int fma_needs_input_scale(const char *name)
+/* String field `field` of a flat JSON response, unescaped into out. */
+static int ref_get_string(const char *resp, const char *field, char *out, int size)
 {
-    /* The EMA-cascade differences (output = a difference of large ~price-scale
-     * EMAs, tiny near a crossing) + HT_PHASOR (near-zero I/Q components). NOT the
-     * bounded oscillators (HT_SINE/HT_DCPHASE/HT_DCPERIOD/STOCH/...), which are
-     * well-conditioned at their own scale and stay tight output-relative. */
-    return strcmp(name, "DEMA") == 0 || strcmp(name, "TEMA") == 0
-        || strcmp(name, "TRIX") == 0 || strcmp(name, "MACD") == 0
-        || strcmp(name, "MACDFIX") == 0 || strcmp(name, "MACDEXT") == 0
-        || strcmp(name, "APO") == 0 || strcmp(name, "PPO") == 0
-        || strcmp(name, "HT_PHASOR") == 0;
-}
-
-enum { TOL_ABS = 0, TOL_REL_IN = 1, TOL_NAN_TO = 2, TOL_REL_OUT = 3 };
-typedef struct { const char *name; int mode; double tol; double cap; } TA_Fuzz064Tol;
-static const TA_Fuzz064Tol FUZZ_064_TOL[] = {
-    { "CCI",                 TOL_ABS,    1e-9, 0.0 },  /* #7   near-zero identical-price fix */
-    /* #118 cancellation-free variance. Bounded relative to the OUTPUT, not the
-     * input: VAR's output is a squared quantity, so an inScale-relative bound is
-     * the wrong dimension for it and would be meaningless at FUZZ_EXTREME
-     * magnitudes. Only well-conditioned windows reach here at all — see
-     * fuzz_variance_condition(). */
-    { "VAR",                 TOL_REL_OUT, 1e-9, 0.0 }, /* #118 */
-    { "STDDEV",              TOL_REL_OUT, 1e-9, 0.0 }, /* #118 */
-    { "BBANDS",              TOL_REL_OUT, 1e-9, 0.0 }, /* #118 */
-    /* #242 the same treatment for the two-series forms. Output-relative: CORREL
-     * is a coefficient in [-1,1] and BETA a ratio of return scales, so neither
-     * is commensurate with the input magnitude. Only well-conditioned windows
-     * reach here -- see fuzz_correl_condition() / fuzz_beta_condition(). */
-    { "CORREL",              TOL_REL_OUT, 4e-9, 0.0 },  /* #242  measured 1.12e-09            */
-    { "BETA",                TOL_REL_OUT, 1e-9, 0.0 },  /* #242  measured 3.08e-10            */
-    { "LINEARREG",           TOL_REL_IN, 1e-9, 0.0 },  /* #103 O(1) sliding-sum recurrence   */
-    { "LINEARREG_SLOPE",     TOL_REL_IN, 1e-9, 0.0 },  /* #103                               */
-    { "LINEARREG_INTERCEPT", TOL_REL_IN, 1e-9, 0.0 },  /* #103                               */
-    { "LINEARREG_ANGLE",     TOL_REL_IN, 1e-9, 0.5 },  /* #103 bounded degrees -> capped 0.5 */
-    { "TSF",                 TOL_REL_IN, 1e-9, 0.0 },  /* #103                               */
-    /* #255 TA_WMA's weighted running totals are re-anchored every 8*period
-     * bars. Input-relative, like the LINEARREG family and for the same reason:
-     * WMA's output is a convex combination of the window, so it lives on the
-     * input's magnitude. STOCH and STOCHF are here only because they DISPATCH
-     * to it -- their %K/%D smoothing runs TA_MAType_WMA in the fuzz vectors --
-     * which is the same way APO and PPO acquired rows in ta_test_legacy.c. */
-    { "WMA",                 TOL_REL_IN, 1e-9, 0.0 },  /* #255                               */
-    { "STOCH",               TOL_REL_IN, 1e-9, 0.0 },  /* #255  via TA_MAType_WMA            */
-    { "STOCHF",              TOL_REL_IN, 1e-9, 0.0 },  /* #255  via TA_MAType_WMA            */
-    { "IMI",                 TOL_NAN_TO, 50.0, 0.0 },  /* #112 all-flat window 0/0 -> NaN, now 50.0 */
-};
-
-/* Largest divergence each manifest entry actually absorbed, in the units of its
- * own bound. A gate that tolerates should say HOW MUCH it tolerated: without it
- * an entry can be an order of magnitude looser than the divergence it authorizes
- * and nothing says so -- and the next person to set one has no measurement to
- * size it from. The FMA bucket already reports its own ("max observed 4.13e-11");
- * this is the same for the named entries. Indexed by FUZZ_064_TOL slot. */
-static double g_fuzz064TolMax[sizeof(FUZZ_064_TOL)/sizeof(FUZZ_064_TOL[0])];
-
-/* Record `achieved` (in bound units) against the entry `e` returned by lookup. */
-static void fuzz_064_tol_record(const void *e, double achieved)
-{
-    long idx;
-    if( !e ) return;
-    idx = (const TA_Fuzz064Tol *)e - FUZZ_064_TOL;
-    if( idx < 0 || (unsigned long)idx >= sizeof(FUZZ_064_TOL)/sizeof(FUZZ_064_TOL[0]) ) return;
-    if( achieved > g_fuzz064TolMax[idx] ) g_fuzz064TolMax[idx] = achieved;
-}
-
-/* Look up a function's authorized tolerance; returns NULL if it must be exact. */
-static const void *fuzz_064_tol_lookup(const char *name, int *mode, double *tol, double *cap)
-{
-    for( unsigned int i = 0; i < sizeof(FUZZ_064_TOL)/sizeof(FUZZ_064_TOL[0]); i++ )
-        if( strcmp(name, FUZZ_064_TOL[i].name) == 0 )
-        { *mode = FUZZ_064_TOL[i].mode; *tol = FUZZ_064_TOL[i].tol; *cap = FUZZ_064_TOL[i].cap;
-          return &FUZZ_064_TOL[i]; }
-    return NULL;
-}
-
-/* Conditioning of v0.6.4's variance form over the windows a case evaluates.
- *
- * 0.6.4 computes variance as E[x^2] - mean^2, which cancels catastrophically
- * when the mean dominates the spread (SourceForge bug 90); 0.8.1 uses the
- * shifted-data form and does not. The severity is the condition number
- * kappa = mean^2 / variance: 0.6.4 loses roughly log10(kappa) significant
- * digits, i.e. its relative error is about DBL_EPSILON * kappa.
- *
- * Crucially the severity is NOT a property of the window alone. Both versions
- * keep RUNNING sums over the sliding window, so the accumulators carry rounding
- * from every value they ever absorbed, not just the ones currently inside it.
- * On FUZZ_EXTREME (values alternating ~1e9 and ~1e-7) a window of tiny values
- * looks perfectly conditioned on its own -- measured kappa 26.7 -- while 0.6.4
- * reports 256 for a true variance of 7.6e-16, because its accumulator absorbed
- * the ~1e9 values earlier and carries an absolute error of eps*(1e9)^2 ~ 220.
- *
- * So the measure is the largest magnitude the accumulators absorb over the case,
- * squared, against the smallest window variance the case reports:
- *
- *     kappa = max|x|^2 / min(variance)
- *
- * The naive bound on 0.6.4's relative error is DBL_EPSILON * kappa, but the
- * sliding accumulator also rounds once per step, so long cases drift further:
- * at kappa just under 1e6 a 240-bar VAR case was measured at 1.21e-9 relative,
- * about 5x the naive estimate. The threshold is therefore set an order of
- * magnitude tighter than the model, which keeps observed divergence inside the
- * manifest's 1e-9 bound with margin. Returns HUGE_VAL for a flat window, where
- * 0.6.4 can go negative and produce NaN through the sqrt. */
-#define FUZZ_VAR_MAX_KAPPA 1.0e5
-static double fuzz_variance_condition( const double *x, int n, int period, int s, int e )
-{
-    double maxAbs = 0.0, minVar = HUGE_VAL;
-    int t, first, j;
-
-    if( period < 2 ) return 0.0;      /* no cancellation possible */
-    first = (s > period - 1) ? s : period - 1;
-    if( first > e || first >= n ) return 0.0;
-
-    /* Largest magnitude the running accumulators absorb over this case, from the
-     * first bar they read (window start of the first output) through the last. */
-    for( j = first - period + 1; j <= e && j < n; j++ )
+    int len, n = 0;
+    const char *p = json_find_field(resp, field, &len);
+    if( !p || *p != '"' ) return 0;
+    for( p++; *p && *p != '"'; p++ )
     {
-        double m = fabs(x[j]);
-        if( m > maxAbs ) maxAbs = m;
+        if( *p == '\\' && p[1] ) p++;
+        if( n < size - 1 ) out[n++] = *p;
     }
-
-    /* Smallest window variance the case reports. Two-pass on purpose: the test
-     * must not reuse the algorithm under test to decide whether to trust the
-     * oracle. */
-    for( t = first; t <= e && t < n; t++ )
-    {
-        double sum = 0.0, mean, var = 0.0;
-        for( j = t - period + 1; j <= t; j++ ) sum += x[j];
-        mean = sum / (double)period;
-        for( j = t - period + 1; j <= t; j++ ) { double dv = x[j] - mean; var += dv * dv; }
-        var /= (double)period;
-        if( !(var > 0.0) ) return HUGE_VAL;   /* flat window: 0.6.4 can go negative */
-        if( var < minVar ) minVar = var;
-    }
-    if( !(minVar > 0.0) || !(maxAbs > 0.0) ) return HUGE_VAL;
-
-    return (maxAbs * maxAbs) / minVar;
+    out[n] = '\0';
+    return *p == '"';
 }
 
-/* Conditioning of v0.6.4's one-pass CORREL/BETA form over the windows a case
- * evaluates (issue #242). Same measure, same reasoning and the same caveat as
- * fuzz_variance_condition() above: v0.6.4 extracts each sum of squares as
- * S2 - (S*S)/n, a difference of two ~n*mean^2 quantities, and its running
- * accumulators carry rounding from every value they ever absorbed -- so the
- * severity is a property of the CASE, not of any one window. Hence
- *
- *     kappa = max|v|^2 / min(window variance)
- *
- * over the values the accumulators actually read.
- *
- * HUGE_VAL (always skip) is returned for the windows where v0.6.4 does not
- * merely lose digits but has no answer at all: a flat window, where its
- * subtraction lands either side of zero, and any window its ABSOLUTE epsilon
- * guard zeroes. Those are categorical divergences -- v0.6.4 returns exactly 0,
- * or a correlation outside [-1,1] -- and no numeric tolerance can express them.
- * They are precisely what #242 fixed, so v0.6.4 is not an oracle there.
- *
- * Two-pass on purpose: the test must not reuse either implementation to decide
- * whether to trust the oracle. */
-#define FUZZ_XY_MAX_KAPPA 1.0e5
-
-/* Shared core: kappa of one series over the windows [first..e], plus the
- * smallest sum-of-squared-deviations any window reaches (the quantity v0.6.4's
- * epsilon guard is applied to). Returns 0 when there is nothing to judge. */
-static double fuzz_series_condition(const double *v, int n, int period,
-                                    int first, int e, double *outMinSS)
+static double ref_get_double(const char *resp, const char *field)
 {
-    double maxAbs = 0.0, minVar = HUGE_VAL, minSS = HUGE_VAL;
-    int t, j;
-
-    if( outMinSS ) *outMinSS = 0.0;
-    if( period < 2 ) return 0.0;
-    if( first > e || first >= n ) return 0.0;
-
-    for( j = first - period + 1; j <= e && j < n; j++ )
-    {
-        double m = fabs(v[j]);
-        if( m > maxAbs ) maxAbs = m;
-    }
-
-    for( t = first; t <= e && t < n; t++ )
-    {
-        double sum = 0.0, mean, ss = 0.0;
-        for( j = t - period + 1; j <= t; j++ ) sum += v[j];
-        mean = sum / (double)period;
-        for( j = t - period + 1; j <= t; j++ ) { double d = v[j] - mean; ss += d * d; }
-        if( !(ss > 0.0) ) { if( outMinSS ) *outMinSS = 0.0; return HUGE_VAL; }
-        if( ss < minSS ) minSS = ss;
-        if( ss / (double)period < minVar ) minVar = ss / (double)period;
-    }
-    if( !(minVar > 0.0) || !(maxAbs > 0.0) ) return HUGE_VAL;
-    if( outMinSS ) *outMinSS = minSS;
-    return (maxAbs * maxAbs) / minVar;
+    int len;
+    const char *p = json_find_field(resp, field, &len);
+    return p ? strtod(p, NULL) : 0.0;
 }
 
-/* CORREL: v0.6.4 guards the PRODUCT of the two sums of squares against a fixed
- * TA_EPSILON, so the pair is what decides whether it returns a number at all. */
-/* v0.6.4 is not an oracle for the MFI cases it gets categorically wrong
- * (issue #244). Unlike the variance and CORREL/BETA carve-outs, this is not a
- * question of lost digits, so there is no kappa to threshold: v0.6.4 either
- * reports the index or it reports something that is not one.
- *
- *   1. Its `sum < 1.0` guard fires. Money flow is a price times a volume, so
- *      that literal lives in whatever unit the instrument happens to be quoted
- *      in; where it fires, v0.6.4 emits 0 for an index that is well defined.
- *   2. The window is empty -- no bar moved, or none carried volume -- so the
- *      true sums are 0/0. v0.6.4's running sums then hold nothing but the
- *      rounding residue they accumulated, of arbitrary sign, and it divides
- *      that by itself.
- *   3. Some window is one-sided: every bar that moved went the same way, so
- *      the true sum on the other side is exactly 0 and again what v0.6.4
- *      divides by is residue. This is what put its output above 100.
- *
- * Everything else IS compared, and at ZERO tolerance -- no manifest entry: over
- * the fuzz corpus all 3222 surviving case-slots are bit-identical to v0.6.4,
- * because neither the reseed nor the range clamp can fire on a case that got
- * past this predicate. Two-pass on purpose, like fuzz_variance_condition()
- * above: the test must not reuse the algorithm under test to decide whether to
- * trust the oracle. */
-static int fuzz_mfi_064_blind( const double *h, const double *l,
-                               const double *c, const double *v,
-                               int n, int period, int s, int e )
+/* One ref_* request with an index; 0 on a transport failure or an error answer. */
+static int ref_query(CodegenPipe *cp, char *req, char *resp, const char *method, int index)
 {
-    int t, j, first;
+    snprintf(req, JSON_BUF_SIZE, "{\"method\":\"%s\",\"params\":{\"index\":%d}}", method, index);
+    return codegen_pipe_call(cp, req, resp, JSON_BUF_SIZE) == TA_TEST_PASS
+           && !json_is_error(resp);
+}
 
-    if( period < 1 ) return 0;
-    first = (s > period) ? s : period;
-    if( first > e || first >= n ) return 0;
+/* Loads the member the serve was built from. Refuses a serve that is not the
+ * requested release, or whose tables do not fit. */
+static int ref_load(CodegenPipe *cp, char *req, char *resp, const char *version, RefMember *m)
+{
+    static const char *const modes[] = { "abs", "rel_in", "rel_out", "rel_out_infloor", "rel_out_floor1", "nan_to" };
+    char expectLib[32];
+    int i;
 
-    for( t = first; t <= e && t < n; t++ )
+    memset(m, 0, sizeof(*m));
+    if( !ref_query(cp, req, resp, "ref_info", 0) )
     {
-        double pos = 0.0, neg = 0.0, total;
-        for( j = t - period + 1; j <= t; j++ )
+        printf("FAILED: the serve answered no ref_info (%.160s)\n", resp);
+        return 0;
+    }
+    ref_get_string(resp, "version", m->version, sizeof(m->version));
+    ref_get_string(resp, "commit", m->commit, sizeof(m->commit));
+    ref_get_string(resp, "libVersion", m->libVersion, sizeof(m->libVersion));
+    m->nbFunctions = json_get_int(resp, "nbFunctions");
+    m->intFloor    = json_get_int(resp, "intFloor");
+    m->maTypeMax   = json_get_int(resp, "maTypeMax");
+    m->nbExcluded  = json_get_int(resp, "nbExcluded");
+    m->nbTol       = json_get_int(resp, "nbTol");
+    m->nbWaivers   = json_get_int(resp, "nbWaivers");
+    m->metastock   = json_get_int(resp, "metastock");
+
+    snprintf(expectLib, sizeof(expectLib), "%s", version);
+    for( i = 0; expectLib[i]; i++ ) if( expectLib[i] == '_' ) expectLib[i] = '.';
+    if( strcmp(m->version, version) != 0 || strcmp(m->libVersion, expectLib) != 0 )
+    {
+        printf("FAILED: asked for %s, the serve is member %s over libta-lib %s\n",
+               version, m->version, m->libVersion);
+        return 0;
+    }
+    if( m->nbExcluded < 0 || m->nbExcluded > REF_MAX_EXCLUDED
+        || m->nbTol < 0 || m->nbTol > REF_MAX_TOL
+        || m->nbWaivers < 0 || m->nbWaivers > REF_MAX_WAIVERS
+        || m->nbFunctions <= 0 )
+    {
+        printf("FAILED: member %s's tables exceed the driver's (%d excluded, %d rows, "
+               "%d waivers, %d functions)\n", version, m->nbExcluded, m->nbTol,
+               m->nbWaivers, m->nbFunctions);
+        return 0;
+    }
+    for( i = 0; i < m->nbExcluded; i++ )
+        if( !ref_query(cp, req, resp, "ref_excluded", i)
+            || !ref_get_string(resp, "name", m->excluded[i], sizeof(m->excluded[i])) )
+            return 0;
+    for( i = 0; i < m->nbTol; i++ )
+    {
+        char mode[24];
+        int k;
+        if( !ref_query(cp, req, resp, "ref_tol", i)
+            || !ref_get_string(resp, "func", m->tol[i].func, sizeof(m->tol[i].func))
+            || !ref_get_string(resp, "mode", mode, sizeof(mode)) )
+            return 0;
+        for( k = 0; k < (int)(sizeof(modes) / sizeof(modes[0])); k++ )
+            if( strcmp(mode, modes[k]) == 0 ) break;
+        if( k == (int)(sizeof(modes) / sizeof(modes[0])) )
         {
-            double tp  = (h[j]   + l[j]   + c[j])   / 3.0;
-            double tpp = (h[j-1] + l[j-1] + c[j-1]) / 3.0;
-            if     ( tp > tpp ) pos += tp * v[j];
-            else if( tp < tpp ) neg += tp * v[j];
+            printf("FAILED: member %s row %s has unknown mode '%s'\n", version, m->tol[i].func, mode);
+            return 0;
         }
-        total = pos + neg;
-        if( !(total > 0.0) )                return 1;   /* (2) empty window   */
-        if( total < 1.0 )                   return 1;   /* (1) v0.6.4's guard */
-        if( !(pos > 0.0) || !(neg > 0.0) )  return 1;   /* (3) one-sided      */
+        m->tol[i].mode = k;
+        m->tol[i].tol  = ref_get_double(resp, "tol");
+        m->tol[i].cap  = ref_get_double(resp, "cap");
     }
-    return 0;
-}
-
-
-/* KAMA, and the two functions that hand KAMA a series this predicate cannot
- * see (issue #253).
- *
- * KAMA's efficiency ratio is periodROC/sumROC1, and sumROC1 is a sliding sum of
- * |1-day changes| maintained by add-then-subtract. On a window that has gone
- * flat the true sum is zero but the accumulator holds residue, sized by the
- * largest change that ever passed through. v0.6.4 decides the 0/0 with an
- * absolute band on that accumulator, so its answer -- ratio 1 (fastest
- * adaptation) or ratio 0 (slowest) -- depends on which side of 1e-14 the
- * residue happened to land, and on the ZEROSUM shape it lands on both. The fix
- * answers it exactly by counting flat bars, so the two differ there and only
- * there.
- *
- * A case is not compared when any window KAMA evaluates is exactly flat, or
- * when the true sum is inside v0.6.4's band. Two-pass on purpose, like
- * fuzz_mfi_064_blind: the predicate must not re-run the algorithm under test.
- * The scan starts at the first bar with a full window rather than at the call's
- * startIdx, because a divergence at one bar is carried forward by prevKAMA. */
-static int fuzz_kama_064_blind( const double *x, int n, int period, int s, int e )
-{
-    int t, j;
-
-    (void)s;
-    if( period < 2 ) return 0;         /* period 1 is a copy of the input */
-    if( e >= n ) e = n - 1;
-
-    for( t = period; t <= e; t++ )
+    for( i = 0; i < m->nbWaivers; i++ )
     {
-        double sum = 0.0;
-        int flat = 1;
-        for( j = t - period + 1; j <= t; j++ )
-        {
-            double d = x[j] - x[j-1];
-            if( d != 0.0 ) flat = 0;
-            sum += fabs(d);
-        }
-        if( flat ) return 1;
-        if( sum < 1e-14 ) return 1;    /* v0.6.4's band, on the true sum */
+        if( !ref_query(cp, req, resp, "ref_waiver", i)
+            || !ref_get_string(resp, "id", m->waiver[i].id, sizeof(m->waiver[i].id)) )
+            return 0;
+        ref_get_string(resp, "why", m->waiver[i].why, sizeof(m->waiver[i].why));
+        m->waiver[i].maxFraction = ref_get_double(resp, "maxFraction");
     }
-    return 0;
+    return 1;
 }
 
-/* True when this parameter vector asks for KAMA smoothing. STOCH and STOCHF
- * then run KAMA over the Fast-K series, which is not an input and so cannot be
- * examined without re-running the library; those vectors are dropped whole.
- * MACDEXT can also smooth a derived series with KAMA and is deliberately left
- * compared -- it does not diverge on this corpus, and if it ever starts to,
- * this gate should say so rather than have been silenced in advance. */
-static int fuzz_vector_smooths_with_kama( const TA_FuncInfo *fi, const double *v )
+/* The row bounding `name`: its own, else the member's "*" row, else NULL. */
+static RefTol *ref_tol_for(RefMember *m, const char *name)
 {
-    unsigned int i;
-    for( i = 0; i < fi->nbOptInput && i < FUZZ_MAX_OPT; i++ )
+    RefTol *any = NULL;
+    for( int i = 0; i < m->nbTol; i++ )
     {
-        const TA_OptInputParameterInfo *oi;
-        TA_GetOptInputParameterInfo(fi->handle, i, &oi);
-        if( oi->type == TA_OptInput_IntegerList &&
-            oi->paramName && strstr(oi->paramName, "MAType") &&
-            (int)v[i] == (int)TA_MAType_KAMA )
-            return 1;
+        if( strcmp(m->tol[i].func, name) == 0 ) return &m->tol[i];
+        if( strcmp(m->tol[i].func, "*") == 0 ) any = &m->tol[i];
     }
+    return any;
+}
+
+static int ref_excludes(const RefMember *m, const char *name)
+{
+    for( int i = 0; i < m->nbExcluded; i++ )
+        if( strcmp(m->excluded[i], name) == 0 ) return 1;
     return 0;
-}
-
-/* ULTOSC (issue #253). Its three moving totals are sliding sums of true ranges,
- * so a window that has gone empty leaves them holding residue of arbitrary
- * sign, and v0.6.4 divides one residue by another: on the ZEROSUM shape it
- * returns -92.9 for an oscillator documented to run 0..100. The fix recognizes
- * an empty window by counting bars and contributes 0 for it.
- *
- * A case is not compared when any of the three windows is empty, or when its
- * true total is inside v0.6.4's band. Two-pass, and from the first full window
- * rather than the call's startIdx, for the same two reasons as above. */
-static int fuzz_ultosc_064_blind( const double *h, const double *l, const double *c,
-                                  int n, int p1, int p2, int p3, int s, int e )
-{
-    int per[3], k, t, j, longest;
-
-    (void)s;
-    per[0] = p1; per[1] = p2; per[2] = p3;
-    longest = p1 > p2 ? p1 : p2;
-    if( p3 > longest ) longest = p3;
-    if( longest < 1 || longest >= n ) return 0;
-    if( e >= n ) e = n - 1;
-
-    for( t = longest; t <= e; t++ )
-        for( k = 0; k < 3; k++ )
-        {
-            double total = 0.0;
-            if( per[k] < 1 ) continue;
-            for( j = t - per[k] + 1; j <= t; j++ )
-            {
-                double prevClose = c[j-1];
-                double trueLow   = ( l[j] < prevClose ) ? l[j] : prevClose;
-                double trueHigh  = ( h[j] > prevClose ) ? h[j] : prevClose;
-                total += trueHigh - trueLow;
-            }
-            if( total < 1e-14 ) return 1;
-        }
-    return 0;
-}
-
-static double fuzz_correl_condition(const double *x, const double *y,
-                                    int n, int period, int s, int e)
-{
-    double kx, ky, ssx = 0.0, ssy = 0.0;
-    int first = (s > period - 1) ? s : period - 1;
-
-    kx = fuzz_series_condition(x, n, period, first, e, &ssx);
-    if( kx == HUGE_VAL ) return HUGE_VAL;
-    ky = fuzz_series_condition(y, n, period, first, e, &ssy);
-    if( ky == HUGE_VAL ) return HUGE_VAL;
-    if( kx == 0.0 && ky == 0.0 ) return 0.0;
-    /* v0.6.4: if( !TA_IS_ZERO_OR_NEG(ssX*ssY) ) ... else 0.0 */
-    if( ssx * ssy < 1e-14 ) return HUGE_VAL;
-    return (kx > ky) ? kx : ky;
-}
-
-/* BETA: same, over the RETURNS (its regressor), with BETA's own zero-price
- * guard, and against its own absolute guard on n*S_xx - S_x*S_x. Both series
- * matter: the denominator cancels on x, the numerator on x and y alike. */
-static double fuzz_beta_condition(const double *p0, const double *p1,
-                                  int n, int period, int s, int e)
-{
-    static double rx[MAX_NB_TEST_ELEMENT], ry[MAX_NB_TEST_ELEMENT];
-    double kx, ky, ssx = 0.0, ssy = 0.0;
-    int first, j;
-
-    if( n > MAX_NB_TEST_ELEMENT || n < 2 ) return HUGE_VAL;
-    /* BETA's lookback is optInTimePeriod: the first output at bar t reads the
-     * `period` returns ending at t, and a return needs its predecessor. */
-    rx[0] = ry[0] = 0.0;
-    for( j = 1; j < n; j++ )
-    {
-        rx[j] = ( p0[j-1] > 1e-14 || p0[j-1] < -1e-14 )
-                ? ( p0[j] - p0[j-1] ) / p0[j-1] : 0.0;
-        ry[j] = ( p1[j-1] > 1e-14 || p1[j-1] < -1e-14 )
-                ? ( p1[j] - p1[j-1] ) / p1[j-1] : 0.0;
-    }
-    first = (s > period) ? s : period;
-    if( first > e || first >= n ) return 0.0;
-
-    kx = fuzz_series_condition(rx, n, period, first, e, &ssx);
-    if( kx == HUGE_VAL ) return HUGE_VAL;
-    ky = fuzz_series_condition(ry, n, period, first, e, &ssy);
-    if( ky == HUGE_VAL ) return HUGE_VAL;
-    if( kx == 0.0 && ky == 0.0 ) return 0.0;
-    /* v0.6.4: if( !TA_IS_ZERO(n*S_xx - S_x*S_x) ) ... else 0.0, and that
-     * quantity is exactly period * ssx. */
-    if( (double)period * ssx < 1e-14 ) return HUGE_VAL;
-    if( ky > kx ) kx = ky;
-
-    /* The NUMERATOR cancels on its own axis, and the denominator measure above
-     * is blind to it: a window where the two return series are uncorrelated has
-     * a perfectly well-conditioned S_xx and a slope that is pure residue --
-     * 1e-16 against a natural scale of order 1, with the two versions disagreeing
-     * on its SIGN. Judging that as a relative divergence is meaningless.
-     *
-     * The measure is the Cauchy-Schwarz ceiling over what survives, which is
-     * exactly 1/|correlation| on the window: 1 when the returns move together,
-     * unbounded as they decouple. So this reads "skip where the two series are
-     * essentially uncorrelated", and at the shared 1e5 threshold that is
-     * |r| < 1e-5. CORREL needs no such term -- its OUTPUT is r, so a window
-     * this measure would reject is one its own epsilon-guard check already has.
-     */
-    for( j = first; j <= e && j < n; j++ )
-    {
-        double mx = 0.0, my = 0.0, sxx = 0.0, syy = 0.0, sxy = 0.0, ceil_, kn;
-        int t;
-        for( t = j - period + 1; t <= j; t++ ) { mx += rx[t]; my += ry[t]; }
-        mx /= (double)period; my /= (double)period;
-        for( t = j - period + 1; t <= j; t++ )
-        {
-            double dx = rx[t] - mx, dy = ry[t] - my;
-            sxx += dx * dx; syy += dy * dy; sxy += dx * dy;
-        }
-        if( sxx <= 0.0 || syy <= 0.0 ) return HUGE_VAL;
-        ceil_ = sqrt( sxx * syy );
-        if( !(fabs(sxy) > 0.0) ) return HUGE_VAL;
-        kn = ceil_ / fabs(sxy);
-        if( kn > kx ) kx = kn;
-    }
-    return kx;
 }
 
 /* Returns 0 if a REAL divergence, 1 if benign (+0.0 vs -0.0), 2 if tolerated
- * within the latest->0.6.4 manifest bound. Prints detail, capped per func.
- * inScale = max |primary input| over the case (for TOL_REL_IN entries). */
+ * by a member row, 3 if a kernel-batch function within fuzz_vmath_near of the
+ * release's libm. Prints detail, capped per func. inScale = max |close| over
+ * the case (TOL_REL_IN, TOL_REL_OUT_INFLOOR). */
 static int fuzz_classify_and_report(FuzzContext *ctx, const TA_FuncInfo *fi,
                                     CodegenRangeTestParam *p, int shape, int seed, int n,
-                                    int s, int e, const double *optVals, double inScale,
+                                    int s, int e, const double *optVals, int unst, double inScale,
                                     int curRc, int curBeg, int curNb,
                                     int refRc, int refBeg, int refNb)
 {
+    const char *ver = ctx->m->libVersion;
     int report = (ctx->reportedThisFunc < 3);
     if( curRc != refRc || curBeg != refBeg || curNb != refNb )
     {
         if( report )
         {
             ctx->reportedThisFunc++;
-            printf("  MISMATCH TA_%s shape=%d seed=%d n=%d range=[%d,%d]: "
-                   "rc %d/%d begIdx %d/%d nbElem %d/%d (current/v0.6.4)\n",
-                   fi->name, shape, seed, n, s, e, curRc, refRc, curBeg, refBeg, curNb, refNb);
+            printf("  MISMATCH TA_%s%s shape=%d seed=%d n=%d range=[%d,%d] unst=%d: "
+                   "rc %d/%d begIdx %d/%d nbElem %d/%d (current/%s)\n",
+                   fi->name, g_fuzzMetastock ? " [FIRST_BAR_SEED vs MetaStock]" : "",
+                   shape, seed, n, s, e, unst, curRc, refRc, curBeg, refBeg, curNb, refNb, ver);
         }
         return 0;
     }
 
     /* Values differ: re-issue with full_output to inspect elements. */
-    fuzz_build_request(ctx->reqBuf, fi, s, e, shape, seed, n, optVals, 1);
-    if( !fuzz_call(ctx) )
-        return 0;   /* treat as real; the pipe failure is also counted */
+    fuzz_build_request(ctx->reqBuf, fi, s, e, shape, seed, n, optVals, 1, unst);
+    if( !fuzz_call(ctx) || json_is_error(ctx->respBuf) )
+        return 0;   /* treat as real; a pipe failure is also counted */
 
-    int realDiff = 0, benignDiff = 0, tolDiff = 0, fmaDiff = 0;
-    int tolMode = 0; double tolVal = 0.0, tolCap = 0.0;
-    const void *tolEntry = fuzz_064_tol_lookup(fi->name, &tolMode, &tolVal, &tolCap);
-    /* TOL_REL_IN bound is data-scaled (optionally capped); TOL_ABS is fixed. */
-    double tolBound = 0.0;
-    if( tolEntry )
+    int realDiff = 0, benignDiff = 0, tolDiff = 0, vmathDiff = 0;
+    int vm = codegen_call_needs_vmath_tol(NULL, fi->name);
+    RefTol *row = ref_tol_for(ctx->m, fi->name);
+    double inBound = 0.0;
+    if( row && row->mode == TOL_REL_IN )
     {
-        if( tolMode == TOL_REL_IN )
-        {
-            tolBound = tolVal * inScale;
-            if( tolCap > 0.0 && tolBound > tolCap ) tolBound = tolCap;
-        }
-        else tolBound = tolVal;
+        inBound = row->tol * inScale;
+        if( row->cap > 0.0 && inBound > row->cap ) inBound = row->cap;
     }
     int firstO = -1, firstJ = -1;
     for( unsigned int o = 0; o < fi->nbOutput && o < MAX_OUTPUTS; o++ )
@@ -5856,91 +7020,78 @@ static int fuzz_classify_and_report(FuzzContext *ctx, const TA_FuncInfo *fi,
         codegen_output_field(field, sizeof(field), p->outputIsInteger, o);
         if( p->outputIsInteger[o] )
         {
-            json_get_int_array(ctx->respBuf, field, g_fz064Int[o], MAX_NB_TEST_ELEMENT);
+            json_get_int_array(ctx->respBuf, field, g_fzRefInt[o], MAX_NB_TEST_ELEMENT);
             for( int j = 0; j < curNb; j++ )
-                if( p->outIntBufs[o][j] != g_fz064Int[o][j] )
+                if( p->outIntBufs[o][j] != g_fzRefInt[o][j] )
                 { realDiff = 1; if( firstO < 0 ) { firstO = (int)o; firstJ = j; } }
+            continue;
         }
-        else
+        json_get_double_array(ctx->respBuf, field, g_fzRefReal[o], MAX_NB_TEST_ELEMENT);
+        for( int j = 0; j < curNb; j++ )
         {
-            json_get_double_array(ctx->respBuf, field, g_fz064Real[o], MAX_NB_TEST_ELEMENT);
-            for( int j = 0; j < curNb; j++ )
+            double a = p->outRealBufs[o][j], b = g_fzRefReal[o][j];
+            if( memcmp(&a, &b, sizeof(double)) == 0 ) continue;
+            /* Ahead of every row and of the signed-zero test: no member bound
+             * may stand in for this one. Not a row itself, and not floored: it
+             * absorbs nothing on a build without the kernel, or against a
+             * release that has it. */
+            if( vm )
             {
-                double a = p->outRealBufs[o][j], b = g_fz064Real[o][j];
-                if( memcmp(&a, &b, sizeof(double)) == 0 ) continue;
-                /* NaN-to-neutral manifest case (#112): 0.6.4's successful call
-                 * emitted NaN (an unguarded x/0); the fix substitutes a defined
-                 * neutral value. Tolerate ONLY when 0.6.4 is NaN AND current is
-                 * exactly the authorized value; any other diff is real. (b != b
-                 * is true only for NaN — catches -nan too.) */
-                if( tolEntry && tolMode == TOL_NAN_TO )
-                {
-                    if( (b != b) && a == tolVal ) tolDiff = 1;
-                    else { realDiff = 1; if( firstO < 0 ) { firstO = (int)o; firstJ = j; } }
-                    continue;
-                }
-                double d = a - b; if( d < 0 ) d = -d;
-                /* TOL_REL_OUT is output-relative, so its bound is per element and
-                 * cannot be precomputed like the others. */
-                double outBound = tolBound;
-                if( tolEntry && tolMode == TOL_REL_OUT )
-                {
-                    double m = fabs(a) > fabs(b) ? fabs(a) : fabs(b);
-                    outBound = tolVal * m;
-                }
-                if( a == b ) benignDiff = 1;        /* numerically equal => signed zero */
-                else if( tolEntry && d <= outBound )
-                {
-                    tolDiff = 1;                    /* within manifest bound */
-                    if( tolMode == TOL_REL_OUT )
-                    {
-                        double m = fabs(a) > fabs(b) ? fabs(a) : fabs(b);
-                        if( m > 0.0 ) fuzz_064_tol_record(tolEntry, d / m);
-                    }
-                    else if( tolMode == TOL_REL_IN )
-                    {
-                        if( inScale > 0.0 ) fuzz_064_tol_record(tolEntry, d / inScale);
-                    }
-                    else fuzz_064_tol_record(tolEntry, d);
-                }
-#if FMA_TRANSITION_TOLERANCE
-                /* One-time FMA re-baseline: within the 1e-9 relative contract,
-                 * output-relative (`1e-9 × max(|current|, |v0.6.4|)`). The
-                 * input-scale floor is applied ONLY to the functions that
-                 * difference two large near-equal quantities (see
-                 * fma_needs_input_scale): near the difference's zero-crossing the
-                 * FMA drift is a ULP of the ~price-scale operands yet unbounded
-                 * relative to the near-zero output, so output-relative is
-                 * ill-posed there. Everyone else stays tight output-relative — a
-                 * blanket inScale floor would over-loosen bounded oscillators at
-                 * extreme input magnitude (HT_SINE ∈ [-1,1] would get a ~2.0
-                 * bound on FUZZ_EXTREME's close≈2e9, masking real divergence).
-                 * Tracked separately so a >bound regression still fails. */
-                else if( !tolEntry )
-                {
-                    double m = fabs(a) > fabs(b) ? fabs(a) : fabs(b);
-                    if( fma_needs_input_scale(fi->name) && inScale > m ) m = inScale;
-                    if( m > 0.0 && d <= FMA_TRANSITION_REL * m )
-                    {
-                        fmaDiff = 1;
-                        if( d / m > ctx->maxFmaRel ) ctx->maxFmaRel = d / m;
-                    }
-                    else { realDiff = 1; if( firstO < 0 ) { firstO = (int)o; firstJ = j; } }
-                }
-#endif
+                if( fuzz_vmath_near(a, b) ) vmathDiff = 1;
                 else { realDiff = 1; if( firstO < 0 ) { firstO = (int)o; firstJ = j; } }
+                continue;
             }
+            /* Before the signed-zero test: tolerated ONLY when the release is NaN
+             * (b != b catches -nan too) AND current is exactly the row's value. */
+            if( row && row->mode == TOL_NAN_TO )
+            {
+                if( (b != b) && a == row->tol ) tolDiff = 1;
+                else { realDiff = 1; if( firstO < 0 ) { firstO = (int)o; firstJ = j; } }
+                continue;
+            }
+            if( a == b ) { benignDiff = 1; continue; }   /* numerically equal => signed zero */
+            /* A relative bound grows with |a| and |b|: at an infinity it accepts
+             * anything, so a non-finite difference is never tolerated. */
+            if( !isfinite(a) || !isfinite(b) )
+            { realDiff = 1; if( firstO < 0 ) { firstO = (int)o; firstJ = j; } continue; }
+
+            double d = fabs(a - b), bound = 0.0, unit = 1.0;
+            double mag = fabs(a) > fabs(b) ? fabs(a) : fabs(b);
+            if( row ) switch( row->mode )
+            {
+            case TOL_ABS:     bound = row->tol; break;
+            case TOL_REL_IN:  bound = inBound; unit = inScale; break;
+            case TOL_REL_OUT: bound = row->tol * mag; unit = mag; break;
+            case TOL_REL_OUT_INFLOOR:
+                if( inScale > mag ) mag = inScale;
+                bound = row->tol * mag; unit = mag; break;
+            case TOL_REL_OUT_FLOOR1:
+                if( mag < 1.0 ) mag = 1.0;
+                bound = row->tol * mag; unit = mag; break;
+            }
+            if( row && unit > 0.0 && d <= bound )
+            {
+                tolDiff = 1;
+                if( d / unit > row->maxSeen ) row->maxSeen = d / unit;
+            }
+            else { realDiff = 1; if( firstO < 0 ) { firstO = (int)o; firstJ = j; } }
         }
     }
 
-    if( !realDiff && (benignDiff || tolDiff || fmaDiff) )
-        return tolDiff ? 2 : (fmaDiff ? 3 : 1);   /* 2 = manifest, 3 = FMA re-baseline, 1 = signed-zero */
+    if( !realDiff && vmathDiff )
+        return 3;
+    if( !realDiff && (benignDiff || tolDiff) )
+    {
+        if( tolDiff ) { row->cases++; row->funcCases++; }
+        return tolDiff ? 2 : 1;
+    }
 
     if( report )
     {
         ctx->reportedThisFunc++;
-        printf("  MISMATCH TA_%s shape=%d seed=%d n=%d range=[%d,%d]  params:",
-               fi->name, shape, seed, n, s, e);
+        printf("  MISMATCH TA_%s%s shape=%d seed=%d n=%d range=[%d,%d] unst=%d  params:",
+               fi->name, g_fuzzMetastock ? " [FIRST_BAR_SEED vs MetaStock]" : "",
+               shape, seed, n, s, e, unst);
         for( unsigned int i = 0; i < fi->nbOptInput; i++ )
         {
             const TA_OptInputParameterInfo *oi;
@@ -5950,23 +7101,66 @@ static int fuzz_classify_and_report(FuzzContext *ctx, const TA_FuncInfo *fi,
         if( !realDiff )
             printf("\n    hash differs but elements match (nbElem %d) — investigate\n", curNb);
         else if( p->outputIsInteger[firstO] )
-            printf("\n    out%d[%d]: current=%d  v0.6.4=%d\n",
-                   firstO, firstJ, p->outIntBufs[firstO][firstJ], g_fz064Int[firstO][firstJ]);
+            printf("\n    out%d[%d]: current=%d  %s=%d\n",
+                   firstO, firstJ, p->outIntBufs[firstO][firstJ], ver, g_fzRefInt[firstO][firstJ]);
         else
-            printf("\n    out%d[%d]: current=%.17g (%a)  v0.6.4=%.17g (%a)\n",
+            printf("\n    out%d[%d]: current=%.17g (%a)  %s=%.17g (%a)\n",
                    firstO, firstJ, p->outRealBufs[firstO][firstJ], p->outRealBufs[firstO][firstJ],
-                   g_fz064Real[firstO][firstJ], g_fz064Real[firstO][firstJ]);
+                   ver, g_fzRefReal[firstO][firstJ], g_fzRefReal[firstO][firstJ]);
     }
     return 0;
+}
+
+static void fuzz_print_bound(const RefTol *r)
+{
+    switch( r->mode )
+    {
+    case TOL_ABS:             printf("%g", r->tol); break;
+    case TOL_REL_IN:          printf("%g * max|input|%s", r->tol, r->cap > 0.0 ? " (capped)" : ""); break;
+    case TOL_REL_OUT:         printf("%g relative", r->tol); break;
+    case TOL_REL_OUT_INFLOOR: printf("%g relative, floored at max|input|", r->tol); break;
+    case TOL_REL_OUT_FLOOR1:  printf("%g relative, floored at 1", r->tol); break;
+    case TOL_NAN_TO:          printf("NaN -> %g", r->tol); break;
+    }
+}
+
+/* A member whose release had TA_COMPATIBILITY_METASTOCK (ref_info's
+ * "metastock") is the oracle for TA_EMAVariation_FIRST_BAR_SEED on these:
+ * each case is run again with the serve switched to MetaStock and the current
+ * library to FIRST_BAR_SEED, under the member's own rows and waivers. */
+static const char *const REF_MS_ORACLE[] = {
+    "EMA", "DEMA", "TEMA", "TRIX", "MACD", "MACDFIX", "MA", "MAVP", "MACDEXT",
+    "APO", "PPO", "BBANDS", "STOCH", "STOCHF"
+};
+/* Moved by the release's MetaStock mode and not by FIRST_BAR_SEED. Run in the
+ * same pass, and each must still diverge: one that matches has lost its
+ * reason and belongs in REF_MS_ORACLE or nowhere. */
+static const struct { const char *func; const char *why; } REF_MS_EXCLUDED[] = {
+    { "RSI", "its MetaStock variant (one bar shorter, seeded on the first change) was removed by #388 and stays removed" },
+    { "CMO", "the same MetaStock variant as RSI, removed by #388" },
+};
+#define REF_MS_NB_ORACLE   ((int)(sizeof(REF_MS_ORACLE)/sizeof(REF_MS_ORACLE[0])))
+#define REF_MS_NB_EXCLUDED ((int)(sizeof(REF_MS_EXCLUDED)/sizeof(REF_MS_EXCLUDED[0])))
+
+static int ref_ms_index(const char *name, int *excluded)
+{
+    int i;
+    for( i = 0; i < REF_MS_NB_ORACLE; i++ )
+        if( strcmp(REF_MS_ORACLE[i], name) == 0 ) { *excluded = 0; return i; }
+    for( i = 0; i < REF_MS_NB_EXCLUDED; i++ )
+        if( strcmp(REF_MS_EXCLUDED[i].func, name) == 0 ) { *excluded = 1; return i; }
+    return -1;
 }
 
 static void fuzz_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
 {
     FuzzContext *ctx = (FuzzContext *)opaqueData;
+    RefMember *m = ctx->m;
     unsigned int i;
+    int w;
 
     if( ctx->error != TA_TEST_PASS ) return;
-    if( !codegen_matches_filter(ctx->functionFilter, funcInfo->name) ) return;
+    if( !filterMatchesName(ctx->functionFilter, funcInfo->name) ) return;
 
     /* Overflowing the cap must FAIL, not skip. A silent return here would drop
      * the function from the differential entirely — no message, no counter — so
@@ -5983,49 +7177,12 @@ static void fuzz_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         return;
     }
 
-    /* Subset tolerance is 0.6.4-only: skip functions added after 0.6.4. */
-    if( ctx->funcList )
     {
         char needle[80];
         snprintf(needle, sizeof(needle), "\"TA_%s\"", funcInfo->name);
-        if( !strstr(ctx->funcList, needle) ) { ctx->funcsSkipped++; return; }
+        if( !strstr(ctx->funcList, needle) ) { ctx->funcsAbsent++; return; }
     }
-
-    /* STOCHRSI intentionally diverges from 0.6.4 (issue #107): its internal
-     * STOCHF now guards the divide with TA_IS_ZERO where 0.6.4 divided a sub-
-     * epsilon flat-RSI-window residue into full-scale [0,100] noise. That makes
-     * 0.6.4 the wrong oracle for STOCHRSI, so it is excluded from the differential
-     * fuzz; the new behaviour is pinned by hardcoded tests in test_stoch.c.
-     * (STOCH/STOCHF on raw OHLC do NOT diverge and stay strictly compared.) */
-    if( strcmp(funcInfo->name, "STOCHRSI") == 0 ) { ctx->stochRsiSkipped++; return; }
-
-
-    /* VAR/STDDEV/BBANDS intentionally diverge from 0.6.4 (issue #118): their
-     * variance moved from the catastrophically-cancelling E[x^2]-mean^2 to a
-     * cancellation-free shifted-data form, so on ILL-CONDITIONED windows 0.6.4
-     * (which collapsed - SourceForge bug 90) is the wrong oracle. Those cases are
-     * skipped per-case below, gated on fuzz_variance_condition(); every
-     * well-conditioned case IS compared, at the manifest's output-relative bound.
-     * The new behaviour is additionally pinned by test_stddev.c and the BBANDS
-     * stable-variance test, stays bitwise cross-language (--xlang-hash) and
-     * batch==stream (stream_verify). */
-    int isVarianceFunc = ( strcmp(funcInfo->name, "VAR") == 0 ||
-                           strcmp(funcInfo->name, "STDDEV") == 0 ||
-                           strcmp(funcInfo->name, "BBANDS") == 0 );
-
-    /* CORREL/BETA intentionally diverge from 0.6.4 (issue #242), for the same
-     * reason and by the same remedy as #118 above: their sums moved off the
-     * cancelling one-pass form onto shifted data with a reseed, and their fixed
-     * TA_EPSILON guards became scale-relative. On an ILL-CONDITIONED window
-     * 0.6.4 does not merely round differently -- it returned exactly 0, or a
-     * correlation outside [-1,1] -- so it is the wrong oracle there. Skipped
-     * per-case below on fuzz_correl_condition()/fuzz_beta_condition(); every
-     * better-conditioned case IS compared, at the manifest's output-relative
-     * bound. The new behaviour is pinned by test_correl.c / test_beta.c against
-     * oracles sharing no code with either version, stays bitwise cross-language
-     * (--xlang-hash) and batch==stream (stream_verify). */
-    int isCorrelFunc = ( strcmp(funcInfo->name, "CORREL") == 0 );
-    int isBetaFunc   = ( strcmp(funcInfo->name, "BETA")   == 0 );
+    if( ref_excludes(m, funcInfo->name) ) { ctx->funcsExcluded++; return; }
 
     for( i = 0; i < funcInfo->nbInput; i++ )
     {
@@ -6052,15 +7209,16 @@ static void fuzz_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
 
     double vec[FUZZ_MAX_VEC][FUZZ_MAX_OPT];
     int vecOverflow = 0;
-    /* frozenOracle=1: no contract candidates — the 0.6.4 oracle certifies numbers,
-     * not the parameter contract. NULL kind: nothing to flag. */
-    int nvec = fuzz_build_vectors(funcInfo, vec, &vecOverflow, 1, NULL);
+    /* No contract candidates: a release certifies numbers, not the current
+     * parameter contract. */
+    int nvec = fuzz_build_vectors(funcInfo, vec, &vecOverflow, 1,
+                                  m->intFloor, m->maTypeMax, NULL);
     if( vecOverflow > 0 )
     {
         printf("FUZZ VECTOR OVERFLOW [TA_%s]: %d parameter value(s) dropped by "
-               "the FUZZ_MAX_VEC/FUZZ_MAX_CAND caps — they would go uncompared vs 0.6.4\n",
-               funcInfo->name, vecOverflow);
-        ctx->failures++;   /* run fails: failures != 0 (see the 064 exit check) */
+               "the FUZZ_MAX_VEC/FUZZ_MAX_CAND caps — they would go uncompared vs %s\n",
+               funcInfo->name, vecOverflow, m->libVersion);
+        ctx->failures++;
         TA_ParamHolderFree(paramHolder);
         return;
     }
@@ -6070,26 +7228,49 @@ static void fuzz_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     ctx->reportedThisFunc = 0;
     long long failBefore = ctx->failures;
     long long benignBefore = ctx->benign;
-    long long cciTolBefore = ctx->cciTol;
-    long long fmaTolBefore = ctx->fmaTol;
+    long long vmathBefore = ctx->vmath;
+    long long cases = 0, compared = 0, unstCompared = 0, unstMoved = 0;
+    long long fullWithOutput = 0, clampWithOutput = 0, largeWithOutput = 0;
+    TA_FuncUnstId unstIds[TA_MAX_SWEPT_UNST];
+    int nbUnstIds = (funcInfo->flags & TA_FUNC_FLG_UNST_PER)
+                    ? get_unst_ids(funcInfo->name, unstIds, TA_MAX_SWEPT_UNST) : 0;
+    int hasIntRange = 0;
+    for( i = 0; i < (unsigned int)m->nbTol; i++ ) m->tol[i].funcCases = 0;
+    for( w = 0; w < m->nbWaivers; w++ ) m->waiver[w].funcCases = 0;
+    for( i = 0; i < funcInfo->nbOptInput; i++ )
+    {
+        const TA_OptInputParameterInfo *oi;
+        TA_GetOptInputParameterInfo(funcInfo->handle, i, &oi);
+        if( oi->type == TA_OptInput_IntegerRange ) hasIntRange = 1;
+    }
 
+    /* The second pass repeats every case at a non-zero unstable period; on a
+     * MetaStock member, an oracle or excluded function repeats both under it. */
+    int msExcluded = 0;
+    int msIdx = m->metastock ? ref_ms_index(funcInfo->name, &msExcluded) : -1;
+    int nbBase = nbUnstIds > 0 ? 2 : 1;
+    long long msCompared = 0, msMoved = 0, msDiverged = 0;
+    for( int pass = 0; pass < nbBase * (msIdx >= 0 ? 2 : 1); pass++ )
     for( int shape = 0; shape < FUZZ_NSHAPES; shape++ )
     for( int si = 0; si < (int)(sizeof(seeds)/sizeof(seeds[0])); si++ )
     for( int zi = 0; zi < (int)(sizeof(sizes)/sizeof(sizes[0])); zi++ )
     {
+        int unstPass = pass % nbBase, msPass = pass >= nbBase;
+        int unst = unstPass ? FUZZ_REF_UNST : 0;
         int n = sizes[zi]; if( n > FUZZ_MAXN ) n = FUZZ_MAXN;
         fuzz_gen(shape, seeds[si], n,
                  g_fzBuf[0], g_fzBuf[1], g_fzBuf[2], g_fzBuf[3], g_fzBuf[4], g_fzBuf[5]);
         hist.nbBars = (unsigned int)n;
         p.nbBars = n;
-        /* Data scale for the manifest's TOL_REL_IN bound (max |close|; close is
-         * the single real input the LINEARREG family reads). Floored at 1. */
+        /* Data scale for the input-relative rows (max |close|; close is the
+         * first real input). Floored at 1. */
         double inScale = 1.0;
         for( int z = 0; z < n; z++ )
             if( fabs(g_fzBuf[3][z]) > inScale ) inScale = fabs(g_fzBuf[3][z]);
 
         for( int k = 0; k < nvec; k++ )
         {
+            int large = 0;
             for( i = 0; i < funcInfo->nbOptInput && i < FUZZ_MAX_OPT; i++ )
             {
                 const TA_OptInputParameterInfo *oi;
@@ -6098,12 +7279,25 @@ static void fuzz_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                     TA_SetOptInputParamReal(paramHolder, i, vec[k][i]);
                 else
                     TA_SetOptInputParamInteger(paramHolder, i, (int)vec[k][i]);
+                if( oi->type == TA_OptInput_IntegerRange
+                    && vec[k][i] >= oi->defaultValue + FUZZ_LARGE_OFFSET )
+                    large = 1;
             }
 
-            /* subranges: full, plus two deterministic random windows */
+            /* The lookback at unstable 0, and at this pass's period: the clamp
+             * ranges sit on the latter, and the release must report it too. */
+            TA_Integer lb0 = 0, lb = 0;
+            TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+            TA_GetLookback(paramHolder, &lb0);
+            for( int u = 0; u < nbUnstIds; u++ )
+                TA_SetUnstablePeriod(unstIds[u], (unsigned int)unst);
+            TA_GetLookback(paramHolder, &lb);
+
+            /* subranges: full, two deterministic random windows, then startIdx
+             * just below, at and just above the lookback clamp */
             unsigned long long rs = 0xF0F0ULL ^ ((unsigned long long)shape<<8)
                                     ^ ((unsigned long long)seeds[si]<<16) ^ ((unsigned long long)k<<24);
-            int ranges[3][2];
+            int ranges[6][2], nr = 3;
             ranges[0][0] = 0; ranges[0][1] = n - 1;
             for( int rr = 1; rr < 3; rr++ )
             {
@@ -6114,82 +7308,49 @@ static void fuzz_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                 if( rsE < rsS ) rsE = rsS;
                 ranges[rr][0] = rsS; ranges[rr][1] = rsE;
             }
+            for( int c = -1; c <= 1; c++ )
+                if( lb + c >= 1 && lb + c <= n - 1 )
+                { ranges[nr][0] = (int)lb + c; ranges[nr][1] = n - 1; nr++; }
 
-            for( int ri = 0; ri < 3; ri++ )
+            for( int ri = 0; ri < nr; ri++ )
             {
                 int s = ranges[ri][0], e = ranges[ri][1];
                 TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+                for( int u = 0; u < nbUnstIds; u++ )
+                    TA_SetUnstablePeriod(unstIds[u], (unsigned int)unst);
 
-                /* #98 fixes diverge from 0.6.4 only on their trigger cases:
-                 * TRIX/NATR startIdx > lookback; NATR also when a close in
-                 * the output range is zero (old code wrote outReal[0]). */
-                if( strcmp(funcInfo->name, "TRIX") == 0 ||
-                    strcmp(funcInfo->name, "NATR") == 0 )
+                g_fuzzMetastock = msPass;
+                fuzz_build_request(ctx->reqBuf, funcInfo, s, e, shape, seeds[si], n, vec[k], 0, unst);
+                if( !fuzz_call(ctx) ) { g_fuzzMetastock = 0; if( ctx->error != TA_TEST_PASS ) return; continue; }
+                cases++;
+                int len;
+                if( json_find_field(ctx->respBuf, "waived", &len) )
                 {
-                    TA_Integer lb98 = 0;
-                    int skip98 = 0;
-                    if( TA_GetLookback(paramHolder, &lb98) == TA_SUCCESS )
+                    w = json_get_int(ctx->respBuf, "waived");
+                    if( w < 0 || w >= m->nbWaivers )
                     {
-                        if( s > lb98 )
-                            skip98 = 1;
-                        else if( strcmp(funcInfo->name, "NATR") == 0 )
-                        {
-                            for( int z = (s > lb98 ? s : lb98); z <= e; z++ )
-                                if( g_fzBuf[3][z] < 0.00000001 &&
-                                    g_fzBuf[3][z] > -0.00000001 )
-                                { skip98 = 1; break; }
-                        }
+                        printf("  BAD WAIVER TA_%s: the serve answered waiver %d of %d\n",
+                               funcInfo->name, w, m->nbWaivers);
+                        ctx->failures++;
+                        continue;
                     }
-                    if( skip98 ) { ctx->skipped98++; continue; }
+                    m->waiver[w].cases++;
+                    m->waiver[w].funcCases++;
+                    ctx->waived++;
+                    continue;
                 }
-
-                /* #118: compare against 0.6.4 only where its cancelling variance
-                 * form still has significant digits. optInTimePeriod is opt 0 for
-                 * all three; the primary input is close (g_fzBuf[3]). */
-                if( isVarianceFunc )
+                if( json_is_error(ctx->respBuf) )
                 {
-                    double kappa = fuzz_variance_condition( g_fzBuf[3], n, (int)vec[k][0], s, e );
-                    if( kappa > FUZZ_VAR_MAX_KAPPA ) { ctx->varianceSkipped++; continue; }
+                    printf("  SERVE ERROR TA_%s shape=%d seed=%d n=%d range=[%d,%d] unst=%d: %.160s\n",
+                           funcInfo->name, shape, seeds[si], n, s, e, unst, ctx->respBuf);
+                    ctx->failures++;
+                    continue;
                 }
-
-                /* #242: the same carve-out over two series. Both take
-                 * (inReal0, inReal1) = (close, volume) per setup_inputs, and
-                 * optInTimePeriod is opt 0 for both. */
-                if( isCorrelFunc || isBetaFunc )
-                {
-                    double kappa = isCorrelFunc
-                        ? fuzz_correl_condition( g_fzBuf[3], g_fzBuf[4], n, (int)vec[k][0], s, e )
-                        : fuzz_beta_condition  ( g_fzBuf[3], g_fzBuf[4], n, (int)vec[k][0], s, e );
-                    if( kappa > FUZZ_XY_MAX_KAPPA ) { ctx->xySkipped++; continue; }
-                }
-
-                /* #244: skip only the cases v0.6.4 reports wrongly; the rest
-                 * stay bit-exact. g_fzBuf is O,H,L,C,V,OI and optInTimePeriod
-                 * is opt 0. */
-                if( strcmp(funcInfo->name, "MFI") == 0 &&
-                    fuzz_mfi_064_blind( g_fzBuf[1], g_fzBuf[2], g_fzBuf[3], g_fzBuf[4],
-                                        n, (int)vec[k][0], s, e ) )
-                { ctx->mfiSkipped++; continue; }
-
-                /* #253: the same shape -- v0.6.4 divides accumulator residue on
-                 * a window that has emptied, and reports whatever the residue
-                 * happened to be. Skip only those windows; everything else stays
-                 * bit-exact. optInTimePeriod is opt 0 for KAMA, and ULTOSC's
-                 * three periods are opts 0,1,2. */
-                if( strcmp(funcInfo->name, "KAMA") == 0 &&
-                    fuzz_kama_064_blind( g_fzBuf[3], n, (int)vec[k][0], s, e ) )
-                { ctx->kamaSkipped++; continue; }
-
-                if( ( strcmp(funcInfo->name, "STOCH") == 0 ||
-                      strcmp(funcInfo->name, "STOCHF") == 0 ) &&
-                    fuzz_vector_smooths_with_kama( funcInfo, vec[k] ) )
-                { ctx->kamaSkipped++; continue; }
-
-                if( strcmp(funcInfo->name, "ULTOSC") == 0 &&
-                    fuzz_ultosc_064_blind( g_fzBuf[1], g_fzBuf[2], g_fzBuf[3], n,
-                                           (int)vec[k][0], (int)vec[k][1], (int)vec[k][2],
-                                           s, e ) )
-                { ctx->ultoscSkipped++; continue; }
+                int refRc  = json_get_int(ctx->respBuf, "retCode");
+                int refBeg = json_get_int(ctx->respBuf, "outBegIdx");
+                int refNb  = json_get_int(ctx->respBuf, "outNBElement");
+                int refLb  = json_get_int(ctx->respBuf, "lookback");
+                unsigned long long refHash = fuzz_parse_hash(ctx->respBuf);
 
                 TA_Integer curBeg = 0, curNb = 0;
                 for( unsigned int o = 0; o < funcInfo->nbOutput; o++ )
@@ -6199,18 +7360,48 @@ static void fuzz_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                     else
                         TA_SetOutputParamRealPtr(paramHolder, o, p.outRealBufs[o]);
                 }
+                unsigned long long smaHash = 0;
+                if( msPass )
+                {
+                    TA_RetCode smaRc = TA_CallFunc(paramHolder, s, e, &curBeg, &curNb);
+                    smaHash = fuzz_hash_local(&p, (smaRc == TA_SUCCESS) ? curNb : 0);
+                    TA_SetEMAVariation(TA_EMAVariation_FIRST_BAR_SEED);
+                }
                 TA_RetCode curRc = TA_CallFunc(paramHolder, s, e, &curBeg, &curNb);
+                TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
                 unsigned long long curHash =
                     fuzz_hash_local(&p, (curRc == TA_SUCCESS) ? curNb : 0);
 
-                fuzz_build_request(ctx->reqBuf, funcInfo, s, e, shape, seeds[si], n, vec[k], 0);
-                if( !fuzz_call(ctx) ) { if( ctx->error != TA_TEST_PASS ) return; continue; }
-                int refRc  = json_get_int(ctx->respBuf, "retCode");
-                int refBeg = json_get_int(ctx->respBuf, "outBegIdx");
-                int refNb  = json_get_int(ctx->respBuf, "outNBElement");
-                unsigned long long refHash = fuzz_parse_hash(ctx->respBuf);
+                if( msPass && msExcluded )
+                {
+                    /* Their MetaStock variant is one bar shorter: a range that
+                     * differs is the divergence, not the rounding the rows hold. */
+                    if( (int)curRc != refRc
+                        || (curRc == TA_SUCCESS && (curBeg != refBeg || curNb != refNb)) )
+                        msDiverged++;
+                    g_fuzzMetastock = 0;
+                    continue;
+                }
+                if( msPass )
+                {
+                    msCompared++;
+                    ctx->msCases++;
+                    if( curRc == TA_SUCCESS && curNb > 0 && curHash != smaHash ) msMoved++;
+                }
 
                 ctx->comparisons++;
+                compared++;
+                if( unstPass )
+                {
+                    unstCompared++;
+                    if( refLb > lb0 ) unstMoved++;
+                }
+                if( refRc == TA_SUCCESS && refNb > 0 )
+                {
+                    if( ri == 0 ) fullWithOutput++;
+                    if( ri >= 3 ) clampWithOutput++;
+                    if( large )   largeWithOutput++;
+                }
                 int mismatch = 0;
                 if( (int)curRc != refRc ) mismatch = 1;
                 else if( curRc == TA_SUCCESS )
@@ -6218,73 +7409,171 @@ static void fuzz_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                     if( curBeg != refBeg || curNb != refNb ) mismatch = 1;
                     else if( curHash != refHash ) mismatch = 1;
                 }
-                if( !mismatch ) { ctx->matches++; continue; }
+                if( !mismatch ) { ctx->matches++; g_fuzzMetastock = 0; continue; }
 
                 int cls = fuzz_classify_and_report(ctx, funcInfo, &p, shape, seeds[si], n, s, e,
-                                             vec[k], inScale, (int)curRc, curBeg, curNb,
+                                             vec[k], unst, inScale, (int)curRc, curBeg, curNb,
                                              refRc, refBeg, refNb);
+                g_fuzzMetastock = 0;
+                if( cls != 0 && cls != 3 && regtest_vmath_batch(funcInfo->name) )
+                {
+                    /* A member row or the signed-zero rule absorbed what only
+                     * the kernel lane may: the lane was bypassed. */
+                    printf("  KERNEL LANE BYPASSED TA_%s: a case was classed %d\n",
+                           funcInfo->name, cls);
+                    cls = 0;
+                }
                 if( cls == 0 )      ctx->failures++;
-                else if( cls == 2 ) ctx->cciTol++;   /* manifest-tolerated (CCI #7 / LINEARREG #103 / IMI #112) — not a failure */
-                else if( cls == 3 ) ctx->fmaTol++;   /* one-time FMA re-baseline tolerance (PR #96) — not a failure */
+                else if( cls == 2 ) ctx->tolerated++;
+                else if( cls == 3 ) ctx->vmath++;
                 else                ctx->benign++;
             }
         }
     }
+    TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+    g_fuzzMetastock = 0;
 
-    if( ctx->failures > failBefore ) ctx->funcsWithFailures++;
-    else if( ctx->cciTol > cciTolBefore )
+    if( msIdx >= 0 && msExcluded )
     {
-        int tm = 0; double tv = 0.0, tc = 0.0;
-        fuzz_064_tol_lookup(funcInfo->name, &tm, &tv, &tc);
-        if( tm == TOL_NAN_TO )
-            printf("  TOLERATED TA_%s: %lld case(s) where v0.6.4 emitted NaN (x/0) and current "
-                   "returns the guarded %g (authorized manifest)\n",
-                   funcInfo->name, ctx->cciTol - cciTolBefore, tv);
-        else
+        ctx->msExcludedDiverged[msIdx] += msDiverged > 0;
+        if( msDiverged == 0 )
         {
-            int ti = 0; double tmax = 0.0;
-            const void *te = fuzz_064_tol_lookup(funcInfo->name, &ti, &tv, &tc);
-            if( te ) tmax = g_fuzz064TolMax[(const TA_Fuzz064Tol *)te - FUZZ_064_TOL];
-            printf("  TOLERATED TA_%s: %lld case(s) within %g%s%s vs 0.6.4 (authorized manifest bound, max observed %.3g)\n",
-                   funcInfo->name, ctx->cciTol - cciTolBefore, tv,
-                   tm == TOL_REL_IN ? " * max|input|" : "",
-                   (tm == TOL_REL_IN && tc > 0.0) ? " (capped)" : "", tmax);
+            printf("  METASTOCK EXCLUSION DEAD TA_%s: every case matched %s's MetaStock "
+                   "mode under FIRST_BAR_SEED; the row's reason (%s) no longer holds\n",
+                   funcInfo->name, m->libVersion, REF_MS_EXCLUDED[msIdx].why);
+            ctx->failures++;
         }
     }
-    else if( ctx->fmaTol > fmaTolBefore )
-        printf("  FMA-REBASELINE TA_%s: %lld case(s) within 1e-9 relative of v0.6.4 "
-               "(explicit fma() adoption, PR #96)\n",
-               funcInfo->name, ctx->fmaTol - fmaTolBefore);
-    else if( ctx->benign > benignBefore )
+    else if( msIdx >= 0 )
+    {
+        ctx->msOracleCompared[msIdx] += msCompared > 0;
+        if( msCompared == 0 || msMoved == 0 )
+        {
+            printf("  METASTOCK VACUOUS TA_%s: %lld case(s) compared under MetaStock, %lld "
+                   "of them moved by FIRST_BAR_SEED\n", funcInfo->name, msCompared, msMoved);
+            ctx->failures++;
+        }
+    }
+
+    /* A waiver that swallows the function untests it; one that grows past its
+     * member's ceiling is a predicate that has started to over-fire. Each axis
+     * must also reach the release: an unstable period that moves no lookback
+     * there, or clamp ranges that never produce output, compare nothing new. */
+    if( compared == 0 )
+    {
+        printf("  UNCOMPARED TA_%s: every one of its %lld case(s) was waived\n", funcInfo->name, cases);
+        ctx->funcsUncompared++;
+        ctx->failures++;
+    }
+    if( nbUnstIds > 0 && compared > 0 && unstMoved == 0 )
+    {
+        printf("  UNSTABLE INERT TA_%s: %lld case(s) at unstable period %d, none moved "
+               "the release's lookback\n", funcInfo->name, unstCompared, FUZZ_REF_UNST);
+        ctx->failures++;
+    }
+    if( fullWithOutput > 0 && clampWithOutput == 0 )
+    {
+        printf("  CLAMP VACUOUS TA_%s: no range starting at the lookback produced output\n",
+               funcInfo->name);
+        ctx->failures++;
+    }
+    if( hasIntRange )
+    {
+        ctx->funcsLargeEligible++;
+        if( largeWithOutput > 0 ) ctx->funcsLargeOutput++;
+    }
+    for( w = 0; w < m->nbWaivers; w++ )
+        if( cases > 0 && (double)m->waiver[w].funcCases > m->waiver[w].maxFraction * (double)cases )
+        {
+            printf("  WAIVER CEILING TA_%s: %s waived %lld of %lld case(s), above its %.2f ceiling\n",
+                   funcInfo->name, m->waiver[w].id, m->waiver[w].funcCases, cases,
+                   m->waiver[w].maxFraction);
+            ctx->failures++;
+        }
+
+    if( ctx->failures > failBefore ) ctx->funcsWithFailures++;
+    for( i = 0; i < (unsigned int)m->nbTol; i++ )
+        if( m->tol[i].funcCases > 0 )
+        {
+            printf("  TOLERATED TA_%s: %lld case(s) within ", funcInfo->name, m->tol[i].funcCases);
+            fuzz_print_bound(&m->tol[i]);
+            printf(" of %s (row %s)\n", m->libVersion, m->tol[i].func);
+        }
+    if( ctx->benign > benignBefore )
     {
         ctx->funcsBenign++;
         printf("  BENIGN TA_%s: %lld signed-zero case(s) (numerically equal, +0.0 vs -0.0)\n",
                funcInfo->name, ctx->benign - benignBefore);
     }
+    if( ctx->vmath > vmathBefore )
+        printf("  KERNEL TA_%s: %lld case(s) within %d representable double(s) of %s's libm\n",
+               funcInfo->name, ctx->vmath - vmathBefore, FUZZ_VMATH_MAX_STEPS, m->libVersion);
     free_outputs(&p);
     TA_ParamHolderFree(paramHolder);
 }
 
-ErrorNumber fuzz_ref064(const char *functionFilter)
+/* Every name the member's tables use must be a function of the release. */
+static int ref_names_are_functions(const RefMember *m, const char *funcList)
 {
+    char needle[80];
+    int i, ok = 1;
+    for( i = 0; i < m->nbExcluded; i++ )
+    {
+        snprintf(needle, sizeof(needle), "\"TA_%s\"", m->excluded[i]);
+        if( !strstr(funcList, needle) )
+        { printf("FAILED: member %s excludes %s, which it lacks\n", m->version, m->excluded[i]); ok = 0; }
+    }
+    for( i = 0; i < m->nbTol; i++ )
+    {
+        if( strcmp(m->tol[i].func, "*") == 0 ) continue;
+        snprintf(needle, sizeof(needle), "\"TA_%s\"", m->tol[i].func);
+        if( !strstr(funcList, needle) )
+        { printf("FAILED: member %s has a row for %s, which it lacks\n", m->version, m->tol[i].func); ok = 0; }
+    }
+    return ok;
+}
+
+ErrorNumber fuzz_ref(const char *version, const char *functionFilter)
+{
+    char serve[64], memberFile[96];
+    static const char *argv[2];
+    RefMember member;
+    FILE *fp;
+    int i, nbListed = 0;
+    const char *q;
+
     printf("\n=============================================\n");
-    printf("Bit-exact differential fuzz vs released v0.6.4\n");
+    printf("Differential fuzz vs frozen release %s\n", version);
     printf("=============================================\n");
 
-    CodegenPipe cp;
-    if( codegen_pipe_open(&cp, argv_064) != TA_TEST_PASS )
+    /* bin/ keeps whatever it was ever given: a member whose file is gone must
+     * be refused here, not answered by a stale serve. */
+    snprintf(memberFile, sizeof(memberFile), "../ta_ref/ta_ref_%s.c", version);
+    fp = fopen(memberFile, "r");
+    if( !fp )
     {
-        printf("FAILED: cannot start ta_064_serve.\n"
-               "        Build it first (scripts/build_064_serve.py): it links the\n"
-               "        frozen v0.6.4 lib from the ../ta-lib-064 worktree.\n");
+        printf("FAILED: no member ta_ref/ta_ref_%s.c\n", version);
+        return TA_REGTEST_BAD_USER_PARAM;
+    }
+    fclose(fp);
+
+    snprintf(serve, sizeof(serve), "./ta_ref_%s_serve", version);
+    argv[0] = serve;
+    argv[1] = NULL;
+    CodegenPipe cp;
+    if( codegen_pipe_open(&cp, argv) != TA_TEST_PASS )
+    {
+        printf("FAILED: cannot start %s. Build it first: scripts/build.py ref --versions=%s\n",
+               serve + 2, version);
         return TA_CODEGEN_ALLOC_FAILED;
     }
-    printf("Oracle: ta_064_serve (pid=%d)\n\n", cp.child_pid);
 
     FuzzContext ctx;
     memset(&ctx, 0, sizeof(ctx));
     ctx.functionFilter = functionFilter;
+    ctx.argv = argv;
     ctx.cp = &cp;
+    ctx.m = &member;
     ctx.reqBuf = malloc(JSON_BUF_SIZE);
     ctx.respBuf = malloc(JSON_BUF_SIZE);
     char *funcList = malloc(JSON_BUF_SIZE);
@@ -6293,14 +7582,35 @@ ErrorNumber fuzz_ref064(const char *functionFilter)
     { free(ctx.reqBuf); free(ctx.respBuf); free(funcList);
         codegen_pipe_close(&cp); return TA_CODEGEN_ALLOC_FAILED; }
 
-    /* Subset gate: cache 0.6.4's supported-function set. Functions added after
-     * 0.6.4 are skipped (no baseline), never failed — see fuzz_one_function. */
+    if( !ref_load(&cp, ctx.reqBuf, ctx.respBuf, version, &member) )
+    { free(ctx.reqBuf); free(ctx.respBuf); free(funcList);
+        codegen_pipe_close(&cp); return TA_CODEGEN_SUBSET_GATE_UNAVAILABLE; }
+    printf("Oracle: %s (pid=%d), libta-lib %s at %.12s\n\n",
+           serve + 2, cp.child_pid, member.libVersion, member.commit);
+
+    /* Subset gate: functions added since the release are skipped (no
+     * baseline). The listed count is pinned by the member, so an over-filtered
+     * list cannot shrink the comparison with it. */
     if( codegen_pipe_call(&cp, "{\"method\":\"list_functions\",\"params\":{}}",
-                          funcList, JSON_BUF_SIZE) == TA_TEST_PASS
-        && strstr(funcList, "\"functions\"") )
-        ctx.funcList = funcList;
-    else
-        printf("  (warning: list_functions failed — subset gate disabled)\n");
+                          funcList, JSON_BUF_SIZE) != TA_TEST_PASS
+        || !strstr(funcList, "\"functions\"") )
+    {
+        printf("FAILED: list_functions failed, so the subset gate has nothing to go on\n");
+        free(ctx.reqBuf); free(ctx.respBuf); free(funcList);
+        codegen_pipe_close(&cp);
+        return TA_CODEGEN_SUBSET_GATE_UNAVAILABLE;
+    }
+    for( q = strstr(funcList, "\"TA_"); q; q = strstr(q + 1, "\"TA_") ) nbListed++;
+    if( nbListed != member.nbFunctions || !ref_names_are_functions(&member, funcList) )
+    {
+        if( nbListed != member.nbFunctions )
+            printf("FAILED: the serve lists %d functions, member %s pins %d\n",
+                   nbListed, version, member.nbFunctions);
+        free(ctx.reqBuf); free(ctx.respBuf); free(funcList);
+        codegen_pipe_close(&cp);
+        return TA_CODEGEN_SUBSET_GATE_UNAVAILABLE;
+    }
+    ctx.funcList = funcList;
 
     g_frozenEnumSkips = 0;
     TA_ForEachFunc(fuzz_one_function, &ctx);
@@ -6310,63 +7620,90 @@ ErrorNumber fuzz_ref064(const char *functionFilter)
 
     printf("\n---------------------------------------------\n");
     printf("comparisons: %lld   matches: %lld   benign(signed-zero): %lld   "
-           "cci-tolerated: %lld   fma-tolerated: %lld   failures: %lld\n",
-           ctx.comparisons, ctx.matches, ctx.benign, ctx.cciTol, ctx.fmaTol, ctx.failures);
-    printf("functions: %d not-in-0.6.4 (skipped), %d with benign-only diffs, %d with real failures\n",
-           ctx.funcsSkipped, ctx.funcsBenign, ctx.funcsWithFailures);
-    if( ctx.skipped98 > 0 )
-        printf("skipped: %lld TRIX/NATR partial-range case(s) — fixed in 0.8.1, issue #98\n",
-               ctx.skipped98);
-    if( ctx.cciTol > 0 )
-        printf("manifest-tolerated: %lld case(s) under an authorized latest->0.6.4 entry "
-               "(CCI #7 near-zero; LINEARREG family + TSF #103 sliding-sum; IMI #112 NaN->50.0)\n", ctx.cciTol);
-#if FMA_TRANSITION_TOLERANCE
-    if( ctx.fmaTol > 0 )
-        printf("fma-rebaseline: %lld case(s) within the 1e-9 relative FMA contract vs 0.6.4 "
-               "(max observed %.3g); one-time transition, re-freeze to hash-exact after the "
-               "FMA-enabled release is tagged (PR #96)\n", ctx.fmaTol, ctx.maxFmaRel);
-#endif
-    if( ctx.stochRsiSkipped > 0 )
-        printf("stochrsi-skipped: %lld STOCHRSI function(s) skipped entirely — intentionally diverges from 0.6.4 (issue #107); pinned by test_stoch.c\n",
-               ctx.stochRsiSkipped);
-    if( ctx.kamaSkipped > 0 )
-        printf("kama-skipped: %lld case(s) where v0.6.4's efficiency ratio is decided by"
-               " accumulator residue on a flat window (issue #253) -- KAMA itself, and the"
-               " STOCH/STOCHF vectors that smooth with MAType=KAMA, whose series this gate"
-               " cannot examine. Every other case was compared bit-exact\n",
-               ctx.kamaSkipped);
-    if( ctx.ultoscSkipped > 0 )
-        printf("ultosc-skipped: %lld case(s) where a window has emptied and v0.6.4 divides"
-               " the residue its moving totals are left holding (issue #253). Every other"
-               " case was compared bit-exact\n",
-               ctx.ultoscSkipped);
-    if( ctx.mfiSkipped > 0 )
-        printf("mfi-skipped: %lld MFI case(s) where v0.6.4 reports a non-index (issue #244): its 1.0 guard fired, the window was empty, or a one-sided window left it dividing residue. Every other MFI case was compared bit-exact\n",
-               ctx.mfiSkipped);
+           "tolerated: %lld   waived: %lld   failures: %lld\n",
+           ctx.comparisons, ctx.matches, ctx.benign, ctx.tolerated, ctx.waived, ctx.failures);
+    printf("functions: %d absent from %s, %d excluded, %d with benign-only diffs, "
+           "%d with real failures\n",
+           ctx.funcsAbsent, member.libVersion, ctx.funcsExcluded, ctx.funcsBenign, ctx.funcsWithFailures);
+    for( i = 0; i < member.nbExcluded; i++ )
+        printf("excluded: %s\n", member.excluded[i]);
+    for( i = 0; i < member.nbWaivers; i++ )
+        printf("waived %s: %lld case(s): %s\n",
+               member.waiver[i].id, member.waiver[i].cases, member.waiver[i].why);
+    for( i = 0; i < member.nbTol; i++ )
+        if( member.tol[i].cases > 0 )
+            printf("row %s: %lld case(s), max observed %.3g\n",
+                   member.tol[i].func, member.tol[i].cases, member.tol[i].maxSeen);
+    if( ctx.vmath > 0 )
+        printf("kernel lane: %lld case(s) within %d representable double(s) of %s's libm\n",
+               ctx.vmath, FUZZ_VMATH_MAX_STEPS, member.libVersion);
     if( g_frozenEnumSkips > 0 )
-        printf("post-freeze enums: %lld MAType value(s) > %d excluded vs v0.6.4 "
-               "(#139, #93, #182; covered current-vs-current by xlang-hash/stream/COMPOSITE)\n",
-               g_frozenEnumSkips, FROZEN_ORACLE_MATYPE_MAX);
-    if( ctx.varianceSkipped > 0 )
-        printf("variance-skipped: %lld VAR/STDDEV/BBANDS case(s) ill-conditioned for 0.6.4 (kappa > %.0e, issue #118); every better-conditioned case was compared\n",
-               ctx.varianceSkipped, (double)FUZZ_VAR_MAX_KAPPA);
-    if( ctx.xySkipped > 0 )
-        printf("correl/beta-skipped: %lld CORREL/BETA case(s) ill-conditioned for 0.6.4 (kappa > %.0e, issue #242); every better-conditioned case was compared\n",
-               ctx.xySkipped, (double)FUZZ_XY_MAX_KAPPA);
+        printf("enums: %lld MAType value(s) above %s's %d excluded\n",
+               g_frozenEnumSkips, member.libVersion, member.maTypeMax);
     if( ctx.serverRestarts )
         printf("oracle restarts (recovered crashes): %d\n", ctx.serverRestarts);
+
+    /* Dead rows and waivers are refused only on a full run: a filter narrows
+     * the functions they apply to. The fuzz is deterministic, so zero is exact. */
+    if( !functionFilter || !*functionFilter )
+    {
+        /* default+50/+51 outruns the shortest series by design, and a function
+         * like T3 multiplies its period; but most must reach output there. */
+        if( ctx.funcsLargeOutput * 2 < ctx.funcsLargeEligible )
+        {
+            printf("FAIL: only %d of %d functions with a period produced output at "
+                   "default+%d\n", ctx.funcsLargeOutput, ctx.funcsLargeEligible, FUZZ_LARGE_OFFSET);
+            ctx.failures++;
+        }
+        for( i = 0; i < member.nbTol; i++ )
+            if( member.tol[i].cases == 0 )
+            {
+                printf("FAIL: member %s's row %s absorbed nothing; delete it\n",
+                       version, member.tol[i].func);
+                ctx.failures++;
+            }
+        for( i = 0; i < member.nbWaivers; i++ )
+            if( member.waiver[i].cases == 0 )
+            {
+                printf("FAIL: member %s's waiver %s waived nothing; delete it\n",
+                       version, member.waiver[i].id);
+                ctx.failures++;
+            }
+        for( i = 0; member.metastock && i < REF_MS_NB_ORACLE; i++ )
+            if( !ctx.msOracleCompared[i] )
+            {
+                printf("FAIL: %s is a MetaStock oracle function and compared nothing "
+                       "under it\n", REF_MS_ORACLE[i]);
+                ctx.failures++;
+            }
+        for( i = 0; member.metastock && i < REF_MS_NB_EXCLUDED; i++ )
+            if( !ctx.msExcludedDiverged[i] )
+            {
+                printf("FAIL: the MetaStock exclusion %s never diverged\n", REF_MS_EXCLUDED[i].func);
+                ctx.failures++;
+            }
+    }
+    if( member.metastock )
+    {
+        int msRan = 0;
+        for( i = 0; i < REF_MS_NB_ORACLE; i++ )
+            msRan += ctx.msOracleCompared[i] > 0;
+        printf("MetaStock: %lld case(s) against %s's TA_COMPATIBILITY_METASTOCK under "
+               "TA_EMAVariation_FIRST_BAR_SEED, over %d function(s); %d excluded\n",
+               ctx.msCases, member.libVersion, msRan, REF_MS_NB_EXCLUDED);
+    }
     if( ctx.comparisons == 0 )
     {
-        printf("FAIL — zero comparisons (broken ta_064_serve or over-narrow filter?).\n");
+        printf("FAIL: zero comparisons (broken %s or over-narrow filter?)\n", serve + 2);
         return TA_CODEGEN_OUTPUT_MISMATCH;
     }
     if( ctx.failures == 0 && ctx.error == TA_TEST_PASS )
     {
-        printf("PASS — current library is bit-identical to v0.6.4 at period>=2"
-               " (benign signed-zero and authorized manifest tolerances aside; STOCHRSI excluded, issue #107).\n");
+        printf("PASS: the current library matches %s, apart from signed zeros and the "
+               "member's rows and waivers.\n", member.libVersion);
         return TA_TEST_PASS;
     }
-    printf("FAIL — %lld real divergence(s) across %d function(s).\n",
+    printf("FAIL: %lld failure(s) across %d function(s).\n",
            ctx.failures, ctx.funcsWithFailures);
     return ctx.error != TA_TEST_PASS ? ctx.error : TA_CODEGEN_OUTPUT_MISMATCH;
 }
@@ -6375,10 +7712,10 @@ ErrorNumber fuzz_ref064(const char *functionFilter)
  * --xlang-hash: cross-language BITWISE parity gate (issue #113).
  *
  * Proves the generated language servers compute BIT-IDENTICAL outputs to the
- * shipped in-process C library, with NO tolerance (contrast --codegen's
- * CODEGEN_EPSILON_DOUBLE == 1e-9 element-wise gate) — the one carve-out is
- * Java's transcendental calls (below). It closes the two precision losses that
- * make a %.15g cross-language comparison unable to see ~1e-10 FMA drift: (a)
+ * shipped in-process C library, with NO tolerance. The one carve-out is the
+ * transcendental calls of Java and C# (below), the same rule --codegen applies
+ * to its fixed series. It closes the two precision losses that would make a
+ * %.15g cross-language comparison unable to see ~1e-10 FMA drift: (a)
  * inputs cross full-precision — a seed both sides regenerate, or lossless
  * hex-of-IEEE-bits — so no JSON float-parse rounding; (b) outputs are compared
  * by a full-precision FNV-1a hash of the raw bytes — never %.15g-serialized.
@@ -6388,30 +7725,20 @@ ErrorNumber fuzz_ref064(const char *functionFilter)
  *
  * The C library is linked IN-PROCESS in ta_regtest, so there is no JSON-RPC
  * boundary on the C side and no precision to reconcile — it is the GOLDEN
- * reference (exactly as --fuzz-064 uses the in-process current library). Each
+ * reference (exactly as --ref uses the in-process current library). Each
  * language server crosses the boundary and is diffed against it, per its
  * transport (XlangServer.usesSeed):
- *   - Rust: the seed transport (gen_present + fuzz_in_hash self-check), diffed
- *     BITWISE — Rust uses the system libm, so it is bit-identical to C.
- *   - Java: no in-server fuzz_gen port (#114 is complete), so the driver sends
- *     the exact seed-generated arrays losslessly (hex-of-IEEE-bits, the #115
- *     server_verify transport) and requests want_hash. Non-transcendental calls
- *     are diffed BITWISE; a call that reaches a transcendental (fdlibm != the C
- *     libm, ~1 ULP) drops to a CODEGEN_TRANSCENDENTAL_TOL (1e-9) element
- *     compare, and HT_DCPHASE/HT_SINE on the zero-variance constant shape are
- *     skipped outright (xlang_illcond — atan2 of a null signal amplifies
- *     the ULP unboundedly; C and Rust stay bitwise there).
- *   - C#: the same hex-bits transport as Java (the managed server has no
- *     fuzz_gen port either), and it takes the SAME tolerance lane. It was
- *     briefly configured as fully bitwise on the strength of a green local run;
- *     dev-nightly 30776189041 then produced 25 TA_LN mismatches on
- *     ubuntu-latest x86-64 from a commit that was clean on aarch64 and on the
- *     dev box. .NET does not guarantee `Math.*` reaches the platform libm.
- *     Math.FusedMultiplyAdd IS correctly rounded, so the FMA contract is
- *     unaffected — only the transcendentals moved.
- * There is NO 0.6.4 here (current-vs-current), so — unlike --fuzz-064 — there
- * are none of the #98/#107 carve-outs; every case is bitwise except the
- * transcendental calls of Java and C#. See fuzz_data.h and
+ *   - Rust and Go: the seed transport (gen_present + fuzz_in_hash self-check).
+ *   - Java, C# and TypeScript: no in-server fuzz_gen port, so the driver sends
+ *     the seed-generated arrays losslessly (hex-of-IEEE-bits, the server_verify
+ *     transport) and requests want_hash.
+ * Every server but Rust takes the tolerance lane on a call that reaches a
+ * transcendental: an element compare at its language's bound
+ * (codegen_lang_transcendental_tol), since none of their math libraries is
+ * the C libm. HT_DCPHASE/HT_SINE/HT_TRENDMODE on the constant shape are
+ * skipped for those servers (xlang_illcond).
+ * Current-vs-current, so no release's carve-outs apply: every other case is
+ * bitwise, bar a kernel-batch function on a kernel build. See fuzz_data.h and
  * src/tools/ta_regtest/CLAUDE.md.
  * ======================================================================== */
 
@@ -6426,11 +7753,11 @@ typedef struct {
     const char        *display;   /* "Rust", "Java", "C#"                     */
     const char *const *argv;      /* server launch command                   */
     int                usesSeed;  /* transport: 1 = seed (gen_present + fuzz_in_hash
-                                   * self-check), 0 = lossless hex-bits inputs (no
-                                   * fuzz_gen port — Java #114, C#)           */
-    int                tolTranscendental; /* 1 = calls reaching a transcendental
-                                   * drop to the 1e-9 element compare; 0 = every
-                                   * call is bitwise. DELIBERATELY independent
+                                   * self-check: Rust, Go), 0 = lossless hex-bits
+                                   * inputs (no fuzz_gen port: Java, C#, TS)  */
+    double             tolTranscendental; /* > 0: calls reaching a transcendental
+                                   * drop to an element compare at this bound;
+                                   * 0 = every call is bitwise. DELIBERATELY independent
                                    * of the transport: inheriting the tolerance
                                    * with usesSeed=0 would silently untest 20
                                    * functions at bit level.
@@ -6447,9 +7774,7 @@ typedef struct {
                                    * bit-for-bit on 0.0/-0.0/negatives incl. the
                                    * NaN payload — it is a normal-value 1 ULP
                                    * difference. A bitwise claim verified on one
-                                   * machine is a claim about that machine.
-                                   * Rust stays 0: it reaches the same libm the
-                                   * golden does.                             */
+                                   * machine is a claim about that machine.  */
     int                enumSentinel; /* 1 = this language's optional-param surface
                                    * can CARRY the integer default sentinel on a
                                    * choice-list parameter, so the #162 sentinel
@@ -6459,6 +7784,11 @@ typedef struct {
     int                open;      /* 1 once the subprocess is up              */
     long long          cases;     /* cases compared against the golden        */
     long long          mism;      /* real bitwise/tolerance mismatches        */
+    long long          ordInRangeFunc; /* this function's in-range order rejects */
+    long long          tolCases;  /* of cases, those compared at tolTranscendental
+                                   * instead of bitwise: floored and capped below */
+    long long          laneEligible; /* cases the lane could have taken: accepted
+                                   * vectors off the kernel lane; the cap's base */
     int                restarts;  /* recovered subprocess crashes             */
 } XlangServer;
 
@@ -6515,9 +7845,12 @@ typedef struct {
                                       * (non-vacuity: an empty output hashes the
                                       * same on both sides, so a healthy fraction
                                       * must be non-empty for the gate to bite)   */
-    long long    tolCases;           /* Java calls routed to the transcendental
+    long long    tolCases;           /* calls routed to a server's transcendental
                                       * tolerance path (the rest are bitwise)     */
-    long long    illcondSkipped;     /* Java HT_DCPHASE/HT_SINE calls skipped on
+    long long    vmathCases;         /* calls whose values fuzz_vmath_near held  */
+    long long    vmathDue;           /* (function, server) pairs swept that
+                                      * codegen_call_needs_vmath_tol names        */
+    long long    illcondSkipped;     /* HT_DCPHASE/HT_SINE/HT_TRENDMODE calls skipped on
                                       * the zero-variance constant shape (phase of
                                       * a null signal — see xlang_illcond)    */
     long long    oorCases;           /* per-server comparisons on an out-of-range
@@ -6544,7 +7877,12 @@ typedef struct {
                                       * the axis is not being exercised at all —
                                       * printed so it cannot go quiet unnoticed  */
     long long    unstFuncs;          /* functions that carried an unstable leg     */
+    long long    evFuncs;            /* functions that carried a FIRST_BAR_SEED leg */
+    long long    evCases;            /* server comparisons under FIRST_BAR_SEED     */
+    long long    evMoved;            /* golden calls it moved off the default's     */
     long long    lbCases;            /* per-server lookback-tier comparisons       */
+    long long    autoLbCases;        /* ... of which under an Auto level           */
+    long long    autoLbMoved;        /* ... whose lookback the level lengthened    */
     long long    lbOorCases;         /* ... of which on an out-of-range vector     */
     long long    lbSentCases;        /* ... of which on a default-sentinel vector  */
 
@@ -6558,6 +7896,16 @@ typedef struct {
     long long    tierOAFCases;       /* ... vs OpenAndFill retCode (ditto)         */
     long long    tierDataCases;      /* batch vs OpenAndFill output DATA compared
                                       * (both tiers accepted the same vector)      */
+    /* Opener order (docs/spec-conformance.md, footnote [4]): the exact code of
+     * Open and OpenAndFill at a short history, empty included, against the
+     * lookback's verdict. A rejected parameter outranks the short history. */
+    long long    ordRejectShort;     /* lookback-rejected vector, short history   */
+    long long    ordInRangeReject;   /* ... of which every parameter in its range */
+    long long    ordInsufficient;    /* accepted vector, one bar short or empty   */
+    long long    ordAtBoundary;      /* accepted vector, exactly lookback + 1     */
+    long long    ordMism;
+    long long    ordInRangeNativeFunc; /* C's in-range rejects, this function   */
+    int          ordInRangeFuncs;      /* functions C saw one for              */
     long long    tierBenign;         /* of tierDataCases, elements that differed
                                       * only in the sign of zero (issue #147) or
                                       * carried a differing NaN payload (#258)     */
@@ -6573,6 +7921,7 @@ typedef struct {
     long long    l3OAFCases;
     long long    l3DataCases;
     long long    l3Benign;           /* same two benign classes as tierBenign */
+    long long    l3VmathCases;       /* of l3DataCases, held by fuzz_vmath_near */
     int          reportedThisFunc;
     int          funcsWithFailures;
     ErrorNumber  error;
@@ -6639,38 +7988,23 @@ void codegen_hash_report(const char *who, TA_RetCode goldRc, int goldBeg,
 
 /* ---- Java-transcendental tolerance path (shared with server_verify, #113/#115)
  * Which CALLS reach a transcendental C math routine (atan/sin/cos/exp/log/...) —
- * the only ones whose Java (fdlibm) output can differ from the C libm (~1 ULP),
- * hence the only ones --xlang-hash's Java leg and server_verify relax from
- * bitwise to CODEGEN_TRANSCENDENTAL_TOL. Every other function — including
+ * the only ones whose Java (fdlibm) output can differ from the C libm (a few ULP),
+ * hence the only ones --xlang-hash and server_verify relax from bitwise to
+ * the language's codegen_lang_transcendental_tol. Every other function — including
  * sqrt/ceil/floor users (IEEE correctly-rounded) — stays bit-identical across
- * languages. Source-derived from a grep of ta_codegen/input. ---- */
-static const char *const CODEGEN_TRANSCENDENTAL[] = {
-    "ACOS", "ASIN", "ATAN", "COS", "COSH", "EXP",
-    "HT_DCPERIOD", "HT_DCPHASE", "HT_PHASOR", "HT_SINE", "HT_TRENDLINE",
-    "HT_TRENDMODE", "LINEARREG_ANGLE", "LN", "LOG10", "MAMA",
-    "SIN", "SINH", "TAN", "TANH",
-};
-
-int codegen_is_transcendental(const char *name)
-{
-    for( unsigned int i = 0;
-         i < sizeof(CODEGEN_TRANSCENDENTAL) / sizeof(CODEGEN_TRANSCENDENTAL[0]); i++ )
-        if( strcmp(CODEGEN_TRANSCENDENTAL[i], name) == 0 )
-            return 1;
-    return 0;
-}
+ * languages. ---- */
 
 /* The MA-dispatch functions (MA, MAVP, BBANDS, MACDEXT, APO, PPO, STOCH*) route
- * to MAMA — which uses atan — when a MAType optional parameter selects it, so
- * transcendental-ness is a per-CALL property (TA_MAType_MAMA == 7, enums.yaml;
- * MAType params are the only optInputs whose paramName contains "MAType"). */
+ * to MAMA (atan) or ALMA (exp) when a MAType optional parameter selects it, so
+ * transcendental-ness is a per-CALL property (MAType params are the only
+ * optInputs whose paramName contains "MAType"). */
 int codegen_call_is_transcendental(const TA_FuncHandle *handle,
                                    const double optVals[], int nbOpt)
 {
     const TA_FuncInfo *fi;
     if( TA_GetFuncInfo(handle, &fi) != TA_SUCCESS )
         return 0;
-    if( codegen_is_transcendental(fi->name) )
+    if( fi->flags & TA_FUNC_FLG_USES_TRANSCENDENTAL )
         return 1;
     for( unsigned int i = 0; i < fi->nbOptInput; i++ )
     {
@@ -6679,7 +8013,8 @@ int codegen_call_is_transcendental(const TA_FuncHandle *handle,
         /* One optVals slot per optInput (default assumed beyond nbOpt). */
         double val = (optVals && (int)i < nbOpt) ? optVals[i] : oi->defaultValue;
         if( oi->paramName && strstr(oi->paramName, "MAType") &&
-            (int)val == 7 /* TA_MAType_MAMA */ )
+            ((int)val == TA_MAType_MAMA || (int)val == TA_MAType_ALMA
+             || (int)val == TA_MAType_SSF) )
             return 1;
     }
     return 0;
@@ -6687,12 +8022,13 @@ int codegen_call_is_transcendental(const TA_FuncHandle *handle,
 
 /* Shared tolerance element-compare (the Java transcendental path). Parallels
  * codegen_hash_compare's retCode/shape gating, then compares each output's
- * elements: reals at `tol` (relative for |v|>1, absolute otherwise; finite-vs-
- * NaN always fails, so the tolerance path is as NaN-discriminating as the
- * bitwise hash of raw bytes), integers exact. Output field keys come from
- * `codegen_output_field`, which ranks per type. Both gates' output lengths are
- * far under CODEGEN_TOL_MAX_OUT. */
-#define CODEGEN_TOL_MAX_OUT 512
+ * elements: reals at `tol` (relative for |v|>1, absolute otherwise), integers
+ * exact. A non-finite value must match in kind, any NaN or the same infinity:
+ * a bound scaled by an infinite golden accepts every value. Output field keys come from
+ * `codegen_output_field`, which ranks per type. A longer output is truncated
+ * and fails as a count mismatch, so keep this above the longest call either
+ * gate makes. */
+#define CODEGEN_TOL_MAX_OUT 4096
 CTolVerdict codegen_compare_tol(const char *resp,
                                 unsigned int nbOutput, const int *outIsInteger,
                                 const void *const *outBufs,
@@ -6702,7 +8038,8 @@ CTolVerdict codegen_compare_tol(const char *resp,
     CTolDetail local;
     if( !detail ) detail = &local;
     memset(detail, 0, sizeof(*detail));
-    detail->rc        = json_get_int(resp, "retCode");
+    /* -1 equals no TA_RetCode, so such a reply is a retCode mismatch. */
+    detail->rc        = json_lacks_retcode(resp) ? -1 : json_get_int(resp, "retCode");
     detail->begIdx    = json_get_int(resp, "outBegIdx");
     detail->nbElement = json_get_int(resp, "outNBElement");
     if( detail->rc != (int)goldRc )   return CTOL_RETCODE;
@@ -6711,6 +8048,7 @@ CTolVerdict codegen_compare_tol(const char *resp,
                                       return CTOL_SHAPE;
     if( goldNb <= 0 )                 return CTOL_MATCH;
 
+    CTolVerdict verdict = CTOL_MATCH;
     for( unsigned int o = 0; o < nbOutput && o < MAX_OUTPUTS; o++ )
     {
         char field[32];
@@ -6722,13 +8060,14 @@ CTolVerdict codegen_compare_tol(const char *resp,
             if( cnt != goldNb )
             { detail->output = (int)o; detail->isInt = 1; detail->srvCount = cnt; return CTOL_COUNT; }
             const TA_Integer *gold = (const TA_Integer *)outBufs[o];
-            for( int j = 0; j < goldNb; j++ )
+            for( int j = 0; j < goldNb && verdict == CTOL_MATCH; j++ )
                 if( gold[j] != srv[j] )
                 {
                     detail->output = (int)o; detail->element = j; detail->isInt = 1;
                     detail->cInt = gold[j]; detail->sInt = srv[j];
-                    return CTOL_VALUE;
+                    verdict = CTOL_VALUE;
                 }
+            if( verdict != CTOL_MATCH && tol <= 0.0 ) return verdict;
         }
         else
         {
@@ -6742,16 +8081,34 @@ CTolVerdict codegen_compare_tol(const char *resp,
                 double c = gold[j], sv = srv[j];
                 double diff = fabs(c - sv);
                 double t = (fabs(c) > 1.0) ? tol * fabs(c) : tol;
-                if( (isnan(c) != isnan(sv)) || diff > t )
+                int bad;
+                if( tol == CODEGEN_TOL_VMATH )
+                {
+                    detail->nbNear++;
+                    bad = !fuzz_vmath_near(c, sv);
+                }
+                else if( tol < 0.0 )
+                    bad = memcmp(&c, &sv, sizeof(double)) != 0;
+                else
+                {
+                    double dev = codegen_scaled_dev(c, sv);
+                    if( dev > detail->maxDev ) detail->maxDev = dev;
+                    if( !isfinite(c) || !isfinite(sv) )
+                        bad = dev > 0.0;
+                    else
+                        bad = diff > t;
+                }
+                if( bad && verdict == CTOL_MATCH )
                 {
                     detail->output = (int)o; detail->element = j; detail->isInt = 0;
                     detail->cReal = c; detail->sReal = sv;
-                    return CTOL_VALUE;
+                    verdict = CTOL_VALUE;
                 }
+                if( verdict != CTOL_MATCH && tol <= 0.0 ) return verdict;
             }
         }
     }
-    return CTOL_MATCH;
+    return verdict;
 }
 
 /* Send req to one server; reopen once if it died (a dead server that cannot be
@@ -6838,17 +8195,85 @@ static int xlang_selfcheck_inputs(XlangCtx *ctx)
  * (FUZZ_CONSTANT: flat O=H=L=C) those components are floating-point noise (~0),
  * so the phase is atan2(≈0,≈0) — chaotically sensitive to the last bit of every
  * transcendental step. C and Rust share the system libm and stay BIT-IDENTICAL
- * there (0 mismatches), but Java's fdlibm differs by ~1 ULP and this
+ * there (0 mismatches), but Java's fdlibm differs by a few ULP and this
  * ill-conditioning amplifies that to whole degrees. It is not a codegen
  * divergence — every non-degenerate shape agrees within the 1e-9 tolerance, and
  * atan2 of a null signal is mathematically undefined — so no fixed tolerance can
- * separate it from fdlibm noise. The Java leg skips exactly these two functions
- * on exactly the constant shape (reported as a skip count for transparency);
- * every other shape, function, and language stays fully gated. */
+ * separate it from fdlibm noise. HT_TRENDMODE branches on the same phase, so
+ * there the difference is its integer output flipping. The tolerance-lane legs
+ * skip exactly these three functions on exactly the constant shape (reported as
+ * a skip count for transparency); every other shape, function, and language
+ * stays fully gated. */
 static int xlang_illcond(const char *name, int shape)
 {
     return shape == FUZZ_CONSTANT &&
-           (strcmp(name, "HT_DCPHASE") == 0 || strcmp(name, "HT_SINE") == 0);
+           (strcmp(name, "HT_DCPHASE") == 0 || strcmp(name, "HT_SINE") == 0 ||
+            strcmp(name, "HT_TRENDMODE") == 0);
+}
+
+/* A tolerance-lane call is held to its language's bound unless a row names its
+ * language, function and shape: no wildcard, and a call matching no row is not
+ * loosened. A bound is about 3x the largest deviation measured, and a row that
+ * held nothing on an unfiltered run is deleted. A row belongs to the C library
+ * it was measured against, since the golden's libm decides whether a call needs
+ * it: on any other host it neither loosens nor counts as dead. */
+#if defined(__GLIBC__) && defined(__x86_64__)
+#define XLANG_HOST_GLIBC_X86_64 1
+#else
+#define XLANG_HOST_GLIBC_X86_64 0
+#endif
+
+typedef struct
+{
+    int         host;    /* an XLANG_HOST_* value: non-zero on the row's host */
+    const char *lang;
+    const char *func;
+    int         shape;
+    double      tol;
+    long long   held;    /* calls over the language's bound, within the row's */
+    double      maxDev;  /* largest deviation among the row's calls */
+} XlangTolRow;
+
+static XlangTolRow g_xlangTolRows[] = {
+    /* A ROC of +/-3e37 bars cancels to 1e-16 of its operands, so the 1 ULP by
+     * which Go's exp differs from glibc on some ALMA weights moves the output. */
+    { XLANG_HOST_GLIBC_X86_64, "go", "KSTEXT", FUZZ_DOMAIN_MAX, 4e-3, 0, 0.0 }, /* measured 1.296e-3 */
+};
+#define NB_XLANG_TOL_ROWS ((int)(sizeof(g_xlangTolRows)/sizeof(g_xlangTolRows[0])))
+
+static XlangTolRow *xlang_tol_row(const char *lang, const char *func, int shape)
+{
+    for( int i = 0; i < NB_XLANG_TOL_ROWS; i++ )
+        if( g_xlangTolRows[i].host && g_xlangTolRows[i].shape == shape &&
+            strcmp(g_xlangTolRows[i].lang, lang) == 0 &&
+            strcmp(g_xlangTolRows[i].func, func) == 0 )
+            return &g_xlangTolRows[i];
+    return NULL;
+}
+
+/* 0 when every row has a key of its own and loosens its language's bound. */
+static int xlang_tol_rows_invalid(void)
+{
+    int bad = 0;
+    for( int i = 0; i < NB_XLANG_TOL_ROWS; i++ )
+    {
+        const XlangTolRow *r = &g_xlangTolRows[i];
+        if( !r->host ) continue;
+        double bound = codegen_lang_transcendental_tol(r->lang);
+        if( !(bound > 0.0) || !(r->tol > bound) )
+        {
+            printf("FAIL — TOL ROW [%s] TA_%s shape %d: bound %g does not loosen the "
+                   "language's %g.\n", r->lang, r->func, r->shape, r->tol, bound);
+            bad++;
+        }
+        if( xlang_tol_row(r->lang, r->func, r->shape) != r )
+        {
+            printf("FAIL — TOL ROW [%s] TA_%s shape %d is listed twice.\n",
+                   r->lang, r->func, r->shape);
+            bad++;
+        }
+    }
+    return bad;
 }
 
 /* Build a per-function TA_<name> request with LOSSLESS hex-bits inputs (the
@@ -6918,7 +8343,7 @@ static void xlang_build_hex_request(char *buf, const TA_FuncInfo *fi,
         const TA_OptInputParameterInfo *oi;
         TA_GetOptInputParameterInfo(fi->handle, i, &oi);
         if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
-            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.15g", oi->paramName, optVals[i]);
+            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.17g", oi->paramName, optVals[i]);
         else
             pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%d", oi->paramName, (int)optVals[i]);
     }
@@ -6980,7 +8405,7 @@ static void xlang_build_lookback_request(char *buf, const TA_FuncInfo *fi,
         const TA_OptInputParameterInfo *oi;
         TA_GetOptInputParameterInfo(fi->handle, i, &oi);
         if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
-            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.15g", oi->paramName, optVals[i]);
+            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.17g", oi->paramName, optVals[i]);
         else
             pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%d", oi->paramName, (int)optVals[i]);
     }
@@ -7007,14 +8432,14 @@ static long long xlang_lookback_norm(const char *resp, int *present)
 /* ---- Same-server tier agreement: Lookback vs Batch vs Open vs OpenAndFill
  * (issue #256, completing L2's B3+S5) ---------------------------------------
  *
- * A fixed, tiny history, built ONCE and read-only afterward: these calls only
- * need to reach the parameter-validation prologue (plus a little real
- * execution, so a composed function's inner call is validated too, not just
- * its own outer checks) — not the numerics — so LB_TIER_N stays small and the
- * buffer is never rebuilt per call. FUZZ_RANDWALK is real, price-shaped,
- * finite data, already trusted everywhere else in this gate.
+ * A fixed history, built ONCE and read-only afterward. FUZZ_RANDWALK is real,
+ * price-shaped, finite data, already trusted everywhere else in this gate.
+ * A vector whose lookback reaches LB_TIER_N produces no output here, so its
+ * tier compares see return codes only and the array-transport leg compares
+ * nothing for it.
  */
-#define LB_TIER_N 50
+#define LB_TIER_N 256
+typedef char lb_tier_n_fits_fuzz_buf[LB_TIER_N <= FUZZ_MAXN ? 1 : -1];
 static double g_lbTierO[LB_TIER_N], g_lbTierH[LB_TIER_N], g_lbTierL[LB_TIER_N],
               g_lbTierC[LB_TIER_N], g_lbTierV[LB_TIER_N], g_lbTierOI[LB_TIER_N];
 static int    g_lbTierInit = 0;
@@ -7025,6 +8450,30 @@ static void lb_tier_buf_init(void)
     fuzz_gen(FUZZ_RANDWALK, 7, LB_TIER_N,
              g_lbTierO, g_lbTierH, g_lbTierL, g_lbTierC, g_lbTierV, g_lbTierOI);
     g_lbTierInit = 1;
+}
+
+/* Half, not all, of the series: the vectors around the default need more
+ * history than the default itself. */
+static void tier_series_check(const TA_FuncInfo *fi, void *opaque)
+{
+    TA_ParamHolder *ph = NULL;
+    TA_Integer lb = -1;
+    if( TA_ParamHolderAlloc(fi->handle, &ph) != TA_SUCCESS
+        || TA_GetLookback(ph, &lb) != TA_SUCCESS || lb > LB_TIER_N / 2 )
+    {
+        printf("FAIL - TA_%s: default lookback %d needs more than half of the %d-bar\n"
+               "       tier series. Raise LB_TIER_N in test_codegen.c.\n",
+               fi->name, (int)lb, LB_TIER_N);
+        (*(int *)opaque)++;
+    }
+    if( ph ) TA_ParamHolderFree(ph);
+}
+
+static int xlang_tier_series_fits(void)
+{
+    int tooLong = 0;
+    TA_ForEachFunc(tier_series_check, &tooLong);
+    return tooLong == 0;
 }
 
 /* Which fixed LB_TIER_N buffer feeds a given flattened input array slot --
@@ -7068,11 +8517,12 @@ static const TA_Real *xlang_tier_real_buf(int realIndex)
  * handler already answers — see server_gen.rs's emit_c/java/rust/csharp
  * warmup arms). Mirrors xlang_build_hex_request's input serialization. */
 static void xlang_build_tier_request(char *buf, const TA_FuncInfo *fi,
-                                     const double *optVals, int benchMode)
+                                     const double *optVals, int benchMode, int histLen)
 {
+    int nArr = histLen < 0 ? 0 : histLen;
     int pos = codegen_appendf(buf, JSON_BUF_SIZE, 0,
         "{\"method\":\"TA_%s\",\"params\":{\"startIdx\":0,\"endIdx\":%d",
-        fi->name, LB_TIER_N - 1);
+        fi->name, histLen - 1);
 
     int totalRealInputs = 0;
     for( unsigned int i = 0; i < fi->nbInput; i++ )
@@ -7101,7 +8551,7 @@ static void xlang_build_tier_request(char *buf, const TA_FuncInfo *fi,
                 {
                     pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":", comp[c].key);
                     pos = codegen_write_hexbits_array(buf, JSON_BUF_SIZE, pos,
-                                                       xlang_tier_price_buf(comp[c].flag), LB_TIER_N);
+                                                       xlang_tier_price_buf(comp[c].flag), nArr);
                 }
         }
         else if( ii->type == TA_Input_Real )
@@ -7111,7 +8561,7 @@ static void xlang_build_tier_request(char *buf, const TA_FuncInfo *fi,
             else
                 pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"inReal%d\":", realCount);
             pos = codegen_write_hexbits_array(buf, JSON_BUF_SIZE, pos,
-                                              xlang_tier_real_buf(realCount), LB_TIER_N);
+                                              xlang_tier_real_buf(realCount), nArr);
             realCount++;
         }
     }
@@ -7121,7 +8571,7 @@ static void xlang_build_tier_request(char *buf, const TA_FuncInfo *fi,
         const TA_OptInputParameterInfo *oi;
         TA_GetOptInputParameterInfo(fi->handle, i, &oi);
         if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
-            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.15g", oi->paramName, optVals[i]);
+            pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%.17g", oi->paramName, optVals[i]);
         else
             pos = codegen_appendf(buf, JSON_BUF_SIZE, pos, ",\"%s\":%d", oi->paramName, (int)optVals[i]);
     }
@@ -7149,7 +8599,7 @@ typedef struct {
 /* Parse a plain-batch-shaped response (retCode/outBegIdx/outNBElement plus one
  * array field per output, in ta_abstract's logical order) — shared by the
  * batch and OpenAndFill legs below; Open's response carries no array (its
- * value is never wired to a JSON field — see the doc comment on the S5 leg
+ * value is never wired to a JSON field — see the doc comment on the rS5 leg
  * below), so only its retCode is read, directly, by the caller. */
 static void xlang_tier_parse(const TA_FuncInfo *fi, const char *resp, LbTierResp *out)
 {
@@ -7189,48 +8639,64 @@ static void xlang_tier_parse(const TA_FuncInfo *fi, const char *resp, LbTierResp
  * a value contract, not a bit contract" — stream_verify counts exactly this
  * same OpenAndFill-vs-batch case as benign). `tol > 0` is the CROSS-LANGUAGE
  * contract (issue #256's L3, a server vs C's golden): a call reaching a
- * transcendental may land on a different libm (Java's fdlibm, .NET's
- * unguaranteed Math.*), the same CODEGEN_TRANSCENDENTAL_TOL
+ * transcendental may land on a different libm (Java's fdlibm, .NET's or a JS
+ * engine's unguaranteed Math.*), the same per-language bound
  * server_verify()/--xlang-hash already tolerate there — relative for |v|>1,
- * absolute otherwise. A NaN carries no bit contract either way — two NaNs of
- * any payload are a match, at any `tol`, same as `codegen_compare_tol`'s
- * `isnan(c)==isnan(sv)`. That is a statement about the LIBMS, not about the
+ * absolute otherwise. A NaN carries no bit contract either way: two NaNs of
+ * any payload are a match, at any `tol`, as in `codegen_compare_tol`; an
+ * infinity matches only the same infinity. That is a statement about the LIBMS, not about the
  * wire any more: the transport reproduces a payload exactly since #258, but
  * which payload fdlibm or .NET hands back for the same input was never
  * specified.
  * Returns 1 on a real divergence, 0 otherwise; *benign counts the
- * signed-zero-only and NaN-payload-only elements. */
+ * signed-zero-only and NaN-payload-only elements. At `tol > 0` every element
+ * is scanned and *maxDev gets the largest codegen_scaled_dev. */
 static int xlang_tier_data_diff(const TA_FuncInfo *fi, const LbTierResp *a,
-                                const LbTierResp *b, double tol, long long *benign)
+                                const LbTierResp *b, double tol, long long *benign,
+                                double *maxDev)
 {
     if( a->begIdx != b->begIdx || a->nbElement != b->nbElement ) return 1;
     int n = a->nbElement;
+    int bad = 0;
     for( unsigned int o = 0; o < fi->nbOutput && o < LB_TIER_MAX_OUT; o++ )
     {
         if( a->isInt[o] )
         {
             for( int j = 0; j < n; j++ )
-                if( a->intg[o][j] != b->intg[o][j] ) return 1;
+                if( a->intg[o][j] != b->intg[o][j] )
+                {
+                    if( tol <= 0.0 ) return 1;
+                    bad = 1;
+                    break;
+                }
         }
         else
         {
             for( int j = 0; j < n; j++ )
             {
                 double x = a->real[o][j], y = b->real[o][j];
+                if( tol == CODEGEN_TOL_VMATH )
+                {
+                    if( fuzz_vmath_near(x, y) ) continue;
+                    return 1;
+                }
                 if( memcmp(&x, &y, sizeof(double)) == 0 ) continue;
                 if( isnan(x) && isnan(y) ) { (*benign)++; continue; }
-                if( isnan(x) != isnan(y) ) return 1;
                 if( x == y ) { (*benign)++; continue; }   /* +0.0 vs -0.0 */
-                if( tol > 0.0 )
+                if( tol <= 0.0 ) return 1;
+                double dev = codegen_scaled_dev(x, y);
+                if( maxDev && dev > *maxDev ) *maxDev = dev;
+                if( isnan(x) != isnan(y) || !isfinite(x) || !isfinite(y) )
+                    bad = 1;
+                else
                 {
                     double t = (fabs(x) > 1.0) ? tol * fabs(x) : tol;
-                    if( fabs(x - y) <= t ) continue;
+                    if( !(fabs(x - y) <= t) ) bad = 1;
                 }
-                return 1;
             }
         }
     }
-    return 0;
+    return bad;
 }
 
 /* Raw results of one same-server tier probe (batch + Open + OpenAndFill),
@@ -7245,6 +8711,22 @@ typedef struct {
     LbTierResp oafR;
     int        haveOaf;
 } XlangTierResults;
+
+static int xlang_tier_reply_ok(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
+                               const double *optVals, XlangServer *sv, const char *leg)
+{
+    if( !json_lacks_retcode(ctx->tierRespBuf) ) return 1;
+    sv->mism++;
+    if( ctx->reportedThisFunc < 3 )
+    {
+        ctx->reportedThisFunc++;
+        printf("  XLANG TIER NO RETCODE TA_%s  %s on %s: %.160s  params:",
+               funcInfo->name, leg, sv->display, ctx->tierRespBuf);
+        xlang_print_params(funcInfo, optVals);
+        printf("\n");
+    }
+    return 0;
+}
 
 /* Same-backend tier agreement (issue #256's L2, B3+S5): calls batch/Open/
  * OpenAndFill on `sv` for `optVals`, and checks each retCode against
@@ -7262,18 +8744,16 @@ static void xlang_tier_self_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
     memset(out, 0, sizeof(*out));
     int rejected = (lookbackVerdict < 0);
     /* Streaming carries an extra rejection axis batch/lookback do NOT share:
-     * S6 (docs/error-handling-spec.md) — Open and OpenAndFill reject outright
-     * (TA_INSUFFICIENT_HISTORY) when the fixed LB_TIER_N-bar buffer is
-     * shorter than the lookback, where batch just returns a coherent EMPTY
-     * success. A lookback that fits the params but exceeds the buffer (DEMA/
-     * TEMA/T3/MAMA used as an MAType dispatch target can need far more than
-     * SMA/EMA) is therefore an EXPECTED streaming reject, not a divergence —
-     * measured live: APO/MACDEXT/STOCHRSI at their default periods with one
-     * of those as the dispatch MAType. */
+     * rS7 (https://ta-lib.org/spec/streaming/#rs7): Open and OpenAndFill
+     * reject outright (TA_INSUFFICIENT_HISTORY) when the fixed LB_TIER_N-bar
+     * buffer holds fewer than lookback + 1 bars, where batch just returns a
+     * coherent EMPTY success. A lookback the params accept but the buffer
+     * cannot cover is therefore an EXPECTED streaming reject, not a divergence. */
     int streamRejected = rejected || (lookbackVerdict >= LB_TIER_N);
 
-    xlang_build_tier_request(ctx->tierReqBuf, funcInfo, optVals, 0);
-    if( xlang_call(sv, ctx->tierReqBuf, ctx->tierRespBuf) )
+    xlang_build_tier_request(ctx->tierReqBuf, funcInfo, optVals, 0, LB_TIER_N);
+    int called = xlang_call(sv, ctx->tierReqBuf, ctx->tierRespBuf);
+    if( called && xlang_tier_reply_ok(ctx, funcInfo, optVals, sv, "BATCH") )
     {
         xlang_tier_parse(funcInfo, ctx->tierRespBuf, &out->batchR);
         out->haveBatch = 1;
@@ -7296,15 +8776,16 @@ static void xlang_tier_self_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
             }
         }
     }
-    else if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_PIPE_READ_FAILED;
+    else if( !called && ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_PIPE_READ_FAILED;
 
     /* Open/OpenAndFill exist only for streamable functions — every function
      * today, but read from the metadata rather than assume it, since it is a
      * declared flag (streaming: true), not a library-wide constant. */
     if( funcInfo->flags & TA_FUNC_FLG_STREAM )
     {
-        xlang_build_tier_request(ctx->tierReqBuf, funcInfo, optVals, 1);
-        if( xlang_call(sv, ctx->tierReqBuf, ctx->tierRespBuf) )
+        xlang_build_tier_request(ctx->tierReqBuf, funcInfo, optVals, 1, LB_TIER_N);
+        called = xlang_call(sv, ctx->tierReqBuf, ctx->tierRespBuf);
+        if( called && xlang_tier_reply_ok(ctx, funcInfo, optVals, sv, "OPEN") )
         {
             /* Open's own value never reaches a JSON field (every backend's
              * bench_mode==1 arm computes it and discards it — server_gen.rs's
@@ -7332,10 +8813,11 @@ static void xlang_tier_self_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
                 }
             }
         }
-        else if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_PIPE_READ_FAILED;
+        else if( !called && ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_PIPE_READ_FAILED;
 
-        xlang_build_tier_request(ctx->tierReqBuf, funcInfo, optVals, 2);
-        if( xlang_call(sv, ctx->tierReqBuf, ctx->tierRespBuf) )
+        xlang_build_tier_request(ctx->tierReqBuf, funcInfo, optVals, 2, LB_TIER_N);
+        called = xlang_call(sv, ctx->tierReqBuf, ctx->tierRespBuf);
+        if( called && xlang_tier_reply_ok(ctx, funcInfo, optVals, sv, "OPENANDFILL") )
         {
             xlang_tier_parse(funcInfo, ctx->tierRespBuf, &out->oafR);
             out->haveOaf = 1;
@@ -7360,7 +8842,7 @@ static void xlang_tier_self_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
                 }
             }
         }
-        else if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_PIPE_READ_FAILED;
+        else if( !called && ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_PIPE_READ_FAILED;
 
         /* Data-match bonus: whenever this vector was ACCEPTED, batch and
          * OpenAndFill both produced a real array over the same fixed buffer —
@@ -7373,7 +8855,7 @@ static void xlang_tier_self_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
             long long benignHere = 0;
             sv->cases++;
             ctx->tierDataCases++;
-            if( xlang_tier_data_diff(funcInfo, &out->batchR, &out->oafR, 0.0, &benignHere) )
+            if( xlang_tier_data_diff(funcInfo, &out->batchR, &out->oafR, 0.0, &benignHere, NULL) )
             {
                 sv->mism++;
                 if( ctx->reportedThisFunc < 3 )
@@ -7434,6 +8916,89 @@ static int xlang_native_tier_inputs(const TA_FuncInfo *fi, const double *in[], i
     return n;
 }
 
+/* The streaming functions whose lookback refuses a combination of in-range
+ * values: FRAMA, SQZMOM and MAVP. */
+#define XLANG_ORDER_INRANGE_FUNCS 3
+
+/* Opener order (docs/spec-conformance.md, footnote [4]): a vector the lookback
+ * rejects is TA_BAD_PARAM at every history, an empty or negative one included;
+ * an accepted one is TA_INSUFFICIENT_HISTORY below lookback + 1 bars and a
+ * success at exactly lookback + 1. The 256-bar tier check above sees only
+ * accept/reject at a history long enough for most vectors. */
+static int xlang_order_histories(long long verdict, int withNegative, int hist[4])
+{
+    int n = 0;
+    if( withNegative ) hist[n++] = -1;
+    hist[n++] = 0;
+    if( verdict >= 1 && verdict < LB_TIER_N ) hist[n++] = (int)verdict;
+    if( verdict >= 0 && verdict < LB_TIER_N ) hist[n++] = (int)verdict + 1;
+    return n;
+}
+
+static void xlang_order_judge(XlangCtx *ctx, const TA_FuncInfo *fi, const double *optVals,
+                              const char *where, const char *entry, long long verdict,
+                              int inRange, int h, int rc, long long *mism,
+                              long long *armInRange)
+{
+    int want = verdict < 0 ? TA_BAD_PARAM
+             : h < verdict + 1 ? TA_INSUFFICIENT_HISTORY : TA_SUCCESS;
+    if( rc != want )
+    {
+        (*mism)++;
+        ctx->ordMism++;
+        if( ctx->reportedThisFunc < 3 )
+        {
+            ctx->reportedThisFunc++;
+            printf("  XLANG OPENER ORDER TA_%s %s on %s: history %d, lookback %lld, "
+                   "retCode=%d, expected %d  params:",
+                   fi->name, entry, where, h, verdict, rc, want);
+            xlang_print_params(fi, optVals);
+            printf("\n");
+        }
+        return;
+    }
+    if( verdict < 0 )
+    {
+        ctx->ordRejectShort++;
+        if( inRange )
+        {
+            ctx->ordInRangeReject++;
+            (*armInRange)++;
+        }
+    }
+    else if( h < verdict + 1 )
+        ctx->ordInsufficient++;
+    else
+        ctx->ordAtBoundary++;
+}
+
+static void xlang_order_server(XlangCtx *ctx, const TA_FuncInfo *fi, const double *optVals,
+                               XlangServer *sv, long long verdict, int inRange)
+{
+    int hist[4];
+    int nh;
+    if( !(fi->flags & TA_FUNC_FLG_STREAM) ) return;
+    nh = xlang_order_histories(verdict, 0, hist);
+    for( int i = 0; i < nh; i++ )
+    for( int mode = 1; mode <= 2; mode++ )
+    {
+        xlang_build_tier_request(ctx->tierReqBuf, fi, optVals, mode, hist[i]);
+        int called = xlang_call(sv, ctx->tierReqBuf, ctx->tierRespBuf);
+        if( !called )
+        {
+            if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_PIPE_READ_FAILED;
+            return;
+        }
+        if( !xlang_tier_reply_ok(ctx, fi, optVals, sv, mode == 1 ? "OPEN" : "OPENANDFILL") )
+            continue;
+        sv->cases++;
+        xlang_order_judge(ctx, fi, optVals, sv->display, mode == 1 ? "Open" : "OpenAndFill",
+                          verdict, inRange, hist[i],
+                          json_get_int(ctx->tierRespBuf, "retCode"), &sv->mism,
+                          &sv->ordInRangeFunc);
+    }
+}
+
 /* Linear scan of the generated TA_StreamTable (176 entries today) by name.
  * Called at most once per (function, vector) pair here — utterly negligible
  * next to the pipe round-trips the same loop already makes for every real
@@ -7446,6 +9011,51 @@ static const TA_StreamEntry *xlang_stream_entry(const char *name)
         if( strcmp(TA_StreamTable[i].name, name) == 0 )
             return &TA_StreamTable[i];
     return NULL;
+}
+
+static void xlang_order_native(XlangCtx *ctx, const TA_FuncInfo *fi, const double *optVals,
+                               long long verdict, int inRange)
+{
+    static double fillReal[LB_TIER_MAX_OUT][LB_TIER_N];
+    static TA_Integer fillInt[LB_TIER_MAX_OUT][LB_TIER_N];
+    const double *in[NATIVE_TIER_MAX_IN];
+    double optArr[FUZZ_MAX_OPT];
+    double scalarReal[LB_TIER_MAX_OUT];
+    TA_Integer scalarInt[LB_TIER_MAX_OUT];
+    double *openReal[LB_TIER_MAX_OUT], *fillRealP[LB_TIER_MAX_OUT];
+    TA_Integer *openInt[LB_TIER_MAX_OUT], *fillIntP[LB_TIER_MAX_OUT];
+    int hist[4];
+    int nh;
+
+    if( !(fi->flags & TA_FUNC_FLG_STREAM) ) return;
+    const TA_StreamEntry *entry = xlang_stream_entry(fi->name);
+    if( !entry ) return;
+    if( xlang_native_tier_inputs(fi, in, NATIVE_TIER_MAX_IN) < 0 ) return;
+    for( unsigned int i = 0; i < fi->nbOptInput && i < FUZZ_MAX_OPT; i++ )
+        optArr[i] = optVals[i];
+    for( int o = 0; o < LB_TIER_MAX_OUT; o++ )
+    {
+        openReal[o] = &scalarReal[o]; openInt[o] = &scalarInt[o];
+        fillRealP[o] = fillReal[o];   fillIntP[o] = fillInt[o];
+    }
+
+    nh = xlang_order_histories(verdict, 1, hist);
+    for( int i = 0; i < nh; i++ )
+    {
+        void *stream = NULL;
+        TA_Integer beg = 0, nb = 0;
+        TA_RetCode rc = entry->open(&stream, in, hist[i], optArr, openReal, openInt);
+        if( stream ) entry->close(stream);
+        ctx->cNativeCases++;
+        xlang_order_judge(ctx, fi, optVals, "C (native)", "Open", verdict, inRange,
+                          hist[i], rc, &ctx->cNativeMism, &ctx->ordInRangeNativeFunc);
+        stream = NULL;
+        rc = entry->openAndFill(&stream, in, hist[i], optArr, &beg, &nb, fillRealP, fillIntP);
+        if( stream ) entry->close(stream);
+        ctx->cNativeCases++;
+        xlang_order_judge(ctx, fi, optVals, "C (native)", "OpenAndFill", verdict, inRange,
+                          hist[i], rc, &ctx->cNativeMism, &ctx->ordInRangeNativeFunc);
+    }
 }
 
 /* Native, in-process equivalent of xlang_tier_self_check, for C itself
@@ -7628,7 +9238,7 @@ static void xlang_tier_native_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
             long long benignHere = 0;
             ctx->cNativeCases++;
             ctx->tierDataCases++;
-            if( xlang_tier_data_diff(funcInfo, &out->batchR, &out->oafR, 0.0, &benignHere) )
+            if( xlang_tier_data_diff(funcInfo, &out->batchR, &out->oafR, 0.0, &benignHere, NULL) )
             {
                 ctx->cNativeMism++;
                 if( ctx->reportedThisFunc < 3 )
@@ -7651,18 +9261,20 @@ static void xlang_tier_native_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
  * OpenAndFill retCode — and, where both accepted, the batch/OpenAndFill
  * output data — match what C's own native in-process call
  * (`g`, from xlang_tier_native_check) produced for the SAME vector? Data is
- * compared at `sv`'s transcendental tolerance (Java's fdlibm, C#'s
- * unguaranteed Math.*), the same rule server_verify()/--xlang-hash already
+ * compared at `sv`'s transcendental bound (Java's fdlibm, C#'s and a JS
+ * engine's unguaranteed Math.*), the same rule server_verify()/--xlang-hash already
  * use elsewhere — never for Open, which carries no data to compare (see
  * xlang_tier_self_check). */
 static void xlang_tier_gold_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
                                   const double *optVals, XlangServer *sv,
                                   const XlangTierResults *g, const XlangTierResults *r)
 {
-    double tol = ( sv->tolTranscendental &&
+    double tol = ( sv->tolTranscendental > 0.0 &&
                    codegen_call_is_transcendental(funcInfo->handle, optVals,
                                                   (int)funcInfo->nbOptInput) )
-                 ? CODEGEN_TRANSCENDENTAL_TOL : 0.0;
+                 ? sv->tolTranscendental
+                 : codegen_call_needs_vmath_tol(sv->name, funcInfo->name)
+                 ? CODEGEN_TOL_VMATH : 0.0;
 
     if( g->haveBatch && r->haveBatch )
     {
@@ -7690,7 +9302,13 @@ static void xlang_tier_gold_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
             long long benignHere = 0;
             sv->cases++;
             ctx->l3DataCases++;
-            if( xlang_tier_data_diff(funcInfo, &g->batchR, &r->batchR, tol, &benignHere) )
+            if( tol == CODEGEN_TOL_VMATH ) ctx->l3VmathCases++;
+            double maxDev = 0.0;
+            int diverged = xlang_tier_data_diff(funcInfo, &g->batchR, &r->batchR, tol,
+                                                &benignHere, &maxDev);
+            if( tol > 0.0 && g->batchR.nbElement > 0 )
+                codegen_transcendental_note(sv->name, funcInfo->name, maxDev);
+            if( diverged )
             {
                 sv->mism++;
                 if( ctx->reportedThisFunc < 3 )
@@ -7757,7 +9375,13 @@ static void xlang_tier_gold_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
             long long benignHere = 0;
             sv->cases++;
             ctx->l3DataCases++;
-            if( xlang_tier_data_diff(funcInfo, &g->oafR, &r->oafR, tol, &benignHere) )
+            if( tol == CODEGEN_TOL_VMATH ) ctx->l3VmathCases++;
+            double maxDev = 0.0;
+            int diverged = xlang_tier_data_diff(funcInfo, &g->oafR, &r->oafR, tol,
+                                                &benignHere, &maxDev);
+            if( tol > 0.0 && g->oafR.nbElement > 0 )
+                codegen_transcendental_note(sv->name, funcInfo->name, maxDev);
+            if( diverged )
             {
                 sv->mism++;
                 if( ctx->reportedThisFunc < 3 )
@@ -7786,9 +9410,7 @@ static void xlang_tier_gold_check(XlangCtx *ctx, const TA_FuncInfo *funcInfo,
  * silently pass. If it does not round-trip, ANY comparison built on plain
  * arrays instead of the hash (including the tier-agreement leg above) reads
  * a false divergence that is really the wire format losing precision, not
- * the numerics — the exact trap that once made the frozen v0.6.4 oracle need
- * a shadow-patched serializer of its own, because the ordinary C server's
- * %.15g silently cost ~1 ULP.
+ * the numerics: a %.15g writer silently costs ~1 ULP.
  *
  * Every backend now writes real output arrays as hex-of-IEEE-bits (#257 for
  * C's %.15g, #258 for Java's NaN token, both landing on ONE lossless format
@@ -7884,7 +9506,7 @@ static void xlang_array_transport_one(const TA_FuncInfo *fi, void *opaqueData)
     XlangArrayTransportCtx *actx = (XlangArrayTransportCtx *)opaqueData;
     XlangCtx *ctx = actx->ctx;
 
-    if( !codegen_matches_filter(ctx->functionFilter, fi->name) ) return;
+    if( !filterMatchesName(ctx->functionFilter, fi->name) ) return;
 
     for( unsigned int i = 0; i < fi->nbInput; i++ )
     {
@@ -7895,11 +9517,8 @@ static void xlang_array_transport_one(const TA_FuncInfo *fi, void *opaqueData)
 
     /* Capped at LB_TIER_N, NOT a free choice: LbTierResp (reused here from the
      * tier-agreement leg above) sizes its arrays to that constant, and a
-     * larger N would parse past it into uninitialized stack memory -- which
-     * is exactly what happened here before this fix: it hashed garbage past
-     * element 50 and got the SAME wrong hash for C and Rust alike, since
-     * "garbage" was really just whatever the stack held from the previous
-     * call, not anything language-specific. */
+     * larger N would parse past it into uninitialized stack memory, which
+     * hashes the same garbage for every language and so still matches. */
     enum { N = LB_TIER_N };
     fuzz_gen(FUZZ_RANDWALK, 1, N, g_fzBuf[0], g_fzBuf[1], g_fzBuf[2], g_fzBuf[3], g_fzBuf[4], g_fzBuf[5]);
     TA_History hist;
@@ -7914,7 +9533,7 @@ static void xlang_array_transport_one(const TA_FuncInfo *fi, void *opaqueData)
         const TA_OptInputParameterInfo *oi;
         TA_GetOptInputParameterInfo(fi->handle, i, &oi);
         optVals[i] = (oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList)
-                     ? fuzz_canon15(oi->defaultValue) : (double)(int)oi->defaultValue;
+                     ? oi->defaultValue : (double)(int)oi->defaultValue;
     }
 
     for( int s = 0; s < ctx->nsv; s++ )
@@ -8027,6 +9646,9 @@ static void xlang_lookback_leg(const TA_FuncInfo *funcInfo, XlangCtx *ctx,
     if( TA_GetLookback(paramHolder, &defRaw) != TA_SUCCESS ) defRaw = -1;
     long long defLb = (defRaw < 0) ? -1 : (long long)defRaw;
 
+    ctx->ordInRangeNativeFunc = 0;
+    for( int s = 0; s < ctx->nsv; s++ ) ctx->sv[s].ordInRangeFunc = 0;
+
     for( int k = 0; k < nvec; k++ )
     {
         xlang_set_opt_params(paramHolder, funcInfo, vec[k]);
@@ -8084,6 +9706,7 @@ static void xlang_lookback_leg(const TA_FuncInfo *funcInfo, XlangCtx *ctx,
          * available (no spawn, so no failure mode to gate on). */
         XlangTierResults goldResults;
         xlang_tier_native_check(ctx, funcInfo, paramHolder, vec[k], gold, &goldResults);
+        xlang_order_native(ctx, funcInfo, vec[k], gold, kind[k] != FUZZ_VEC_REJECT);
 
         for( int sIdx = 0; sIdx < ctx->nsv; sIdx++ )
         {
@@ -8136,17 +9759,144 @@ static void xlang_lookback_leg(const TA_FuncInfo *funcInfo, XlangCtx *ctx,
 
             /* ---- Same-backend tier agreement (issue #256's L2) ----
              * `srv` (this server's OWN lookback verdict, just parsed above) is
-             * the reference here — not `gold`. No cross-language comparison in
+             * the reference here, not `gold`. No cross-language comparison in
              * this half: a backend validating its own params differently from
              * C is server_verify()'s explicitly-declined question
              * (server_verify.c), not this one. */
             XlangTierResults r;
             xlang_tier_self_check(ctx, funcInfo, vec[k], sv, srv, &r);
+            xlang_order_server(ctx, funcInfo, vec[k], sv, srv, kind[k] != FUZZ_VEC_REJECT);
 
             /* ---- Cross-language Golden Check (issue #256's L3) ---- */
             xlang_tier_gold_check(ctx, funcInfo, vec[k], sv, &goldResults, &r);
         }
     }
+
+    /* A vector C's lookback refuses with every value in range must reach
+     * every streaming server's openers too. */
+    if( ctx->ordInRangeNativeFunc > 0 && (funcInfo->flags & TA_FUNC_FLG_STREAM) )
+    {
+        ctx->ordInRangeFuncs++;
+        for( int s = 0; s < ctx->nsv; s++ )
+        {
+            if( !ctx->sv[s].open || ctx->sv[s].ordInRangeFunc > 0 ) continue;
+            ctx->sv[s].mism++;
+            ctx->ordMism++;
+            printf("  XLANG OPENER ORDER TA_%s on %s: none of C's %lld in-range refusals "
+                   "reached its openers\n", funcInfo->name, ctx->sv[s].display,
+                   ctx->ordInRangeNativeFunc);
+        }
+    }
+}
+
+/* The lookback under each Auto level of the unstable period, every server
+ * against C, on every accepted vector plus one with every integer period at its
+ * maximum (the only way into VIDYA's saturating arm). An Auto count depends on
+ * the parameters, so this is the one check that the four renderings of every
+ * rule agree: the leg above pins every id at 0.
+ */
+static void xlang_auto_lookback_leg(const TA_FuncInfo *funcInfo, XlangCtx *ctx,
+                                    TA_ParamHolder *paramHolder,
+                                    const double vec[FUZZ_MAX_VEC][FUZZ_MAX_OPT],
+                                    const char *kind, int nvec)
+{
+    static const unsigned int level[2] = { TA_UNSTABLE_AUTO_PREC_4, TA_UNSTABLE_AUTO_PREC_8 };
+    double atMax[FUZZ_MAX_OPT];
+
+    for( unsigned int i = 0; i < funcInfo->nbOptInput && i < FUZZ_MAX_OPT; i++ )
+    {
+        const TA_OptInputParameterInfo *oi;
+        TA_GetOptInputParameterInfo(funcInfo->handle, i, &oi);
+        atMax[i] = vec[0][i];
+        if( oi->type == TA_OptInput_IntegerRange )
+            atMax[i] = (double)((const TA_IntegerRange *)oi->dataSet)->max;
+    }
+
+    for( int l = 0; l <= 2; l++ )
+    {
+        /* The third pass puts every server back at 0, as the legs below expect. */
+        unsigned int setting = l < 2 ? level[l] : 0;
+        TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, setting);
+        codegen_appendf(ctx->reqBuf, JSON_BUF_SIZE, 0,
+            "{\"method\":\"set_unstable_period\",\"params\":{\"id\":%d,\"period\":%u}}",
+            (int)TA_FUNC_UNST_ALL, setting);
+        for( int sIdx = 0; sIdx < ctx->nsv; sIdx++ )
+        {
+            XlangServer *sv = &ctx->sv[sIdx];
+            if( !sv->open ) continue;
+            if( !xlang_call(sv, ctx->reqBuf, ctx->respBuf) || json_is_error(ctx->respBuf) )
+            {
+                printf("  XLANG AUTO LOOKBACK [%s] TA_%s: set_unstable_period(%u) refused: %.120s\n",
+                       sv->display, funcInfo->name, setting, ctx->respBuf);
+                if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_OUTPUT_MISMATCH;
+                sv->mism++;
+            }
+        }
+        if( l == 2 ) break;
+
+        for( int k = 0; k <= nvec; k++ )
+        {
+            const double *v = k < nvec ? vec[k] : atMax;
+            if( k < nvec && kind[k] != FUZZ_VEC_NORMAL ) continue;
+
+            xlang_set_opt_params(paramHolder, funcInfo, v);
+            TA_Integer goldRaw = -1;
+            if( TA_GetLookback(paramHolder, &goldRaw) != TA_SUCCESS ) continue;
+            long long gold = (long long)goldRaw;
+
+            TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, 0);
+            TA_Integer at0 = -1;
+            if( TA_GetLookback(paramHolder, &at0) != TA_SUCCESS ) at0 = goldRaw;
+            TA_SetUnstablePeriod(TA_FUNC_UNST_ALL, setting);
+
+            xlang_build_lookback_request(ctx->reqBuf, funcInfo, v);
+            for( int sIdx = 0; sIdx < ctx->nsv; sIdx++ )
+            {
+                XlangServer *sv = &ctx->sv[sIdx];
+                if( !sv->open ) continue;
+                if( !xlang_call(sv, ctx->reqBuf, ctx->respBuf) )
+                {
+                    if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_PIPE_READ_FAILED;
+                    sv->mism++;
+                    continue;
+                }
+                int present = 0;
+                long long srv = xlang_lookback_norm(ctx->respBuf, &present);
+                sv->cases++;
+                ctx->autoLbCases++;
+                if( goldRaw != at0 ) ctx->autoLbMoved++;
+                if( !present || srv != gold )
+                {
+                    sv->mism++;
+                    if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_OUTPUT_MISMATCH;
+                    if( ctx->reportedThisFunc < 3 )
+                    {
+                        ctx->reportedThisFunc++;
+                        printf("  XLANG AUTO LOOKBACK MISMATCH TA_%s at TA_INDEX_MAX+%u  C %lld vs %s %lld  params:",
+                               funcInfo->name, setting - (unsigned int)TA_INDEX_MAX, gold, sv->display,
+                               present ? srv : -2LL);
+                        xlang_print_params(funcInfo, v);
+                        printf("\n");
+                    }
+                }
+            }
+        }
+    }
+}
+
+static int xlang_period_selector(const TA_FuncInfo *fi)
+{
+    int realIndex = 0;
+    for( unsigned int i = 0; i < fi->nbInput; i++ )
+    {
+        const TA_InputParameterInfo *ii;
+        TA_GetInputParameterInfo(fi->handle, i, &ii);
+        if( ii->type != TA_Input_Real ) continue;
+        if( ii->paramName && strcmp(ii->paramName, "inPeriods") == 0 )
+            return realIndex == 1 ? 1 : -1;
+        realIndex++;
+    }
+    return 0;
 }
 
 /* Issue ONE hash-mode call for `optVals` against `sv` and parse the reply
@@ -8163,8 +9913,8 @@ static int xlang_hash_call(XlangCtx *ctx, XlangServer *sv, const TA_FuncInfo *fi
      * (TA_FUNC_UNST_ADX) whatever function was called. The per-function method
      * hardcodes the right id in its generated handler, so the unstable legs
      * take the hex transport on every server. */
-    if( sv->usesSeed && unstPeriod == 0 )
-        fuzz_build_request(ctx->reqBuf, fi, s, e, shape, seed, n, optVals, 0);
+    if( sv->usesSeed && unstPeriod == 0 && xlang_period_selector(fi) == 0 )
+        fuzz_build_request(ctx->reqBuf, fi, s, e, shape, seed, n, optVals, 0, 0);
     else
         xlang_build_hex_request(ctx->reqBuf, fi, hist, n, s, e, optVals, unstPeriod, 1);
 
@@ -8188,7 +9938,7 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     unsigned int i;
 
     if( ctx->error != TA_TEST_PASS ) return;
-    if( !codegen_matches_filter(ctx->functionFilter, funcInfo->name) ) return;
+    if( !filterMatchesName(ctx->functionFilter, funcInfo->name) ) return;
     ctx->funcsSwept++;
 
     /* See fuzz_one_function: a silent skip would remove this function from the
@@ -8208,6 +9958,16 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         const TA_InputParameterInfo *ii;
         TA_GetInputParameterInfo(funcInfo->handle, i, &ii);
         if( ii->type == TA_Input_Integer ) return;   /* no test data */
+    }
+
+    const int rampPeriods = xlang_period_selector(funcInfo);
+    if( rampPeriods < 0 )
+    {
+        printf("XLANG [TA_%s]: inPeriods is not the second real input, so the "
+               "period ramp cannot reach it\n", funcInfo->name);
+        ctx->funcsWithFailures++;
+        ctx->error = TA_CODEGEN_OUTPUT_MISMATCH;
+        return;
     }
 
     TA_ParamHolder *paramHolder = NULL;
@@ -8232,7 +9992,7 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     /* frozenOracle=0: the current-vs-current path, so the sweep also carries the
      * two contract classes flagged in `kind` (issue #148). */
     memset(kind, FUZZ_VEC_NORMAL, sizeof(kind));
-    int nvec = fuzz_build_vectors(funcInfo, vec, &vecOverflow, 0, kind);
+    int nvec = fuzz_build_vectors(funcInfo, vec, &vecOverflow, 0, 0, 0, kind);
     if( vecOverflow > 0 )
     {
         printf("XLANG VECTOR OVERFLOW [TA_%s]: %d parameter value(s) dropped\n",
@@ -8245,12 +10005,11 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     }
 
     /* ---- Unstable-period axis (#116) ----
-     * The parameter sweep above holds the unstable period at 0, so until now
-     * nothing in this gate exercised a non-zero one: that axis was covered only
-     * by the ref differential sweep, i.e. only by the frozen ta_ref_serve, and
-     * would have been lost with it. XLANG_UNST_PERIOD runs FIRST and 0 LAST so
-     * every function leaves the servers at the value the next one expects. */
-    int unstVals[2] = { 0, 0 };
+     * The parameter sweep above holds the unstable period at 0. XLANG_UNST_PERIOD
+     * runs FIRST and 0 LAST so every function leaves the servers at the value
+     * the next one expects. */
+    int unstVals[3] = { 0, 0, 0 };
+    int evVals[3] = { 0, 0, 0 };
     int nUnst = 1;
     TA_FuncUnstId unstId = get_unst_id(funcInfo->name);
     if( (funcInfo->flags & TA_FUNC_FLG_UNST_PER) && unstId != TA_TEST_UNST_NONE )
@@ -8286,22 +10045,44 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         ctx->unstFuncs++;
     }
 
+    /* ---- EMA variation axis ----
+     * Last, at unstable 0, for a function whose output FIRST_BAR_SEED moves on
+     * one corpus; the servers are put back to SMA_SEED after the loop. */
+    long long evMovedHere = 0;
+    {
+        fuzz_gen(0, 1, 240, g_fzBuf[0], g_fzBuf[1], g_fzBuf[2], g_fzBuf[3], g_fzBuf[4], g_fzBuf[5]);
+        hist.nbBars = 240;
+        if( codegen_ema_variation_moves(funcInfo, &hist) )
+        {
+            evVals[nUnst] = 1;
+            nUnst++;
+            ctx->evFuncs++;
+        }
+    }
+    int serverEv = 0;
+
     static const int sizes[] = {40, 120, 240};
     static const int seeds[] = {1, 2, 3};
     ctx->reportedThisFunc = 0;
     long long mismBefore = 0;
     for( int s = 0; s < ctx->nsv; s++ ) mismBefore += ctx->sv[s].mism;
+    for( int s = 0; s < ctx->nsv; s++ )
+        if( ctx->sv[s].open &&
+            codegen_call_needs_vmath_tol(ctx->sv[s].name, funcInfo->name) )
+            ctx->vmathDue++;
 
     /* Lookback tier first — same vectors, no data needed (issue #148). */
     xlang_lookback_leg(funcInfo, ctx, paramHolder, (const double (*)[FUZZ_MAX_OPT])vec,
                        kind, nvec);
+    xlang_auto_lookback_leg(funcInfo, ctx, paramHolder, (const double (*)[FUZZ_MAX_OPT])vec,
+                            kind, nvec);
     /* xlang_lookback_leg's native Batch check (xlang_tier_native_check, #256)
-     * rebinds paramHolder's INPUT pointers to its own tiny LB_TIER_N buffers
+     * rebinds paramHolder's INPUT pointers to the tier buffers
      * for the duration of that check. Restore them to `hist` (g_fzBuf) before
      * the main loop below, which assumes the ONE setup_inputs() call above
      * still holds — it never re-binds inputs itself, only outputs (per call,
      * inside the `ri` loop), so left unrestored every comparison after the
-     * lookback leg would silently run over stale 50-bar tier data instead of
+     * lookback leg would silently run over the tier data instead of
      * each iteration's freshly generated corpus. */
     setup_inputs(paramHolder, funcInfo, &hist);
 
@@ -8311,9 +10092,28 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
     for( int zi = 0; zi < (int)(sizeof(sizes)/sizeof(sizes[0])); zi++ )
     {
         const int curUnst = unstVals[ui];
+        const int curEv = evVals[ui];
         int n = sizes[zi]; if( n > FUZZ_MAXN ) n = FUZZ_MAXN;
+        if( curEv != serverEv )
+        {
+            for( int sIdx = 0; sIdx < ctx->nsv; sIdx++ )
+                if( ctx->sv[sIdx].open
+                    && !codegen_set_ema_variation(&ctx->sv[sIdx].cp, curEv, ctx->respBuf) )
+                {
+                    printf("  XLANG EMA VARIATION [%s] TA_%s: set_ema_variation(%d) refused: %.120s\n",
+                           ctx->sv[sIdx].display, funcInfo->name, curEv, ctx->respBuf);
+                    ctx->sv[sIdx].mism++;
+                    if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_OUTPUT_MISMATCH;
+                }
+            serverEv = curEv;
+        }
+        TA_SetEMAVariation(curEv ? TA_EMAVariation_FIRST_BAR_SEED : TA_EMAVariation_SMA_SEED);
         fuzz_gen(shape, seeds[si], n,
                  g_fzBuf[0], g_fzBuf[1], g_fzBuf[2], g_fzBuf[3], g_fzBuf[4], g_fzBuf[5]);
+        /* On the fuzz volume (>= 1000) every inPeriods bar clamps to
+         * optInMaxPeriod; the ramp spans both clamps of the default [2, 30]. */
+        if( rampPeriods )
+            for( int b = 0; b < n; b++ ) g_fzBuf[4][b] = (double)(b % 42 - 1);
         hist.nbBars = (unsigned int)n;
         p.nbBars = n;
 
@@ -8327,11 +10127,11 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
             /* Same argument for the unstable axis: both contract classes assert
              * parameter VALIDATION, which runs before any unstable-period logic,
              * so repeating them at a non-zero period adds no discrimination. */
-            if( kind[k] != FUZZ_VEC_NORMAL && curUnst != 0 ) continue;
+            if( kind[k] != FUZZ_VEC_NORMAL && (curUnst != 0 || curEv) ) continue;
 
             xlang_set_opt_params(paramHolder, funcInfo, vec[k]);
 
-            /* subranges: full + two deterministic random windows (as --fuzz-064),
+            /* subranges: full + two deterministic random windows (as --ref),
              * plus -- once per (function, parameter vector) -- every ordered pair
              * drawn from {0,1,2,3}.
              *
@@ -8415,10 +10215,23 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                     xlang_set_opt_params(paramHolder, funcInfo, vec[k]);
                 }
 
+                unsigned long long smaHash = 0;
+                TA_RetCode smaRc = TA_SUCCESS;
+                if( curEv )
+                {
+                    TA_Integer smaBeg = 0, smaNb = 0;
+                    TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
+                    smaRc = TA_CallFunc(paramHolder, s, e, &smaBeg, &smaNb);
+                    smaHash = fuzz_hash_local(&p, (smaRc == TA_SUCCESS) ? smaNb : 0);
+                    TA_SetEMAVariation(TA_EMAVariation_FIRST_BAR_SEED);
+                }
                 TA_RetCode curRc = TA_CallFunc(paramHolder, s, e, &curBeg, &curNb);
                 unsigned long long curHash =
                     fuzz_hash_local(&p, (curRc == TA_SUCCESS) ? curNb : 0);
                 if( curRc == TA_SUCCESS && curNb > 0 ) ctx->nonEmpty++;
+                if( curEv && curRc == TA_SUCCESS && smaRc == TA_SUCCESS && curNb > 0
+                    && curHash != smaHash )
+                    evMovedHere++;
 
                 if( kind[k] == FUZZ_VEC_SENTINEL )
                 {
@@ -8528,40 +10341,41 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                     }
 
                     /* Each server's request follows its transport. Seed servers
-                     * (Rust) regenerate inputs from (shape,seed,n) via
+                     * (Rust, Go) regenerate inputs from (shape,seed,n) via
                      * gen_present; hex servers (Java, C# — no fuzz_gen port) get
                      * the driver's exact arrays losslessly. The tolerance lane is
                      * a SEPARATE per-server flag, not implied by the transport:
-                     * only Java (tolTranscendental) drops a transcendental-using
-                     * call to the element compare — C# stays bitwise on all of
-                     * them. */
-                    int tolPath = 0;
+                     * every server but Rust (tolTranscendental) drops a
+                     * transcendental-using call to the element compare. */
+                    /* A hash cannot be held within a tolerance, so such a call
+                     * leaves the seed transport for the arrays. */
+                    int vm = kind[k] != FUZZ_VEC_REJECT &&
+                             codegen_call_needs_vmath_tol(sv->name, funcInfo->name);
+                    /* A rejected vector stays on the hash path even on a
+                     * transcendental: want_hash returns right after the call,
+                     * whereas the tolerance path serialises the outputs, and
+                     * sending a rejected vector down that path killed the Java
+                     * server. */
+                    int tolPath = vm ||
+                                  ( sv->tolTranscendental > 0.0 &&
+                                    kind[k] != FUZZ_VEC_REJECT &&
+                                    codegen_call_is_transcendental(funcInfo->handle, vec[k],
+                                                                   (int)funcInfo->nbOptInput) );
+                    /* Chaotic phase of a null signal — not comparable across
+                     * libms. Gated on tolPath, so exactly the servers that
+                     * cannot be held bitwise on transcendentals skip it
+                     * (Java, and C# since run 30776189041). Rust and the C
+                     * golden stay bitwise there. */
+                    if( tolPath && xlang_illcond(funcInfo->name, shape) )
+                    { ctx->illcondSkipped++; continue; }
                     /* curUnst != 0 forces the hex transport even for a seed
                      * server — see xlang_hash_call for why abstract_call cannot
                      * carry an unstable period. */
-                    if( sv->usesSeed && curUnst == 0 )
-                        fuzz_build_request(ctx->reqBuf, funcInfo, s, e, shape, seeds[si], n, vec[k], 0);
+                    if( sv->usesSeed && curUnst == 0 && !rampPeriods && !tolPath )
+                        fuzz_build_request(ctx->reqBuf, funcInfo, s, e, shape, seeds[si], n, vec[k], 0, 0);
                     else
-                    {
-                        /* A rejected vector stays on the hash path even on a
-                         * transcendental: want_hash returns right after the call,
-                         * whereas the tolerance path serialises the outputs, and
-                         * sending a rejected vector down that path killed the Java
-                         * server. */
-                        tolPath = sv->tolTranscendental &&
-                                  kind[k] != FUZZ_VEC_REJECT &&
-                                  codegen_call_is_transcendental(funcInfo->handle, vec[k],
-                                                                 (int)funcInfo->nbOptInput);
-                        /* Chaotic phase of a null signal — not comparable across
-                         * libms. Gated on tolPath, so exactly the servers that
-                         * cannot be held bitwise on transcendentals skip it
-                         * (Java, and C# since run 30776189041). Rust and the C
-                         * golden stay bitwise there. */
-                        if( tolPath && xlang_illcond(funcInfo->name, shape) )
-                        { ctx->illcondSkipped++; continue; }
                         xlang_build_hex_request(ctx->reqBuf, funcInfo, &hist, n, s, e, vec[k],
                                                 curUnst, !tolPath);
-                    }
 
                     if( !xlang_call(sv, ctx->reqBuf, ctx->respBuf) )
                     {
@@ -8570,17 +10384,36 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                         continue;
                     }
                     sv->cases++;
-                    if( tolPath ) ctx->tolCases++;
+                    if( !vm && kind[k] != FUZZ_VEC_REJECT ) sv->laneEligible++;
+                    if( tolPath && !vm ) { ctx->tolCases++; sv->tolCases++; }
                     if( curUnst )  ctx->unstCases++;
+                    if( curEv )    ctx->evCases++;
                     if( kind[k] == FUZZ_VEC_REJECT ) ctx->oorCases++;
 
                     if( tolPath )
                     {
                         CTolDetail d;
+                        XlangTolRow *row = vm ? NULL
+                                              : xlang_tol_row(sv->name, funcInfo->name, shape);
+                        double callTol = vm ? CODEGEN_TOL_VMATH
+                                            : row ? row->tol : sv->tolTranscendental;
                         CTolVerdict cv = codegen_compare_tol(ctx->respBuf, funcInfo->nbOutput,
                                                              p.outputIsInteger, goldBufs,
-                                                             curRc, curBeg, curNb,
-                                                             CODEGEN_TRANSCENDENTAL_TOL, &d);
+                                                             curRc, curBeg, curNb, callTol, &d);
+                        if( d.nbNear > 0 ) ctx->vmathCases++;
+                        if( !vm && cv != CTOL_RETCODE && cv != CTOL_SHAPE && cv != CTOL_COUNT
+                            && curRc == TA_SUCCESS && curNb > 0 )
+                        {
+                            /* A row's excess stays out of the function's maximum,
+                             * which is held to the language's bound. */
+                            if( row && !(d.maxDev <= sv->tolTranscendental) )
+                            {
+                                row->held++;
+                                if( !(d.maxDev <= row->maxDev) ) row->maxDev = d.maxDev;
+                            }
+                            else
+                                codegen_transcendental_note(sv->name, funcInfo->name, d.maxDev);
+                        }
                         if( cv != CTOL_MATCH )
                         {
                             sv->mism++;
@@ -8593,10 +10426,17 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
                                 xlang_print_params(funcInfo, vec[k]);
                                 printf("\n    retCode %d/%d  begIdx %d/%d  nbElem %d/%d",
                                        (int)curRc, d.rc, curBeg, d.begIdx, curNb, d.nbElement);
-                                if( cv == CTOL_VALUE && !d.isInt )
-                                    printf("  out%d[%d] C=%.17g server=%.17g diff=%.3g (tol %g)",
-                                           d.output, d.element, d.cReal, d.sReal,
-                                           fabs(d.cReal - d.sReal), CODEGEN_TRANSCENDENTAL_TOL);
+                                if( cv == CTOL_VALUE && !d.isInt && vm )
+                                    printf("  out%d[%d] C=%.17g (%a) server=%.17g (%a), "
+                                           "kernel against libm",
+                                           d.output, d.element, d.cReal, d.cReal,
+                                           d.sReal, d.sReal);
+                                else if( cv == CTOL_VALUE && !d.isInt )
+                                    printf("  out%d[%d] C=%.17g (%a) server=%.17g (%a) "
+                                           "scaled diff=%.3g (tol %g)",
+                                           d.output, d.element, d.cReal, d.cReal,
+                                           d.sReal, d.sReal,
+                                           codegen_scaled_dev(d.cReal, d.sReal), callTol);
                                 else if( cv == CTOL_VALUE )
                                     printf("  int out%d[%d] C=%d server=%d",
                                            d.output, d.element, d.cInt, d.sInt);
@@ -8640,6 +10480,23 @@ static void xlang_one_function(const TA_FuncInfo *funcInfo, void *opaqueData)
         }
     }
 
+    TA_SetEMAVariation(TA_EMAVariation_SMA_SEED);
+    if( serverEv )
+        for( int sIdx = 0; sIdx < ctx->nsv; sIdx++ )
+            if( ctx->sv[sIdx].open && !codegen_set_ema_variation(&ctx->sv[sIdx].cp, 0, ctx->respBuf) )
+            {
+                ctx->sv[sIdx].mism++;
+                if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_OUTPUT_MISMATCH;
+            }
+    ctx->evMoved += evMovedHere;
+    if( evVals[nUnst - 1] && evMovedHere == 0 )
+    {
+        printf("  XLANG EMA VARIATION VACUOUS [TA_%s]: no golden call under FIRST_BAR_SEED "
+               "differed from SMA_SEED\n", funcInfo->name);
+        for( int sIdx = 0; sIdx < ctx->nsv; sIdx++ ) ctx->sv[sIdx].mism++;
+        if( ctx->error == TA_TEST_PASS ) ctx->error = TA_CODEGEN_OUTPUT_MISMATCH;
+    }
+
     long long mismAfter = 0;
     for( int s = 0; s < ctx->nsv; s++ ) mismAfter += ctx->sv[s].mism;
     if( mismAfter > mismBefore ) ctx->funcsWithFailures++;
@@ -8654,19 +10511,24 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
     printf("Cross-language BITWISE parity gate (--xlang-hash)\n");
     printf("=============================================\n");
 
+    if( !xlang_tier_series_fits() )
+        return TA_CODEGEN_TIER_SERIES_TOO_SHORT;
+    if( xlang_tol_rows_invalid() )
+        return TA_CODEGEN_OUTPUT_MISMATCH;
+
     /* Each generated language server, diffed against the in-process C golden (C
-     * is the golden, not a server row). Rust uses the seed transport
-     * (gen_present + fuzz_in_hash); Java and the managed C# use the lossless
-     * hex-bits transport (usesSeed=0 — no fuzz_gen port). Java and C# both
-     * relax their transcendental-using calls to the 1e-9 element compare
-     * (tolTranscendental=1) for different reasons: Java's fdlibm is not the C
-     * libm, and .NET does not guarantee `Math.*` reaches the platform libm.
-     * Every non-transcendental call in both stays bitwise. Rust reaches the
-     * same libm as the golden and is bitwise throughout. */
+     * is the golden, not a server row). Rust and Go use the seed transport
+     * (gen_present + fuzz_in_hash); Java, the managed C# and TS use the
+     * lossless hex-bits transport (usesSeed=0). Java, C#, TS and Go relax their transcendental-using calls to an element
+     * compare at their language's bound: none of their math libraries is guaranteed
+     * to be the platform libm. Every non-transcendental call stays bitwise. */
     static XlangServer servers[] = {
-        {"rust",   "Rust", argv_rust,   1, 0, 0, {0}, 0, 0, 0, 0},
-        {"java",   "Java", argv_java,   0, 0, 0, {0}, 0, 0, 0, 0},
-        {"csharp", "C#",   argv_csharp, 0, 0, 0, {0}, 0, 0, 0, 0},
+        {"rust",   "Rust",       argv_rust,   1, 0, 0, {0}, 0, 0, 0, 0, 0, 0},
+        {"java",   "Java",       argv_java,   0, 0, 0, {0}, 0, 0, 0, 0, 0, 0},
+        {"csharp", "C#",         argv_csharp, 0, 0, 0, {0}, 0, 0, 0, 0, 0, 0},
+        {"ts",     "TypeScript", argv_ts,     0, 0, 0, {0}, 0, 0, 0, 0, 0, 0},
+        {"tswasm", "TS-WASM",    argv_tswasm, 0, 0, 0, {0}, 0, 0, 0, 0, 0, 0},
+        {"go",     "Go",         argv_go,     1, 0, 0, {0}, 0, 0, 0, 0, 0, 0},
     };
     int nsv = (int)(sizeof(servers)/sizeof(servers[0]));
 
@@ -8678,7 +10540,7 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
     for( int s = 0; s < nsv; s++ )
     {
         servers[s].tolTranscendental =
-            codegen_lang_needs_transcendental_tol(servers[s].name);
+            codegen_lang_transcendental_tol(servers[s].name);
         servers[s].enumSentinel =
             codegen_lang_can_pass_enum_sentinel(servers[s].name);
     }
@@ -8701,7 +10563,7 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
         return TA_CODEGEN_ALLOC_FAILED;
     }
 
-    int nopen = 0, nrequested = 0;
+    int nrequested = 0;
     for( int s = 0; s < nsv; s++ )
     {
         XlangServer *sv = &servers[s];
@@ -8709,7 +10571,7 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
         { sv->open = 0; continue; }
         nrequested++;
         if( codegen_pipe_open(&sv->cp, sv->argv) == TA_TEST_PASS )
-        { sv->open = 1; nopen++; printf("server up: %-4s (pid=%d)\n", sv->display, sv->cp.child_pid); }
+        { sv->open = 1; printf("server up: %-4s (pid=%d)\n", sv->display, sv->cp.child_pid); }
         else
         {
             printf("FAILED to start %s server (%s). Build the servers first "
@@ -8723,7 +10585,7 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
     if( nrequested == 0 )
     {
         printf("FAIL — no language server matched --language=%s "
-               "(valid: rust, java, csharp; C is the in-process golden).\n",
+               "(valid: rust, java, csharp, ts, tswasm, go; C is the in-process golden).\n",
                languageFilter ? languageFilter : "");
         free(ctx.reqBuf); free(ctx.respBuf);
         free(ctx.tierReqBuf); free(ctx.tierRespBuf);
@@ -8773,9 +10635,9 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
      * golden half) seed the totals -- NOT added after printing the
      * per-server rows below, or a Golden Check mismatch would print loudly
      * and then vanish from the PASS/FAIL verdict at the bottom of this
-     * function, which reads totalMism alone. No restart count: there is no
-     * process to restart. */
-    long long totalMism = ctx.cNativeMism, totalCases = ctx.cNativeCases, totalRestarts = 0;
+     * function, which reads totalMism alone. */
+    long long totalMism = ctx.cNativeMism, totalCases = ctx.cNativeCases;
+    int transcOver;
     printf("\n---------------------------------------------\n");
     printf("golden cases: %lld   (in-process C library; %lld with non-empty output = %.0f%% non-vacuous)\n",
            ctx.comparisons, ctx.nonEmpty,
@@ -8793,19 +10655,31 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
                servers[s].restarts ? " (server restarted)" : "");
         totalMism += servers[s].mism;
         totalCases += servers[s].cases;
-        totalRestarts += servers[s].restarts;
     }
     if( ctx.tolCases > 0 )
-        printf("  (%lld tolerance-lane call(s) across Java+C# compared at the "
-               "transcendental tolerance %g; every other call is bitwise)\n",
-               ctx.tolCases, CODEGEN_TRANSCENDENTAL_TOL);
+        printf("  (%lld tolerance-lane call(s) compared at their language's "
+               "transcendental bound)\n", ctx.tolCases);
+    transcOver = codegen_transcendental_report();
+    if( ctx.vmathCases > 0 || ctx.l3VmathCases > 0 )
+        printf("  (%lld kernel-lane call(s) and %lld golden-check compare(s) held "
+               "within %d representable double(s): the in-process batch is a "
+               "vector kernel, the server's is libm)\n",
+               ctx.vmathCases, ctx.l3VmathCases, FUZZ_VMATH_MAX_STEPS);
     if( ctx.illcondSkipped > 0 )
-        printf("  (%lld HT_DCPHASE/HT_SINE call(s) skipped on the constant shape "
+        printf("  (%lld HT_DCPHASE/HT_SINE/HT_TRENDMODE call(s) skipped on the constant shape "
                "across the tolerance-lane servers: atan2 phase of a null signal, "
                "ill-conditioned across libms — C and Rust bitwise there)\n",
                ctx.illcondSkipped);
+    for( int i = 0; i < NB_XLANG_TOL_ROWS; i++ )
+        if( g_xlangTolRows[i].held > 0 )
+            printf("TOL ROW [%s] TA_%s shape %d: %lld call(s) over the language's bound, "
+                   "max %.3e of %g\n", g_xlangTolRows[i].lang, g_xlangTolRows[i].func,
+                   g_xlangTolRows[i].shape, g_xlangTolRows[i].held,
+                   g_xlangTolRows[i].maxDev, g_xlangTolRows[i].tol);
     printf("unstable period (#116): %lld case(s) at unstable %d across %lld function(s)\n",
            ctx.unstCases, XLANG_UNST_PERIOD, ctx.unstFuncs);
+    printf("EMA variation: %lld case(s) under FIRST_BAR_SEED across %lld function(s), "
+           "%lld golden call(s) it moved\n", ctx.evCases, ctx.evFuncs, ctx.evMoved);
     printf("param contract (#148): reject %lld batch + %lld lookback, sentinel %lld batch "
            "+ %lld lookback; %lld lookback case(s) total\n",
            ctx.oorCases, ctx.lbOorCases, ctx.sentCases, ctx.lbSentCases, ctx.lbCases);
@@ -8881,10 +10755,26 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
                ctx.oorCases, ctx.lbOorCases, ctx.sentCases, ctx.lbSentCases);
         return TA_CODEGEN_OUTPUT_MISMATCH;
     }
+    printf("auto levels (#492): %lld lookback case(s), %lld of them lengthened by the level\n",
+           ctx.autoLbCases, ctx.autoLbMoved);
+    if( !functionFilter && ctx.comparisons > 0 && ctx.autoLbMoved < 1000 )
+    {
+        printf("FAIL — VACUOUS AUTO LOOKBACK LEG: %lld case(s), %lld lengthened by a level.\n",
+               ctx.autoLbCases, ctx.autoLbMoved);
+        return TA_CODEGEN_OUTPUT_MISMATCH;
+    }
     /* The unstable-period axis needs a floor of its own for the same reason: it
      * is a strict subset of the case total, which the 148 other functions keep
      * large whether this leg runs or not. Unfiltered runs only — --function=
      * can legitimately select nothing that carries TA_FUNC_FLG_UNST_PER. */
+    if( !functionFilter && ctx.comparisons > 0
+        && (ctx.evFuncs == 0 || ctx.evCases == 0 || ctx.evMoved == 0) )
+    {
+        printf("FAIL — VACUOUS EMA VARIATION LEG: %lld function(s), %lld case(s), %lld "
+               "moved golden call(s) under FIRST_BAR_SEED\n",
+               ctx.evFuncs, ctx.evCases, ctx.evMoved);
+        return TA_CODEGEN_OUTPUT_MISMATCH;
+    }
     if( !functionFilter && ctx.comparisons > 0 && ctx.unstCases == 0 )
     {
         printf("FAIL — VACUOUS UNSTABLE LEG: not one case ran at a non-zero unstable "
@@ -8892,6 +10782,40 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
                "TA_FUNC_FLG_UNST_PER; if that is now zero the flag or the sweep "
                "stopped enumerating them (#116).\n", ctx.unstFuncs);
         return TA_CODEGEN_OUTPUT_MISMATCH;
+    }
+    /* The transcendental lane needs a floor and a ceiling per server. The floor,
+     * because a lane that compares nothing leaves every transcendental function
+     * ungated on that server; the ceiling, because a classifier that routes every
+     * call through the lane turns this bitwise gate into a tolerance compare and
+     * nothing else here would notice. The base is the cases the lane could take
+     * (rejected vectors stay on the hash path whatever the function), else a
+     * classifier answering 1 everywhere would still sit under the total.
+     * Unfiltered runs only: --function= can select nothing transcendental, or
+     * nothing else. */
+    for( int s = 0; s < nsv; s++ )
+    {
+        if( functionFilter || servers[s].tolTranscendental <= 0.0 || servers[s].laneEligible == 0 )
+            continue;
+        if( servers[s].tolCases == 0 || servers[s].tolCases >= servers[s].laneEligible )
+        {
+            printf("FAIL — TRANSCENDENTAL LANE: %s compared %lld of its %lld eligible case(s) "
+                   "at its bound instead of bitwise; the lane must carry some, never all.\n",
+                   servers[s].display, servers[s].tolCases, servers[s].laneEligible);
+            return TA_CODEGEN_OUTPUT_MISMATCH;
+        }
+    }
+    for( int i = 0; i < NB_XLANG_TOL_ROWS && !functionFilter; i++ )
+    {
+        int ran = 0;
+        for( int s = 0; s < nsv; s++ )
+            if( servers[s].open && strcmp(servers[s].name, g_xlangTolRows[i].lang) == 0 ) ran = 1;
+        if( ran && g_xlangTolRows[i].host && g_xlangTolRows[i].held == 0 )
+        {
+            printf("FAIL — DEAD TOL ROW [%s] TA_%s shape %d: no call went over the "
+                   "language's bound; delete the row.\n", g_xlangTolRows[i].lang,
+                   g_xlangTolRows[i].func, g_xlangTolRows[i].shape);
+            return TA_CODEGEN_OUTPUT_MISMATCH;
+        }
     }
     /* Same-server tier agreement (#256) needs its own floor: it is driven by
      * the same per-vector loop as the checks above but is a distinct property
@@ -8911,6 +10835,25 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
                ctx.tierBatchCases, ctx.tierOpenCases, ctx.tierOAFCases, ctx.tierDataCases);
         return TA_CODEGEN_OUTPUT_MISMATCH;
     }
+    /* Opener order: a vector the lookback rejects at a short history, one
+     * whose every parameter is in range (a combination only the lookback
+     * refuses), and an accepted one short and at its boundary. */
+    if( !functionFilter && ctx.comparisons > 0 &&
+        (ctx.ordRejectShort == 0 || ctx.ordInRangeFuncs < XLANG_ORDER_INRANGE_FUNCS ||
+         ctx.ordInsufficient == 0 || ctx.ordAtBoundary == 0) )
+    {
+        printf("FAIL — VACUOUS OPENER ORDER LEG: rejected %lld (in range %lld, over %d of %d "
+               "functions) / short %lld / boundary %lld\n", ctx.ordRejectShort,
+               ctx.ordInRangeReject, ctx.ordInRangeFuncs, XLANG_ORDER_INRANGE_FUNCS,
+               ctx.ordInsufficient, ctx.ordAtBoundary);
+        return TA_CODEGEN_OUTPUT_MISMATCH;
+    }
+    if( ctx.ordMism > 0 )
+    {
+        printf("FAIL — OPENER ORDER: %lld call(s) answered another code than the order "
+               "docs/spec-conformance.md fixes\n", ctx.ordMism);
+        return TA_CODEGEN_OUTPUT_MISMATCH;
+    }
     /* The cross-language Golden Check (#256's L3) needs its own floor for the
      * same reason: it rides the same per-vector loop, and nothing above
      * checks it separately. */
@@ -8922,6 +10865,17 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
                "data-compare %lld — the cross-language Batch/Open/OpenAndFill comparison "
                "against C's own server (#256's L3) is not being gated at all.\n",
                ctx.l3BatchCases, ctx.l3OpenCases, ctx.l3OAFCases, ctx.l3DataCases);
+        return TA_CODEGEN_OUTPUT_MISMATCH;
+    }
+    /* Two-sided, so it holds under any filter and on a build without the
+     * kernel, where all three are zero. */
+    if( (ctx.vmathCases > 0) != (ctx.vmathDue > 0) ||
+        (ctx.l3VmathCases > 0) != (ctx.vmathDue > 0) )
+    {
+        printf("FAIL: KERNEL LANE: fuzz_vmath_near held %lld call(s) and %lld "
+               "golden-check compare(s), where %lld (function, server) pair(s) "
+               "swept call for it.\n",
+               ctx.vmathCases, ctx.l3VmathCases, ctx.vmathDue);
         return TA_CODEGEN_OUTPUT_MISMATCH;
     }
     /* The choice-list sentinel needs a floor of its OWN. It is a strict subset of
@@ -8942,12 +10896,13 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
                ctx.sentEnumCases, ctx.lbSentEnumCases);
         return TA_CODEGEN_OUTPUT_MISMATCH;
     }
-    if( totalMism == 0 && preFails == 0 && ctx.error == TA_TEST_PASS )
+    if( totalMism == 0 && transcOver == 0 && preFails == 0 && ctx.error == TA_TEST_PASS )
     {
         printf("PASS — %lld function(s) swept: every server matches the in-process C "
-               "library: BIT-IDENTICAL (zero tolerance), Java+C# transcendentals "
-               "within %g (current-vs-current, all shapes, period>=2).\n",
-               ctx.funcsSwept, CODEGEN_TRANSCENDENTAL_TOL);
+               "library: BIT-IDENTICAL (zero tolerance), transcendentals within "
+               "their language's bound%s (current-vs-current, all shapes).\n",
+               ctx.funcsSwept,
+               ctx.vmathDue > 0 ? ", kernel-batch functions within the kernel lane" : "");
         return TA_TEST_PASS;
     }
     printf("FAIL — %lld output mismatch(es) + %d input-port mismatch(es) + %d "
@@ -8961,8 +10916,8 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
  *
  * A candlestick differential/stream test passes VACUOUSLY when the input data
  * never triggers the pattern: every output is 0, and all-zero == all-zero holds
- * regardless of the implementation. Both the fuzz-064 (current vs frozen v0.6.4)
- * and stream_verify (stream vs batch) gates draw their inputs from fuzz_gen()
+ * regardless of the implementation. Both the frozen-release fuzz (--ref) and
+ * stream_verify (stream vs batch) draw their inputs from fuzz_gen()
  * shapes, so a pattern that fires on NO shape has its bit-exactness asserted
  * against all-zero output — its real decision logic goes unverified.
  *
@@ -8986,7 +10941,7 @@ ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter)
 /* Shapes the candlestick stream/fuzz sweeps actually run for a pattern. */
 static const int CDL_STREAM_SHAPES[] =
     { FUZZ_RANDWALK, FUZZ_CONSTANT, FUZZ_TIE_HEAVY, FUZZ_EXTREME,
-      FUZZ_WITH_ZEROS, FUZZ_CANDLE, FUZZ_ZEROSUM };
+      FUZZ_WITH_ZEROS, FUZZ_CANDLE, FUZZ_ZEROSUM, FUZZ_DOMAIN_MAX };
 #define CDL_NSTREAM_SHAPES ((int)(sizeof(CDL_STREAM_SHAPES)/sizeof(int)))
 
 /* Patterns not yet covered by a deterministic FUZZ_CANDLE window (issue #109).
@@ -9087,6 +11042,37 @@ static void cdl_collect(const TA_FuncInfo *fi, void *opaque)
     { L->h[L->n] = fi->handle; L->nm[L->n] = fi->name; L->n++; }
 }
 
+/* ---- Output-arity cap guard (issue #352) ----
+ * CODEGEN_MAX_OUTPUTS is a hand-written cap over hand-written buffers; nothing
+ * else checks it. Every comparison loop in this file clamps at it, so a wider
+ * function would report PASS with outputs 3+ never compared, and
+ * CodegenRangeTestParam's buffer arrays are sized with it, so the unclamped
+ * loops would read past the struct. Fail loudly at startup instead — called
+ * from main() ahead of every run mode, because --ref and --xlang-hash are
+ * self-contained early returns that never reach test_codegen(), and their
+ * buffers and clamped loops live in this file too. The library must be
+ * initialized when this runs (TA_ForEachFunc walks the registered table). */
+static void arity_cap_check(const TA_FuncInfo *funcInfo, void *opaqueData)
+{
+    if( funcInfo->nbOutput > MAX_OUTPUTS )
+    {
+        printf("\nFAIL - %s has %u outputs but CODEGEN_MAX_OUTPUTS is %d.\n"
+               "       Raise it in test_codegen.h; the harness buffers and\n"
+               "       clamped loops size from it.\n",
+               funcInfo->name, (unsigned int)funcInfo->nbOutput, MAX_OUTPUTS);
+        (*(int *)opaqueData)++;
+    }
+}
+
+ErrorNumber codegen_output_arity_within_cap(void)
+{
+    int wide = 0;
+    TA_ForEachFunc(arity_cap_check, &wide);
+    if( wide != 0 )
+        return TA_CODEGEN_OUTPUT_ARITY_EXCEEDS_CAP;
+    return TA_TEST_PASS;
+}
+
 static ErrorNumber verify_fuzz_candle_nonvacuous(void)
 {
     CdlList L; int i, failed = 0;
@@ -9107,7 +11093,7 @@ static ErrorNumber verify_fuzz_candle_nonvacuous(void)
         if( !(f240 && f512) )
         {
             printf("CANDLE VACUOUS: %s fires on no stream-run shape "
-                   "(N=240:%d N=512:%d) — its fuzz-064/stream coverage is "
+                   "(N=240:%d N=512:%d) — its frozen-release/stream coverage is "
                    "all-zero==all-zero. Add a deterministic FUZZ_CANDLE window "
                    "(issue #109) or list it in cdl_pending[].\n",
                    L.nm[i], f240, f512);
@@ -9165,7 +11151,7 @@ static ErrorNumber verify_fuzz_candle_nonvacuous(void)
 
 /* Guard the FUZZ_ZEROSUM data shape (fuzz_data.h) that makes the ACCBANDS
  * degenerate else branch (TA_IS_ZERO(high+low) -> upper=high, lower=low)
- * non-vacuous vs v0.6.4 and in stream_verify. It must (a) actually produce bars
+ * non-vacuous in the frozen-release fuzz and in stream_verify. It must (a) actually produce bars
  * with high+low == 0, and (b) keep ACCBANDS FINITE on them: if the else branch
  * were skipped, 4*(high-low)/(high+low) divides by zero -> inf/nan propagates
  * into every band whose window covers that bar, so the finiteness check BITES
@@ -9204,6 +11190,59 @@ static ErrorNumber verify_fuzz_zerosum_nonvacuous(void)
         printf("FUZZ_ZEROSUM VACUOUS: high+low==0 bars=%d, output bars=%d "
                "(the shape must land high+low in the TA_IS_ZERO band)\n",
                zeroBars, outBars);
+        return TA_TSTCDL_PREDICATE_VACUOUS;
+    }
+    return TA_TEST_PASS;
+}
+
+/* Non-vacuity guard for FUZZ_DOMAIN_MAX: a generator that drifted to an
+ * all-positive or all-ordinary series would leave every gate green while
+ * testing nothing at the bound. */
+static ErrorNumber verify_fuzz_domain_max_nonvacuous(void)
+{
+    enum { DN = 512 };
+    static double o[DN], h[DN], l[DN], c[DN], vv[DN], oi[DN];
+    const double edge = TA_REAL_MAX * 0.9;
+    int seed, k, nearMax = 0, nearMin = 0, ordinary = 0, flips = 0, bigVol = 0;
+    if( FUZZ_DOMAIN_BOUND != TA_REAL_MAX )
+    {
+        printf("FUZZ_DOMAIN_MAX: FUZZ_DOMAIN_BOUND (%g) is not TA_REAL_MAX (%g)\n",
+               (double)FUZZ_DOMAIN_BOUND, (double)TA_REAL_MAX);
+        return TA_TSTCDL_PREDICATE_VACUOUS;
+    }
+    for( seed = 1; seed <= 6; seed++ )
+    {
+        fuzz_gen(FUZZ_DOMAIN_MAX, seed, DN, o, h, l, c, vv, oi);
+        for( k = 0; k < DN; k++ )
+        {
+            const double bar[6] = { o[k], h[k], l[k], c[k], vv[k], oi[k] };
+            int f;
+            for( f = 0; f < 6; f++ )
+            {
+                if( !isfinite(bar[f]) || bar[f] > TA_REAL_MAX || bar[f] < TA_REAL_MIN )
+                {
+                    printf("FUZZ_DOMAIN_MAX: seed %d bar %d field %d = %g is outside "
+                           "TA_REAL_MIN..TA_REAL_MAX\n", seed, k, f, bar[f]);
+                    return TA_TSTCDL_PREDICATE_VACUOUS;
+                }
+            }
+            if( h[k] < o[k] || h[k] < c[k] || l[k] > o[k] || l[k] > c[k] || vv[k] < 1000.0 )
+            {
+                printf("FUZZ_DOMAIN_MAX: seed %d bar %d is not a valid bar\n", seed, k);
+                return TA_TSTCDL_PREDICATE_VACUOUS;
+            }
+            if( h[k] >= edge ) nearMax++;
+            else if( l[k] <= -edge ) nearMin++;
+            else ordinary++;
+            if( vv[k] >= edge ) bigVol++;
+            if( k > 0 && (c[k] < 0.0) != (c[k - 1] < 0.0) ) flips++;
+        }
+    }
+    if( nearMax == 0 || nearMin == 0 || ordinary == 0 || flips == 0 || bigVol == 0 )
+    {
+        printf("FUZZ_DOMAIN_MAX VACUOUS: bars near +bound=%d, near -bound=%d, "
+               "ordinary=%d, sign flips=%d, volume near bound=%d\n",
+               nearMax, nearMin, ordinary, flips, bigVol);
         return TA_TSTCDL_PREDICATE_VACUOUS;
     }
     return TA_TEST_PASS;
@@ -9316,19 +11355,10 @@ ErrorNumber test_codegen(const TA_History *history,
     if( errNb != TA_TEST_PASS )
         return errNb;
 
-    /* Spawn the reference oracle once; it is the shared baseline for every
-     * language server, including the generated C server (reference-as-server,
-     * task #7). The runner no longer computes the baseline in-process. */
-    CodegenPipe refCp;
-    errNb = codegen_pipe_open(&refCp, argv_cref);
+    /* Non-vacuity guard for the shape at the edges of the input domain. */
+    errNb = verify_fuzz_domain_max_nonvacuous();
     if( errNb != TA_TEST_PASS )
-    {
-        printf("\nFAILED: cannot start ta_ref_serve (the reference oracle).\n"
-               "        Build it via scripts/regtest.py (it builds ta_ref_serve\n"
-               "        from the pinned-tag reference worktree into bin/).\n");
         return errNb;
-    }
-    printf("Reference oracle: ta_ref_serve (pid=%d)\n", refCp.child_pid);
 
     for( unsigned int i = 0; i < NUM_LANGUAGES; i++ )
     {
@@ -9336,17 +11366,12 @@ ErrorNumber test_codegen(const TA_History *history,
             continue;
 
         errNb = test_codegen_for_language(&ALL_LANGUAGES[i], (int)i, history,
-                                          functionFilter, &refCp);
+                                          functionFilter);
         if( errNb != TA_TEST_PASS )
-        {
-            codegen_pipe_close(&refCp);
             return errNb;
-        }
 
         langsTested++;
     }
-
-    codegen_pipe_close(&refCp);
 
     if( langsTested == 0 )
     {
@@ -9356,6 +11381,23 @@ ErrorNumber test_codegen(const TA_History *history,
     }
 
     print_timing_table(languageFilter);
+
+    /* Non-vacuity for the build-stamp gate. Java reaching the sweep with no
+     * digest comparison means the check stopped running, which reads exactly
+     * like the two artifacts agreeing (#322). */
+    if( g_gencodeDigestEligible && g_gencodeDigestChecked == 0 )
+    {
+        printf("\nCODEGEN FAILED: the Java build-stamp gate compared nothing — the\n"
+               "  server was never asked whether it is running the shipped library\n");
+        return TA_CODEGEN_GENCODE_DIGEST_VACUOUS;
+    }
+
+    if( g_runtimeInfoChecked != langsTested )
+    {
+        printf("\nCODEGEN FAILED: TA_GetRuntimeInfo was checked on %ld of %d language server(s)\n",
+               g_runtimeInfoChecked, (int)langsTested);
+        return TA_CODEGEN_RUNTIME_INFO;
+    }
 
     /* Non-vacuity for the float leg: it compares a language's single-precision
      * entry point against its own double one, and a server that silently ignored
@@ -9376,7 +11418,7 @@ ErrorNumber test_codegen(const TA_History *history,
      * parameter) rather than a bare count, so a --function= filter naming only
      * parameterless functions is a legitimate zero rather than a failure. */
     {
-        long sentinelTotal = 0, sentinelEligible = 0;
+        long sentinelEligible = 0;
         for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
         {
             if( g_floatSentinelEligible[li] > 0 && g_floatSentinelWithOutput[li] == 0 )
@@ -9388,7 +11430,6 @@ ErrorNumber test_codegen(const TA_History *history,
                        g_floatSentinelCompared[li]);
                 return TA_CODEGEN_OUTPUT_MISMATCH;
             }
-            sentinelTotal    += g_floatSentinelWithOutput[li];
             sentinelEligible += g_floatSentinelEligible[li];
         }
 
@@ -9418,6 +11459,30 @@ ErrorNumber test_codegen(const TA_History *history,
                 startSweepTotal += g_startSweepWithOutput[li];
                 valuesCompared  += g_codegenCompared[li];
             }
+            /* Non-vacuity for the zero-produced-count compare, DIFFERENTIALLY
+             * rather than against a literal floor. Whether a run reaches a
+             * zero-count call at all is a property of the corpus — a
+             * --function= filter naming only lookback-0 functions legitimately
+             * never does — so the assertion is that no language sits at zero
+             * while another, on the same corpus, is answering them. That is
+             * the shape the counter is for: one server dropping out of a check
+             * every other server is taking. */
+            {
+                long zeroSeen = 0;
+                for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
+                    zeroSeen += g_zeroCountCompared[li];
+                if( zeroSeen > 0 )
+                    for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
+                        if( g_codegenCompared[li] > 0 && g_zeroCountCompared[li] == 0 )
+                        {
+                            printf("\nCODEGEN FAILED: no produced-count-of-zero "
+                                   "comparison reached %s, on a run where the other "
+                                   "server(s) took %ld of them — the same corpus "
+                                   "reached them and not it\n",
+                                   ALL_LANGUAGES[li].display, zeroSeen);
+                            return TA_CODEGEN_OUTPUT_MISMATCH;
+                        }
+            }
             if( valuesCompared > 0 && startSweepTotal == 0 )
             {
                 printf("\nCODEGEN FAILED: the startIdx-axis sweep compared "
@@ -9434,27 +11499,20 @@ ErrorNumber test_codegen(const TA_History *history,
          *
          * AllocErr, InternalError and InsufficientHistory are NOT floored here
          * and are named rather than silently omitted: the first two are
-         * unreachable from the managed batch tier (an allocation failure
-         * terminates the process, #178), and the third is streaming-only, which
+         * unreachable from the managed batch tier (only C returns AllocErr, and
+         * no internal-error guard is reachable), and the third is streaming-only, which
          * this leg does not drive. `other` must stay ZERO — a code outside the
          * documented function-tier set reaching the wire is a defect however
          * often it happens. */
         {
             static const int FLOORED[] = { 0, 2, 12, 13 };   /* Success, BadParam, both index codes */
             unsigned int li, b, fi;
-            int anyLang = 0;
             for( li = 0; li < NUM_LANGUAGES; li++ )
             {
                 long total = 0;
                 for( b = 0; b < RC_BUCKETS; b++ ) total += g_retCodeSeen[li][b];
                 if( total == 0 )
                     continue;               /* language not run */
-                anyLang = 1;
-                printf("  retCode census [%s]:", ALL_LANGUAGES[li].display);
-                for( b = 0; b < RC_BUCKETS; b++ )
-                    if( g_retCodeSeen[li][b] > 0 )
-                        printf(" %s=%ld", RC_NAME[b], g_retCodeSeen[li][b]);
-                printf("\n");
                 if( g_retCodeSeen[li][RC_BUCKETS - 1] > 0 )
                 {
                     printf("\nCODEGEN FAILED: %s answered %ld call(s) with a code outside "
@@ -9465,14 +11523,11 @@ ErrorNumber test_codegen(const TA_History *history,
                 }
                 for( fi = 0; fi < sizeof(FLOORED)/sizeof(FLOORED[0]); fi++ )
                 {
-                    /* Success comes from the VALUE comparison, which a filtered
-                     * run — or a corpus of post-cutover functions, which have no
-                     * frozen baseline to compare against — legitimately never
-                     * reaches. The other three come from test_index_range_xlang,
-                     * which runs whatever the filter says, so they are floored
-                     * unconditionally. Found by the synth gate: its nine
-                     * synthetic functions are all post-cutover, so Rust compared
-                     * no values and a blanket floor called that a defect. */
+                    /* Success comes from the VALUE comparison, which a filter
+                     * naming no function legitimately never reaches. The other
+                     * three come from test_index_range_xlang, which runs
+                     * whatever the filter says, so they are floored
+                     * unconditionally. */
                     if( FLOORED[fi] == 0 && g_codegenCompared[li] == 0 )
                         continue;
                     for( b = 0; b < RC_BUCKETS; b++ )
@@ -9535,26 +11590,28 @@ ErrorNumber test_codegen(const TA_History *history,
                            ALL_LANGUAGES[li].display);
                     return TA_CODEGEN_OUTPUT_MISMATCH;
                 }
-            }
-            {
-                long slackTotal = 0;
-                for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
-                    slackTotal += g_slackCalls[li];
-                if( slackTotal > 0 )
-                    printf("  output bound: %ld call(s) at the produced count + %d "
-                           "(slack is legal), the rest exactly at it\n",
-                           slackTotal, OUT_SLACK_PAD);
+                if( g_codegenCompared[li] > 0 && g_slackCalls[li] > 0
+                    && g_tailChecked[li] == 0
+                    && strcmp(ALL_LANGUAGES[li].name, "c") != 0 )
+                {
+                    printf("\nCODEGEN FAILED: %s never once reported checking "
+                           "the output slots past outNBElement (out_tail_dirty) "
+                           "on a padded call\n",
+                           ALL_LANGUAGES[li].display);
+                    return TA_CODEGEN_OUTPUT_MISMATCH;
+                }
+                if( g_codegenCompared[li] > 0 && g_edgeTailChecked[li] == 0
+                    && lang_drops_oob_stores(ALL_LANGUAGES[li].name) )
+                {
+                    printf("\nCODEGEN FAILED: %s never once reported checking "
+                           "the output slots past outNBElement on a padded "
+                           "edge-sweep call\n",
+                           ALL_LANGUAGES[li].display);
+                    return TA_CODEGEN_OUTPUT_MISMATCH;
+                }
             }
 
-            if( startSweepTotal > 0 )
-            {
-                printf("  startIdx-axis sweep: %ld range(s) with output compared "
-                       "at startIdx > 0", startSweepTotal);
-                if( g_startSweepSkipped98 > 0 )
-                    printf(", %ld withheld (TRIX/NATR partial range — the frozen "
-                           "reference predates issue #98)", g_startSweepSkipped98);
-                printf("\n");
-            }
+
         }
 
         /* The per-language floor above is silent when NOTHING is eligible
@@ -9595,12 +11652,9 @@ ErrorNumber test_codegen(const TA_History *history,
                 }
                 printf("NO VALUE COMPARISON: %d language server(s) started and ran "
                        "the structural legs, but --function=%s selected no function "
-                       "this sweep can value-compare — every match was skipped (see "
-                       "the skip lines above).\n", langsTested, functionFilter);
-                printf("  This is NOT a pass. Post-cutover functions have no frozen "
-                       "ta_ref_serve baseline here; their cross-language values are "
-                       "gated by:  ta_regtest --xlang-hash --function=%s\n",
-                       functionFilter);
+                       "this sweep can value-compare, so it asserted no output "
+                       "value.\n",
+                       langsTested, functionFilter);
                 printf("=============================================\n");
                 write_timing_report("ta_regtest_timing.jsonl");
                 write_markdown_report("ta_regtest_report.md", languageFilter);
@@ -9608,14 +11662,14 @@ ErrorNumber test_codegen(const TA_History *history,
             }
         }
 
-        /* Java/C# stream counter equality — the only observer for a
+        /* Managed stream counter equality — the only observer for a
          * signed-zero-only divergence (see FuncStreamCounters). Runs before
          * the pass banner so a mismatch cannot print underneath it. */
         if( check_stream_counter_parity() > 0 )
         {
             printf("\n=============================================\n");
-            printf("FAILED: Java and C# disagree on stream leg/benign counts.\n");
-            printf("  Both render the same source, so these are the same\n"
+            printf("FAILED: the managed servers disagree on stream leg/benign counts.\n");
+            printf("  They render the same source, so these are the same\n"
                    "  deterministic integers over the same inputs. A difference\n"
                    "  means one of them computes a different value somewhere the\n"
                    "  bitwise legs let through -- in practice a +0.0/-0.0 split,\n"
@@ -9626,21 +11680,56 @@ ErrorNumber test_codegen(const TA_History *history,
             return TA_CODEGEN_OUTPUT_MISMATCH;
         }
 
+        {
+            int lo;
+            printf("large-period offsets:");
+            for( lo = 0; lo < NB_LARGE_INT_OFFSETS; lo++ )
+                printf(" +%d=%ld compare(s)", LARGE_INT_OFFSETS[lo],
+                       g_largePeriodCompared[lo]);
+            printf("\n");
+            /* Not floored under a --function filter: such a run legitimately
+             * reaches nothing here when every function it selected has a
+             * stressed lookback outrunning the test history (T3 is one). A
+             * --language filter is different and IS floored, scaled by
+             * langsTested.
+             *
+             * Per-offset and literal, NOT a symmetry check between offsets:
+             * +51 sets a strictly longer lookback than +50, so a function may
+             * honestly produce output at one and not the other, and requiring
+             * the two counts to agree would fail on that. */
+            if( functionFilter == NULL )
+            {
+                const long largePeriodFloor =
+                    (long)LARGE_PERIOD_FLOOR_PER_LANG * (long)langsTested;
+                if( NB_LARGE_INT_OFFSETS != LARGE_INT_OFFSETS_EXPECTED )
+                {
+                    printf("Fail: LARGE_INT_OFFSETS holds %d offset(s), expected %d\n",
+                           NB_LARGE_INT_OFFSETS, LARGE_INT_OFFSETS_EXPECTED);
+                    write_markdown_report("ta_regtest_report.md", languageFilter);
+                    return TA_CODEGEN_OUTPUT_MISMATCH;
+                }
+                for( lo = 0; lo < NB_LARGE_INT_OFFSETS; lo++ )
+                    if( g_largePeriodCompared[lo] < largePeriodFloor )
+                    {
+                        printf("Fail: large-period offset +%d reached %ld output(s)"
+                               " over %d language(s), floor is %ld\n",
+                               LARGE_INT_OFFSETS[lo], g_largePeriodCompared[lo],
+                               langsTested, largePeriodFloor);
+                        write_markdown_report("ta_regtest_report.md", languageFilter);
+                        return TA_CODEGEN_OUTPUT_MISMATCH;
+                    }
+            }
+        }
+
         printf("\n=============================================\n");
         if( g_floatCapableLangTested )
         {
             printf("All %d language(s) passed codegen verification (float leg: %ld "
                    "acknowledged comparison(s))\n", langsTested, g_floatLegCompared);
-            printf("  default-sentinel pass: %ld comparison(s) with output over %ld "
-                   "eligible function-language pair(s)", sentinelTotal, sentinelEligible);
-            if( g_floatSentinelEnumWithheld > 0 )
-                printf(", %ld choice-list slot(s) withheld (see "
-                       "codegen_lang_can_pass_enum_sentinel)", g_floatSentinelEnumWithheld);
-            printf("\n");
         }
         else
             printf("All %d language(s) passed codegen verification (no float leg: "
-                   "Rust has no single-precision surface)\n", langsTested);
+                   "no language with a single-precision surface ran)\n", langsTested);
         printf("=============================================\n");
     }
 
@@ -9650,22 +11739,18 @@ ErrorNumber test_codegen(const TA_History *history,
 
     /* Print absolute paths */
     {
-        char jsonl_path[PATH_MAX];
-        char md_path[PATH_MAX];
-        if( realpath("ta_regtest_timing.jsonl", jsonl_path) )
-            printf("\nJSONL: %s\n", jsonl_path);
-        else
-            printf("\nJSONL: ta_regtest_timing.jsonl\n");
-        if( realpath("ta_regtest_report.md", md_path) )
-            printf("Report: %s\n", md_path);
-        else
-            printf("Report: ta_regtest_report.md\n");
+        /* The allocating form: GNU Hurd defines no PATH_MAX. */
+        char *jsonl_path = realpath("ta_regtest_timing.jsonl", NULL);
+        char *md_path = realpath("ta_regtest_report.md", NULL);
+        printf("\nJSONL: %s\n", jsonl_path ? jsonl_path : "ta_regtest_timing.jsonl");
+        printf("Report: %s\n", md_path ? md_path : "ta_regtest_report.md");
+        free(jsonl_path);
+        free(md_path);
     }
 
     /* Print summary chart to stdout */
     {
         int total = g_numTimingResults;
-        double cRefSum = 0; int cRefCount = 0;
         int langPass[NUM_LANGUAGES];
         double langSum[NUM_LANGUAGES];
         int langMeasured[NUM_LANGUAGES];
@@ -9675,7 +11760,6 @@ ErrorNumber test_codegen(const TA_History *history,
 
         for( int ri = 0; ri < g_numTimingResults; ri++ ) {
             FuncTimingResult *r = &g_timingResults[ri];
-            if( r->c_ref_ns > 0 ) { cRefSum += r->c_ref_ns; cRefCount++; }
             for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
                 if( r->langs[li].tested == 1 ) langPass[li]++;
                 if( r->langs[li].tested == 1 && r->langs[li].avg_ns > 0 ) {
@@ -9684,54 +11768,42 @@ ErrorNumber test_codegen(const TA_History *history,
                 }
             }
         }
-        double cRefAvg = cRefCount > 0 ? cRefSum / cRefCount : 0;
 
         printf("\n\xe2\x94\x8c\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xac\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xac\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xac\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
-               "\xe2\x94\xac\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\x90\n");
-        printf("\xe2\x94\x82 %-9s\xe2\x94\x82 %-5s\xe2\x94\x82 %-5s\xe2\x94\x82 %-11s\xe2\x94\x82 %-15s\xe2\x94\x82\n",
-               "Language", "Pass", "Fail", "Avg (ns)", "vs C-ref");
+        printf("\xe2\x94\x82 %-9s\xe2\x94\x82 %-5s\xe2\x94\x82 %-5s\xe2\x94\x82 %-11s\xe2\x94\x82\n",
+               "Language", "Pass", "Fail", "Avg (ns)");
         printf("\xe2\x94\x9c\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
-               "\xe2\x94\xbc\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xa4\n");
 
-        /* C-ref row */
-        {
-            char avg[32]; fmt_ns(avg, sizeof(avg), cRefAvg);
-            printf("\xe2\x94\x82 %-9s\xe2\x94\x82 %-5d\xe2\x94\x82 %-5d\xe2\x94\x82 %-11s\xe2\x94\x82 %-15s\xe2\x94\x82\n",
-                   "C-ref", total, 0, avg, "baseline");
-        }
 
         for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
             if( !language_matches_filter(languageFilter, ALL_LANGUAGES[li].name) )
                 continue;
             double avg = langMeasured[li] > 0 ? langSum[li] / langMeasured[li] : 0;
-            char avgStr[32], vsStr[32];
+            char avgStr[40];
             if( langMeasured[li] < total / 2 ) {
-                fmt_ns(avgStr, sizeof(avgStr), avg);
-                char tmp[40]; snprintf(tmp, sizeof(tmp), "~%s*", avgStr);
-                avgStr[0] = '\0'; strncat(avgStr, tmp, sizeof(avgStr) - 1);
-                snprintf(vsStr, sizeof(vsStr), "*%d/%d measured", langMeasured[li], total);
+                char raw[32];
+                fmt_ns(raw, sizeof(raw), avg);
+                snprintf(avgStr, sizeof(avgStr), "~%s", raw);
             } else {
                 fmt_ns(avgStr, sizeof(avgStr), avg);
-                fmt_ratio(vsStr, sizeof(vsStr), avg, cRefAvg);
             }
             int fail = total - langPass[li];
-            printf("\xe2\x94\x82 %-9s\xe2\x94\x82 %-5d\xe2\x94\x82 %-5d\xe2\x94\x82 %-11s\xe2\x94\x82 %-15s\xe2\x94\x82\n",
-                   ALL_LANGUAGES[li].display, langPass[li], fail, avgStr, vsStr);
+            printf("\xe2\x94\x82 %-9s\xe2\x94\x82 %-5d\xe2\x94\x82 %-5d\xe2\x94\x82 %-11s\xe2\x94\x82\n",
+                   ALL_LANGUAGES[li].display, langPass[li], fail, avgStr);
         }
 
         printf("\xe2\x94\x94\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
-               "\xe2\x94\xb4\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80\xe2\x94\x80"
                "\xe2\x94\x98\n");
     }
 

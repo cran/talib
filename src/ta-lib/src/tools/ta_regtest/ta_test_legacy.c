@@ -41,6 +41,13 @@
  *     wide enough that a third of them cannot see a 0.1% error, and wide enough
  *     that two transcription errors survived in it for two decades (#188).
  *
+ *     SERVER_VERIFY: the rows whose parameter vector is off the ta_abstract
+ *     defaults; the rest are the sweep's own baseline. The sweep moves one
+ *     parameter at a time from a fixed candidate set, so a frozen combination or
+ *     an off-set value reaches no server otherwise. TA_SAREXT's optInStartValue
+ *     is the sharp case: its suggested range collapses onto its default, so the
+ *     sweep never leaves the auto arm.
+ *
  *     Everything about the DATA -- scope, exclusions, sampling, the vacuous
  *     candlestick list -- is documented in ta_test_legacy_data.h. This file
  *     owns the COMPARISON, and the only hand-maintained knob is LEGACY_TOL.
@@ -54,6 +61,7 @@
 #include "ta_test_priv.h"
 #include "ta_test_func.h"
 #include "ta_utility.h"
+#include "server_verify.h"
 #include "ta_test_legacy_data.h"
 
 /**** Local declarations. ****/
@@ -61,71 +69,69 @@
 /* Per-function absolute tolerance against the frozen v0.6.4 value.
  *
  * A function absent from this table is compared EXACTLY, and that is the
- * majority: of the 83 in-scope functions with a real output, 58 reproduce
- * v0.6.4 bit for bit here. (The 65 with integer outputs are always exact and
- * can never appear below.)
+ * majority. An entry is an AUTHORIZED, MEASURED divergence, not slack: each
+ * bound is the largest deviation the function actually shows across its cases
+ * here, times ~3, rounded up to one significant digit.
  *
- * An entry is an AUTHORIZED, MEASURED divergence, not slack. Each bound is the
- * largest deviation the function actually shows across its cases in this table,
- * times ~3, rounded up to one significant digit.
+ * They are ABSOLUTE, which is the right model rather than a convenience. Both
+ * divergence causes are driven by the magnitude of an INTERMEDIATE at INPUT
+ * scale, not by the output: v0.6.4's E[x^2]-mean^2 loses ~eps*mean^2, and a
+ * fused a*b+c site differs by ~ULP of a price-scale accumulator. Neither shrinks
+ * when the output happens to be small, so the error is a constant floor per
+ * function on this series -- meaning that at a function's smallest sampled value
+ * the same bound is a larger relative share (~1e-10 for the tightest rows). That
+ * is the genuine error floor, not headroom, and still ~8 orders tighter than the
+ * 0.01 absolute window the hand-written tables use at those magnitudes.
  *
- * They are ABSOLUTE, and that is the right model rather than a convenience.
- * Both divergence causes below are driven by the magnitude of an INTERMEDIATE
- * at INPUT scale, not by the output: v0.6.4's E[x^2]-mean^2 loses ~eps*mean^2,
- * and a fused a*b+c site differs by ~ULP of a price-scale accumulator. Neither
- * shrinks when the output happens to be small, so the error really is a
- * constant floor per function on this series. The consequence is worth stating
- * plainly: at a function's SMALLEST sampled value the same bound is a larger
- * relative share -- ~8e-11 for VAR at 0.51, ~7.6e-11 for LINEARREG_SLOPE at
- * 0.027, ~4e-11 for STDDEV and LINEARREG_ANGLE. That is the genuine error
- * floor, not headroom, and it is still ~8 orders tighter than the 0.01
- * absolute window the hand-written tables use at the same magnitudes.
+ * Two causes, both bounded:
  *
- * (--fuzz-064 needs input-scaled bounds with caps and conditioning gates
- * instead, because its shapes span 1e-7 .. 1e9. One fixed series does not.)
+ *   (a) explicit fma() adoption; v0.6.4 predates the contract, so a fused site
+ *       differs from it in the last bits.
  *
- * Two causes, both bounded and both pre-existing:
+ *   (b) an algorithm deliberately changed after v0.6.4 and pinned elsewhere: the
+ *       cancellation-free variance form (VAR, STDDEV, BBANDS), the same
+ *       treatment in CORREL and BETA, the O(1) sliding-sum LINEARREG family,
+ *       TA_WMA's re-anchored weighted totals -- which APO and PPO inherit
+ *       through TA_MA(TA_MAType_WMA), the only two rows here that move for a
+ *       change to a function they merely dispatch to -- the two-coefficient
+ *       Wilder step (ATR, NATR), which is (a) and (b) at once: the arithmetic
+ *       form changed AND the result fuses -- and %K dividing by the window
+ *       range rather than by a copy pre-scaled by 1/100 (STOCH, STOCHF), which
+ *       is what makes a close on the window high exactly 100.0. STOCH's rows
+ *       cover its fma-inheriting alt case too; #390 is simply the larger. %R
+ *       took the same treatment in #395, against a copy pre-scaled by 1/-100.
+ *       RSI's Wilder step scales by a hoisted 1/period instead of dividing by
+ *       period, which is exactly zero where 1/period is representable -- so a
+ *       power-of-two period re-measures this row as unnecessary.
+ *       #411 gives CMO and the DM/DI/DX/ADX family the same hoist; ADX, ADXR
+ *       and CMO also change the step's form, so only DM, DI and DX share RSI's
+ *       power-of-two exactness. CCI's window average is a running sum
+ *       (#560), which rounds in a different order.
  *
- *   (a) explicit fma() adoption (PR #96). v0.6.4 predates the contract, so a
- *       fused site differs from it in the last bits.
- *
- *   (b) an algorithm deliberately changed after v0.6.4 and pinned elsewhere:
- *       the cancellation-free variance form (#118: VAR, STDDEV, BBANDS), the
- *       same treatment applied to CORREL and BETA (#242), the O(1)
- *       sliding-sum LINEARREG family (#103: LINEARREG*, TSF), and TA_WMA's
- *       re-anchored weighted totals (#255), which APO and PPO inherit through
- *       TA_MA(TA_MAType_WMA) -- they are the only two rows here that move for a
- *       change to a function they merely dispatch to.
- *
- * Note what is NOT here and would be under a blanket contract bound: CCI (#7),
- * IMI (#112), KAMA, MACD, MACDEXT, APO, PPO, STOCHF and the rest of the
- * --fuzz-064 manifest are all bit-exact against v0.6.4 on this series. Their
- * divergences need the fuzz corpus's extreme magnitudes to appear, so pinning
- * them here at the contract bound would have bought unearned slack.
+ * A blanket contract bound would buy unearned slack: IMI and KAMA are both
+ * bit-exact against v0.6.4 on this series, their divergences needing the fuzz
+ * corpus's extreme magnitudes to appear.
  *
  * ONE PRINCIPLED EXCEPTION TO "3x MEASURED": a function reaching a libm routine
- * that is NOT correctly rounded (atan/sin/cos/exp/log) gets a floor of 8 ULP at
- * its own output magnitude, because its last bit is a property of the host libm
- * rather than of TA-Lib. Only MAMA needs it now.
+ * that is not correctly rounded gets a floor of 8 ULP at its own output
+ * magnitude, its last bit being a property of the host libm rather than of
+ * TA-Lib. Only MAMA needs it now.
  *
- * The bounds here were measured with both sides on ONE host's libm, so for the
- * two functions that still reach atan they bound the fma() drift, NOT a
- * cross-libm difference. That is survivable for these two because the atan is
- * smooth in their output: MAMA feeds it into a damped adaptive alpha, and
- * LINEARREG_ANGLE's atan is the terminal operation. It was NOT survivable for
- * the Hilbert family, whose atan becomes an integer loop bound -- which is why
- * those six are excluded outright rather than given a wider bound (see
- * ta_test_legacy_data.h). If MAMA or LINEARREG_ANGLE ever fails on a non-glibc
- * host, that is the cause: widen the floor with the measurement from that host,
- * or follow the Hilbert family out of the freeze.
+ * These bounds were measured with both sides on ONE host's libm, so for the two
+ * functions that still reach atan they bound the fma() drift, NOT a cross-libm
+ * difference. That is survivable because the atan is smooth in their output
+ * (MAMA feeds a damped adaptive alpha, LINEARREG_ANGLE's atan is terminal); it
+ * was not survivable for the Hilbert family, whose atan becomes an integer loop
+ * bound, which is why those are excluded outright rather than widened. If MAMA
+ * or LINEARREG_ANGLE ever fails on a non-glibc host, that is the cause: widen
+ * the floor with that host's measurement, or follow the Hilbert family out.
  *
  * Integer outputs are NEVER given a tolerance -- a candlestick or index flip
  * must fail regardless of what is in this table.
  *
- * AT RE-FREEZE: regenerate the data header against the new reference and delete
- * every row below. Both causes are divergences from v0.6.4 specifically; a
- * reference that postdates them is bit-exact. The libm floors are the one part
- * that may need to survive.
+ * AT RE-FREEZE: regenerate the data header and delete every row below. Both
+ * causes are divergences from v0.6.4 specifically, so a later reference is
+ * bit-exact. The libm floors are the one part that may need to survive.
  */
 typedef struct
 {
@@ -148,27 +154,41 @@ static const TA_LegacyTol LEGACY_TOL[] =
    { "APO",                 1e-13 },  /* #255  measured 4.26e-14            */
    { "PPO",                 1e-13 },  /* #255  measured 3.90e-14            */
    { "LINEARREG_SLOPE",     2e-12 },  /* #103  measured 3.49e-13             */
+   { "STOCH",               3e-13 },  /* #390  measured 8.53e-14             */
+   { "STOCHF",              2e-13 },  /* #390  measured 4.26e-14             */
+   { "WILLR",               3e-14 },  /* #395  measured 7.11e-15             */
+   { "PLUS_DI",             4e-14 },  /* #411  measured 1.07e-14             */
+   { "MINUS_DI",            2e-14 },  /* #411  measured 5.33e-15             */
+   { "DX",                  5e-14 },  /* #411  measured 1.60e-14             */
+   /* Sized at the frozen periods (14 and 19) and only there: unlike the rows
+    * above, these grow with the period, so a re-freeze that adds a
+    * longer-period case has to re-measure. ATR's, NATR's and the DMs' are also
+    * output-proportional; the rest are absolute and unmoved by the price scale. */
+   { "RSI",                 5e-14 },  /* #410  measured 1.42e-14             */
+   { "CMO",                 2e-13 },  /* #411  measured 3.55e-14             */
+   { "ADX",                 3e-14 },  /* #411  measured 7.11e-15             */
+   { "ADXR",                3e-14 },  /* #411  measured 7.11e-15             */
+   { "PLUS_DM",             3e-14 },  /* #411  measured 7.11e-15             */
+   { "MINUS_DM",            2e-14 },  /* #411  measured 3.55e-15             */
+   { "ATR",                 3e-15 },  /* #338  measured 8.88e-16             */
+   { "NATR",                2e-15 },  /* #338  measured 4.44e-16             */
+   { "CCI",                 1e-12 },  /* #560  measured 3.41e-13             */
 
    /* --- (a) explicit fma() adoption, PR #96 ------------------------------
-    * Verified per row: ADOSC, T3, TEMA, DEMA, SAREXT, EMA, SAR, TRIX, MACDFIX
-    * and MAMA contain fma() directly. MA, MAVP and STOCH contain none and
-    * inherit it one dispatch hop away -- MA through its EMA/DEMA/TEMA/T3/MAMA
-    * arms, MAVP through MA, STOCH through the MAType=EMA smoothing of its alt
-    * case (its all-SMA default is bit-exact against v0.6.4). Worth stating
-    * because "STOCH diverges from v0.6.4" looks unexplained until you notice
-    * the parameter set doing it. */
+    * Verified per row: ADOSC, T3, TEMA, DEMA, SAREXT, SAR, MACD, MACDFIX and
+    * MAMA contain fma() directly; MACDEXT delegates to MACD when every MAType
+    * is EMA. The #505 rows are (a) and (b) at once, like ATR's: the EMA step
+    * changed form, k*x + beta*prev, AND fuses. EMA, TRIX, MA and MAVP take
+    * that step too but measure zero at the frozen samples: no row. */
    { "ADOSC",               3e-08 },  /* measured 7.45e-09, output ~4.3e6    */
    { "T3",                  4e-13 },  /* measured 1.28e-13                   */
-   { "TEMA",                3e-13 },  /* measured 9.95e-14                   */
-   { "DEMA",                2e-13 },  /* measured 4.26e-14                   */
+   { "TEMA",                3e-13 },  /* #505  measured 7.11e-14             */
+   { "DEMA",                9e-14 },  /* #505  measured 2.84e-14             */
    { "SAREXT",              9e-14 },  /* measured 2.84e-14                   */
-   { "EMA",                 5e-14 },  /* measured 1.42e-14                   */
-   { "MA",                  5e-14 },  /* measured 1.42e-14 (EMA/T3 arms)     */
-   { "MAVP",                5e-14 },  /* measured 1.42e-14, via MA->EMA      */
    { "SAR",                 5e-14 },  /* measured 1.42e-14                   */
-   { "TRIX",                4e-14 },  /* measured 1.11e-14                   */
-   { "STOCH",               3e-14 },  /* measured 7.11e-15, alt/EMA arm only */
-   { "MACDFIX",             4e-15 },  /* measured 1.33e-15                   */
+   { "MACD",                7e-14 },  /* #505  measured 2.22e-14             */
+   { "MACDEXT",             1e-14 },  /* #505  measured 3.11e-15             */
+   { "MACDFIX",             6e-14 },  /* #505  measured 1.73e-14             */
 
    /* --- (a) plus the 8-ULP libm floor (atan-derived output) -------------- */
    { "MAMA",                3e-13 }   /* measured 2.84e-14, floor 8 ULP(128) */
@@ -236,6 +256,10 @@ static void legacy_setup_inputs( TA_ParamHolder *paramHolder,
 static long g_legacyRealCmp;
 static long g_legacyIntCmp;
 static long g_legacyShapeCmp;
+/* Rows handed to a language server (#427). Its own counter: the three above are
+ * driven by every row, so folding the routed subset into them would let it stop
+ * entirely without moving a number. */
+static long g_legacyRouted;
 
 /* Run one case and check it. */
 static ErrorNumber do_test_legacy_case( const TA_History *history,
@@ -248,6 +272,7 @@ static ErrorNumber do_test_legacy_case( const TA_History *history,
    TA_Integer           outBegIdx = 0, outNbElement = 0;
    unsigned int         i;
    int                  outputIsInteger[3];
+   int                  offDefaults = 0;
    double               tol;
 
    if( TA_GetFuncHandle( c->func, &handle ) != TA_SUCCESS ||
@@ -294,6 +319,11 @@ static ErrorNumber do_test_legacy_case( const TA_History *history,
    {
       const TA_OptInputParameterInfo *optInfo;
       TA_GetOptInputParameterInfo( handle, i, &optInfo );
+      /* Read off the VALUE the row carries, not off the row's own count: a
+       * frozen row that happens to repeat every default is the sweep's own
+       * baseline and must not be routed as if it added a vector. */
+      if( c->opt[i] != optInfo->defaultValue )
+         offDefaults = 1;
       if( optInfo->type == TA_OptInput_RealRange ||
           optInfo->type == TA_OptInput_RealList )
          TA_SetOptInputParamReal( paramHolder, i, c->opt[i] );
@@ -332,6 +362,64 @@ static ErrorNumber do_test_legacy_case( const TA_History *history,
    }
    g_legacyShapeCmp++;
 
+   if( offDefaults && server_verify_active() )
+   {
+      const TA_Real    *svIn  [8];
+      const TA_Real    *svReal[4];
+      const TA_Integer *svInt [4];
+      int nbIn = 0, nbReal = 0, nbInt = 0, nbRealIn = 0;
+      int cmpBefore = server_verify_comparisons();
+      ErrorNumber svErr;
+
+      /* Mirrors legacy_setup_inputs above: Price in OHLCV+OI order, the first
+       * Real on close and the second on high. The two must not drift. */
+      for( i = 0; i < funcInfo->nbInput; i++ )
+      {
+         const TA_InputParameterInfo *inputInfo;
+         TA_GetInputParameterInfo( funcInfo->handle, i, &inputInfo );
+         if( inputInfo->type == TA_Input_Price )
+         {
+            if( inputInfo->flags & TA_IN_PRICE_OPEN )   svIn[nbIn++] = history->open;
+            if( inputInfo->flags & TA_IN_PRICE_HIGH )   svIn[nbIn++] = history->high;
+            if( inputInfo->flags & TA_IN_PRICE_LOW )    svIn[nbIn++] = history->low;
+            if( inputInfo->flags & TA_IN_PRICE_CLOSE )  svIn[nbIn++] = history->close;
+            if( inputInfo->flags & TA_IN_PRICE_VOLUME ) svIn[nbIn++] = history->volume;
+            if( inputInfo->flags & TA_IN_PRICE_OPENINTEREST )
+               svIn[nbIn++] = history->openInterest;
+         }
+         else if( inputInfo->type == TA_Input_Real )
+            svIn[nbIn++] = ( nbRealIn++ == 0 ) ? history->close : history->high;
+      }
+      svIn[nbIn] = NULL;
+
+      /* Dense per kind: server_verify subscripts the real and integer arrays
+       * with separate counters, and this file's buffers are per position. */
+      for( i = 0; i < funcInfo->nbOutput; i++ )
+      {
+         if( outputIsInteger[i] ) svInt [nbInt++]  = legacyOutInt[i];
+         else                     svReal[nbReal++] = legacyOutReal[i];
+      }
+      svReal[nbReal] = NULL;
+      svInt [nbInt]  = NULL;
+
+      svErr = server_verify( c->func, 0, (int)history->nbBars - 1,
+                             (int)history->nbBars,
+                             retCode, outBegIdx, outNbElement,
+                             svIn,
+                             ( c->nbOpt > 0 ) ? c->opt : NULL, (int)c->nbOpt,
+                             ( nbReal > 0 ) ? svReal : NULL,
+                             ( nbInt  > 0 ) ? svInt  : NULL );
+      if( svErr != TA_TEST_PASS )
+         return svErr;
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "Fail: [%s] off-default row routed but compared no server "
+                 "despite live pipes\n", c->func );
+         return TA_SV_ROUTED_VACUOUS;
+      }
+      g_legacyRouted++;
+   }
+
    tol = legacy_tol( c->func );
 
    for( i = 0; i < c->nbSample; i++ )
@@ -368,7 +456,7 @@ static ErrorNumber do_test_legacy_case( const TA_History *history,
       /* fabs(got - want) <= tol, with tol == 0.0 meaning bit-exact. Note this
        * also accepts -0.0 against +0.0, which is correct: they are numerically
        * equal and MIN/MAX/MINMAX/MIDPOINT legitimately differ from v0.6.4 in
-       * that bit alone (--fuzz-064 calls those out as BENIGN). */
+       * that bit alone (the frozen-release fuzz calls those out as BENIGN). */
       if( !( fabs( got - s->value ) <= tol ) )
       {
          printf( "Fail: [%s] output %d index %d = %.17g, frozen v0.6.4 gave "
@@ -460,11 +548,6 @@ static ErrorNumber check_coverage( void )
 
    funcs = legacy_distinct_funcs();
 
-   printf( "  Frozen v0.6.4 reference: %ld value(s) over %d case(s) / %d "
-           "function(s); %ld real, %ld integer, %ld shape\n",
-           g_legacyRealCmp + g_legacyIntCmp, (int)g_legacyShapeCmp, funcs,
-           g_legacyRealCmp, g_legacyIntCmp, g_legacyShapeCmp );
-
    if( g_legacyRealCmp + g_legacyIntCmp != expected )
    {
       printf( "Fail: compared %ld value(s) but the table carries %ld. A sample "
@@ -477,6 +560,37 @@ static ErrorNumber check_coverage( void )
       printf( "Fail: %ld case(s) reached the shape check, table has %d\n",
               g_legacyShapeCmp, TA_LEGACY_NB_CASE );
       return TA_REGTEST_LEGACY_VACUOUS;
+   }
+   /* Denominator counted from the TABLE, so deleting the routed call fails this
+    * instead of shrinking both sides of a ratio. */
+   if( server_verify_active() )
+   {
+      long offDefaultRows = 0;
+      for( i = 0; i < TA_LEGACY_NB_CASE; i++ )
+      {
+         const TA_FuncHandle *h;
+         const TA_FuncInfo   *fi;
+         unsigned int         k;
+         if( TA_GetFuncHandle( TA_LEGACY_CASE[i].func, &h ) != TA_SUCCESS ||
+             TA_GetFuncInfo( h, &fi ) != TA_SUCCESS )
+            continue;
+         for( k = 0; k < fi->nbOptInput && k < TA_LEGACY_CASE[i].nbOpt; k++ )
+         {
+            const TA_OptInputParameterInfo *oi;
+            TA_GetOptInputParameterInfo( h, k, &oi );
+            if( TA_LEGACY_CASE[i].opt[k] != oi->defaultValue )
+            {
+               offDefaultRows++;
+               break;
+            }
+         }
+      }
+      if( g_legacyRouted != offDefaultRows )
+      {
+         printf( "Fail: %ld of %ld off-default row(s) reached a language "
+                 "server\n", g_legacyRouted, offDefaultRows );
+         return TA_REGTEST_LEGACY_VACUOUS;
+      }
    }
    if( TA_LEGACY_NB_CASE < LEGACY_FLOOR_CASES ||
        funcs < LEGACY_FLOOR_FUNCS ||
@@ -501,8 +615,6 @@ ErrorNumber test_func_legacy( TA_History *history )
    unsigned int savedUnst[TA_FUNC_UNST_COUNT];
    unsigned int u;
 
-   printf( "Testing frozen v0.6.4 reference values (#188)\n" );
-
    if( history->nbBars != 252 )
    {
       printf( "Fail: the frozen values were taken over the 252-bar series, "
@@ -517,9 +629,9 @@ ErrorNumber test_func_legacy( TA_History *history )
    g_legacyRealCmp = g_legacyIntCmp = g_legacyShapeCmp = 0;
 
    /* The freeze was taken with every unstable period at 0 and the candle
-    * settings at their defaults. DO_TEST resets compatibility between groups
-    * but neither of those, and earlier groups do change them -- so establish
-    * the state this gate needs rather than inheriting whatever ran before it.
+    * settings at their defaults. DO_TEST resets neither, and earlier groups do
+    * change them -- so establish the state this gate needs rather than
+    * inheriting whatever ran before it.
     * Unstable periods are restored afterwards; candle settings are left at the
     * documented defaults, which is where a group that changes them is
     * responsible for leaving them anyway. */

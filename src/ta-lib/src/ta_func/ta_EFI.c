@@ -53,6 +53,7 @@
  *  MMDDYY BY   Description
  *  -------------------------------------------------------------------
  *  081226 KL   Initial version (#206).
+ *  112726 MF,CC Seed on the first bar under TA_EMAVariation_FIRST_BAR_SEED (#622).
  */
 
 TA_LIB_API int TA_EFI_Lookback( int optInTimePeriod )
@@ -61,12 +62,17 @@ TA_LIB_API int TA_EFI_Lookback( int optInTimePeriod )
       optInTimePeriod = 13;
    else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
       return -1;
-   /* One bar is consumed forming the first close-to-close change, then the
-    * EMA's own warm-up on top:
-    *    1 + ema_lookback(optInTimePeriod)
-    *  = 1 + (optInTimePeriod - 1) + TA_GetUnstablePeriod(TA_FUNC_UNST_EMA)
-    */
-   return optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_EMA,Ema);
+   /* One bar forms the first close-to-close change. */
+   return 1 + TA_EMA_Lookback(optInTimePeriod);
+}
+
+TA_LIB_API int TA_EFI_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_EFI_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_FMA_MULTIVERSION
@@ -79,6 +85,7 @@ TA_LIB_API TA_RetCode TA_EFI( int    startIdx,
                               int          *outNBElement,
                               double        outReal[] )
 {
+   double emaBeta;
    double optInK_1;
    double tempReal;
    double prevMA;
@@ -89,9 +96,9 @@ TA_LIB_API TA_RetCode TA_EFI( int    startIdx,
    int outIdx;
    int lookbackTotal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -107,7 +114,6 @@ TA_LIB_API TA_RetCode TA_EFI( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
-   optInK_1 = 2.0 / (double)(optInTimePeriod + 1);
    /* Alexander Elder's Force Index (Trading for a Living, 1993): the one-bar
     * close-to-close move weighted by that bar's volume, then smoothed with an
     * EMA. Elder's 2-period reading is the short-term form and 13 the
@@ -118,10 +124,10 @@ TA_LIB_API TA_RetCode TA_EFI( int    startIdx,
     *
     * The arithmetic below is ema.c's with inReal[t] replaced by force[t], kept
     * in exactly that shape on purpose: the seed accumulates from 0.0 in the
-    * same order, and the recurrence is (x - prevMA)*k + prevMA rather than the
-    * algebraically equal k*x + (1-k)*prevMA. That order IS the bit-exactness
-    * contract against the composed reference in test_composite.c -- MOM, then
-    * MULT, then EMA -- so do not tidy it. TRIX carries the same warning.
+    * same order, and the recurrence is k*x + beta*prevMA with ema.c's k and
+    * beta. That order IS the bit-exactness contract against the composed
+    * reference in test_composite.c -- MOM, then MULT, then EMA -- so do not
+    * tidy it. TRIX carries the same warning.
     *
     * Nothing on the data path divides by an input, so issue #112 is satisfied
     * structurally: a flat close gives force exactly 0.0 and output exactly
@@ -138,6 +144,16 @@ TA_LIB_API TA_RetCode TA_EFI( int    startIdx,
     * to calculate at least one output.
     */
    lookbackTotal = TA_EFI_Lookback(optInTimePeriod);
+   /* After the lookback call: a double live across a call is saved and
+    * restored around every fma call of the loops below, one more instruction
+    * per bar.
+    */
+   emaBeta = (double)(optInTimePeriod - 1) / (double)(optInTimePeriod + 1);
+   optInK_1 = 1.0 - emaBeta;
+   if( emaBeta < 0.5 )
+   {
+      emaBeta = 1.0 - optInK_1;
+   }
    /* Move up the start index if there is not
     * enough initial data.
     */
@@ -153,11 +169,8 @@ TA_LIB_API TA_RetCode TA_EFI( int    startIdx,
       return TA_SUCCESS;
    }
    /* No smoothing at a period of 1: the output is the raw Force Index.
-    * Explicit for the reason spelled out in ema.c -- at period 1 optInK_1 is
-    * exactly 1.0, so the recursion reduces to (x-prev)+prev, which returns x
-    * only while consecutive values stay within a factor of two of each other.
-    * Force values swing by orders of magnitude, far more than the prices EMA
-    * warns about.
+    * Explicit because the recursion, at a k of 1.0 and a beta of 0.0, does
+    * not keep the sign of a -0.0 force: a down bar on zero volume.
     */
    if( optInTimePeriod == 1 )
    {
@@ -177,35 +190,37 @@ TA_LIB_API TA_RetCode TA_EFI( int    startIdx,
       return TA_SUCCESS;
    }
    *outBegIdx= startIdx;
-   /* The first EMA value is a simple average of the first 'period' force
-    * values; it then seeds the recursion. This is ema.c's CLASSIC seeding
-    * applied to the force series rather than to the input array.
-    *
-    * TA_GetCompatibility() is deliberately NOT consulted. ema.c still carries
-    * a TA_COMPATIBILITY_METASTOCK seeding arm, but that capability is being
-    * deprecated: it is preserved for the functions that already shipped with
-    * it and dropped from new ones, and it is not reachable at all from the
-    * Rust, Java and C# APIs, which expose no TA_SetCompatibility. Honouring it
-    * here would make EFI's C output diverge from the other three backends for
-    * a setting they cannot even read.
-    */
-   today = startIdx - lookbackTotal + 1;
-   prevClose = inClose[today - 1];
-   i = optInTimePeriod;
-   tempReal = 0.0;
-   while( i-- > 0 )
+   if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
    {
-      force = (inClose[today] - prevClose) * inVolume[today];
-      prevClose = inClose[today];
-      tempReal += force;
-      today = today + 1;
+      prevClose = inClose[0];
+      force = (inClose[1] - prevClose) * inVolume[1];
+      prevClose = inClose[1];
+      prevMA = force;
+      today = 2;
+   } else 
+   {
+      /* The first EMA value is a simple average of the first 'period' force
+       * values; it then seeds the recursion. This is ema.c's seeding applied
+       * to the force series rather than to the input array.
+       */
+      today = startIdx - lookbackTotal + 1;
+      prevClose = inClose[today - 1];
+      i = optInTimePeriod;
+      tempReal = 0.0;
+      while( i-- > 0 )
+      {
+         force = (inClose[today] - prevClose) * inVolume[today];
+         prevClose = inClose[today];
+         tempReal += force;
+         today = today + 1;
+      }
+      prevMA = tempReal / optInTimePeriod;
    }
-   prevMA = tempReal / optInTimePeriod;
    while( today <= startIdx )
    {
       force = (inClose[today] - prevClose) * inVolume[today];
       prevClose = inClose[today];
-      prevMA = fma(force - prevMA, optInK_1, prevMA);
+      prevMA = fma(emaBeta, prevMA, optInK_1 * force);
       today = today + 1;
    }
    outReal[0] = prevMA;
@@ -214,7 +229,7 @@ TA_LIB_API TA_RetCode TA_EFI( int    startIdx,
    {
       force = (inClose[today] - prevClose) * inVolume[today];
       prevClose = inClose[today];
-      prevMA = fma(force - prevMA, optInK_1, prevMA);
+      prevMA = fma(emaBeta, prevMA, optInK_1 * force);
       outReal[outIdx] = prevMA;
       outIdx = outIdx + 1;
       today = today + 1;
@@ -233,6 +248,7 @@ TA_RetCode TA_S_EFI( int    startIdx,
                      int          *outNBElement,
                      double        outReal[] )
 {
+   double emaBeta;
    double optInK_1;
    double tempReal;
    double prevMA;
@@ -243,9 +259,9 @@ TA_RetCode TA_S_EFI( int    startIdx,
    int outIdx;
    int lookbackTotal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -261,8 +277,13 @@ TA_RetCode TA_S_EFI( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
-   optInK_1 = 2.0 / (double)(optInTimePeriod + 1);
    lookbackTotal = TA_EFI_Lookback(optInTimePeriod);
+   emaBeta = (double)(optInTimePeriod - 1) / (double)(optInTimePeriod + 1);
+   optInK_1 = 1.0 - emaBeta;
+   if( emaBeta < 0.5 )
+   {
+      emaBeta = 1.0 - optInK_1;
+   }
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -291,23 +312,33 @@ TA_RetCode TA_S_EFI( int    startIdx,
       return TA_SUCCESS;
    }
    *outBegIdx= startIdx;
-   today = startIdx - lookbackTotal + 1;
-   prevClose = (double)inClose[today - 1];
-   i = optInTimePeriod;
-   tempReal = 0.0;
-   while( i-- > 0 )
+   if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
    {
-      force = ((double)inClose[today] - prevClose) * (double)inVolume[today];
-      prevClose = (double)inClose[today];
-      tempReal += force;
-      today = today + 1;
+      prevClose = (double)inClose[0];
+      force = ((double)inClose[1] - prevClose) * (double)inVolume[1];
+      prevClose = (double)inClose[1];
+      prevMA = force;
+      today = 2;
+   } else 
+   {
+      today = startIdx - lookbackTotal + 1;
+      prevClose = (double)inClose[today - 1];
+      i = optInTimePeriod;
+      tempReal = 0.0;
+      while( i-- > 0 )
+      {
+         force = ((double)inClose[today] - prevClose) * (double)inVolume[today];
+         prevClose = (double)inClose[today];
+         tempReal += force;
+         today = today + 1;
+      }
+      prevMA = tempReal / optInTimePeriod;
    }
-   prevMA = tempReal / optInTimePeriod;
    while( today <= startIdx )
    {
       force = ((double)inClose[today] - prevClose) * (double)inVolume[today];
       prevClose = (double)inClose[today];
-      prevMA = fma(force - prevMA, optInK_1, prevMA);
+      prevMA = fma(emaBeta, prevMA, optInK_1 * force);
       today = today + 1;
    }
    outReal[0] = prevMA;
@@ -316,7 +347,7 @@ TA_RetCode TA_S_EFI( int    startIdx,
    {
       force = ((double)inClose[today] - prevClose) * (double)inVolume[today];
       prevClose = (double)inClose[today];
-      prevMA = fma(force - prevMA, optInK_1, prevMA);
+      prevMA = fma(emaBeta, prevMA, optInK_1 * force);
       outReal[outIdx] = prevMA;
       outIdx = outIdx + 1;
       today = today + 1;
@@ -328,18 +359,22 @@ TA_RetCode TA_S_EFI( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_EFI_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_EFI_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_EFI_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double prevClose;
+   double pad_0;
+   double emaBeta;
    double optInK_1;
+   double pad_1;
    double prevMA;
 };
 
 /* Private function, not in public API. */
-static void TA_EFI_StepImpl( struct TA_EFI_Stream *sp, double inClose, double inVolume, double *outReal )
+static TA_FMA_STEP_INLINE void TA_EFI_StepImpl( struct TA_EFI_Stream *sp, double inClose, double inVolume, double *outReal )
 {
    if( sp->optInTimePeriod == 1 )
    {
@@ -348,6 +383,7 @@ static void TA_EFI_StepImpl( struct TA_EFI_Stream *sp, double inClose, double in
       force = (inClose - sp->prevClose) * inVolume;
       sp->prevClose = inClose;
       *outReal= force;
+      sp->cur_outReal = *outReal;
    }
    else
    {
@@ -355,28 +391,26 @@ static void TA_EFI_StepImpl( struct TA_EFI_Stream *sp, double inClose, double in
 
       force = (inClose - sp->prevClose) * inVolume;
       sp->prevClose = inClose;
-      sp->prevMA = fma(force - sp->prevMA, sp->optInK_1, sp->prevMA);
+      sp->prevMA = fma(sp->emaBeta, sp->prevMA, sp->optInK_1 * force);
       *outReal= sp->prevMA;
+      sp->cur_outReal = *outReal;
    }
 }
 
-static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_EFI_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 13;
    else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
       return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -384,14 +418,13 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    if( optInTimePeriod == 1 )
    {
 
    {
+      double emaBeta;
+      double optInK_1;
       double prevClose = 0.0;
       double force;
       int today;
@@ -407,10 +440,10 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
        *
        * The arithmetic below is ema.c's with inReal[t] replaced by force[t], kept
        * in exactly that shape on purpose: the seed accumulates from 0.0 in the
-       * same order, and the recurrence is (x - prevMA)*k + prevMA rather than the
-       * algebraically equal k*x + (1-k)*prevMA. That order IS the bit-exactness
-       * contract against the composed reference in test_composite.c -- MOM, then
-       * MULT, then EMA -- so do not tidy it. TRIX carries the same warning.
+       * same order, and the recurrence is k*x + beta*prevMA with ema.c's k and
+       * beta. That order IS the bit-exactness contract against the composed
+       * reference in test_composite.c -- MOM, then MULT, then EMA -- so do not
+       * tidy it. TRIX carries the same warning.
        *
        * Nothing on the data path divides by an input, so issue #112 is satisfied
        * structurally: a flat close gives force exactly 0.0 and output exactly
@@ -427,6 +460,16 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
        * to calculate at least one output.
        */
       lookbackTotal = TA_EFI_Lookback(optInTimePeriod);
+      /* After the lookback call: a double live across a call is saved and
+       * restored around every fma call of the loops below, one more instruction
+       * per bar.
+       */
+      emaBeta = (double)(optInTimePeriod - 1) / (double)(optInTimePeriod + 1);
+      optInK_1 = 1.0 - emaBeta;
+      if( emaBeta < 0.5 )
+      {
+         emaBeta = 1.0 - optInK_1;
+      }
       /* Move up the start index if there is not
        * enough initial data.
        */
@@ -442,11 +485,8 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
          return TA_INSUFFICIENT_HISTORY;
       }
       /* No smoothing at a period of 1: the output is the raw Force Index.
-       * Explicit for the reason spelled out in ema.c -- at period 1 optInK_1 is
-       * exactly 1.0, so the recursion reduces to (x-prev)+prev, which returns x
-       * only while consecutive values stay within a factor of two of each other.
-       * Force values swing by orders of magnitude, far more than the prices EMA
-       * warns about.
+       * Explicit because the recursion, at a k of 1.0 and a beta of 0.0, does
+       * not keep the sign of a -0.0 force: a down bar on zero volume.
        */
       *outBegIdx= startIdx;
       outIdx = 0;
@@ -470,6 +510,7 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
       sp->prevClose = prevClose;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -478,7 +519,8 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
    {
 
    {
-      double optInK_1 = 2.0 / (double)(optInTimePeriod + 1);
+      double emaBeta = 0.0;
+      double optInK_1 = 0.0;
       double tempReal;
       double prevMA = 0.0;
       double prevClose = 0.0;
@@ -497,10 +539,10 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
        *
        * The arithmetic below is ema.c's with inReal[t] replaced by force[t], kept
        * in exactly that shape on purpose: the seed accumulates from 0.0 in the
-       * same order, and the recurrence is (x - prevMA)*k + prevMA rather than the
-       * algebraically equal k*x + (1-k)*prevMA. That order IS the bit-exactness
-       * contract against the composed reference in test_composite.c -- MOM, then
-       * MULT, then EMA -- so do not tidy it. TRIX carries the same warning.
+       * same order, and the recurrence is k*x + beta*prevMA with ema.c's k and
+       * beta. That order IS the bit-exactness contract against the composed
+       * reference in test_composite.c -- MOM, then MULT, then EMA -- so do not
+       * tidy it. TRIX carries the same warning.
        *
        * Nothing on the data path divides by an input, so issue #112 is satisfied
        * structurally: a flat close gives force exactly 0.0 and output exactly
@@ -517,6 +559,16 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
        * to calculate at least one output.
        */
       lookbackTotal = TA_EFI_Lookback(optInTimePeriod);
+      /* After the lookback call: a double live across a call is saved and
+       * restored around every fma call of the loops below, one more instruction
+       * per bar.
+       */
+      emaBeta = (double)(optInTimePeriod - 1) / (double)(optInTimePeriod + 1);
+      optInK_1 = 1.0 - emaBeta;
+      if( emaBeta < 0.5 )
+      {
+         emaBeta = 1.0 - optInK_1;
+      }
       /* Move up the start index if there is not
        * enough initial data.
        */
@@ -532,42 +584,41 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
          return TA_INSUFFICIENT_HISTORY;
       }
       /* No smoothing at a period of 1: the output is the raw Force Index.
-       * Explicit for the reason spelled out in ema.c -- at period 1 optInK_1 is
-       * exactly 1.0, so the recursion reduces to (x-prev)+prev, which returns x
-       * only while consecutive values stay within a factor of two of each other.
-       * Force values swing by orders of magnitude, far more than the prices EMA
-       * warns about.
+       * Explicit because the recursion, at a k of 1.0 and a beta of 0.0, does
+       * not keep the sign of a -0.0 force: a down bar on zero volume.
        */
       *outBegIdx= startIdx;
-      /* The first EMA value is a simple average of the first 'period' force
-       * values; it then seeds the recursion. This is ema.c's CLASSIC seeding
-       * applied to the force series rather than to the input array.
-       *
-       * TA_GetCompatibility() is deliberately NOT consulted. ema.c still carries
-       * a TA_COMPATIBILITY_METASTOCK seeding arm, but that capability is being
-       * deprecated: it is preserved for the functions that already shipped with
-       * it and dropped from new ones, and it is not reachable at all from the
-       * Rust, Java and C# APIs, which expose no TA_SetCompatibility. Honouring it
-       * here would make EFI's C output diverge from the other three backends for
-       * a setting they cannot even read.
-       */
-      today = startIdx - lookbackTotal + 1;
-      prevClose = inClose[today - 1];
-      i = optInTimePeriod;
-      tempReal = 0.0;
-      while( i-- > 0 )
+      if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
       {
-         force = (inClose[today] - prevClose) * inVolume[today];
-         prevClose = inClose[today];
-         tempReal += force;
-         today = today + 1;
+         prevClose = inClose[0];
+         force = (inClose[1] - prevClose) * inVolume[1];
+         prevClose = inClose[1];
+         prevMA = force;
+         today = 2;
+      } else 
+      {
+         /* The first EMA value is a simple average of the first 'period' force
+          * values; it then seeds the recursion. This is ema.c's seeding applied
+          * to the force series rather than to the input array.
+          */
+         today = startIdx - lookbackTotal + 1;
+         prevClose = inClose[today - 1];
+         i = optInTimePeriod;
+         tempReal = 0.0;
+         while( i-- > 0 )
+         {
+            force = (inClose[today] - prevClose) * inVolume[today];
+            prevClose = inClose[today];
+            tempReal += force;
+            today = today + 1;
+         }
+         prevMA = tempReal / optInTimePeriod;
       }
-      prevMA = tempReal / optInTimePeriod;
       while( today <= startIdx )
       {
          force = (inClose[today] - prevClose) * inVolume[today];
          prevClose = inClose[today];
-         prevMA = fma(force - prevMA, optInK_1, prevMA);
+         prevMA = fma(emaBeta, prevMA, optInK_1 * force);
          today = today + 1;
       }
       outReal[0 * outStride] = prevMA;
@@ -576,7 +627,7 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
       {
          force = (inClose[today] - prevClose) * inVolume[today];
          prevClose = inClose[today];
-         prevMA = fma(force - prevMA, optInK_1, prevMA);
+         prevMA = fma(emaBeta, prevMA, optInK_1 * force);
          outReal[outIdx * outStride] = prevMA;
          outIdx = outIdx + 1;
          today = today + 1;
@@ -588,11 +639,13 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
       if( !sp ) { return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
       sp->optInTimePeriod = optInTimePeriod;
+      sp->emaBeta = emaBeta;
       sp->optInK_1 = optInK_1;
       sp->prevMA = prevMA;
       sp->prevClose = prevClose;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -601,8 +654,17 @@ static TA_RetCode TA_EFI_OpenImpl( struct TA_EFI_Stream **stream, const double i
    return TA_INTERNAL_ERROR(318);
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_EFI_OpenInternal( struct TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_EFI_OpenImplFma( struct TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_EFI_OpenImpl( stream, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_EFI_OpenImplPlain( struct TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_EFI_OpenImpl( stream, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_EFI_OpenSinkFma( struct TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -616,22 +678,35 @@ TA_RetCode TA_EFI_OpenInternal( struct TA_EFI_Stream **stream, const double inCl
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_EFI_OpenInternal( struct TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outReal = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_EFI_OpenImplFma( stream, inClose, inVolume, startIdx, historyLen, optInTimePeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 ) : TA_EFI_OpenImplPlain( stream, inClose, inVolume, startIdx, historyLen, optInTimePeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_EFI_Open( TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int historyLen, int optInTimePeriod, double *outReal )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
-   return TA_EFI_OpenInternal( stream, inClose, inVolume, 0, historyLen, optInTimePeriod, outReal );
+   return TA_FMA_AVAILABLE ? TA_EFI_OpenSinkFma( stream, inClose, inVolume, 0, historyLen, optInTimePeriod, outReal ) : TA_EFI_OpenInternal( stream, inClose, inVolume, 0, historyLen, optInTimePeriod, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_EFI_OpenAndFill( TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inClose || !inVolume || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inClose || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
    return TA_EFI_OpenAndFillInternal( stream, inClose, inVolume, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -640,41 +715,51 @@ TA_LIB_API TA_RetCode TA_EFI_OpenAndFill( TA_EFI_Stream **stream, const double i
 /* Private function, not in public API. */
 TA_RetCode TA_EFI_OpenAndFillInternal( struct TA_EFI_Stream **stream, const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
-   return TA_EFI_OpenImpl( stream, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+   return TA_FMA_AVAILABLE ? TA_EFI_OpenImplFma( stream, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 ) : TA_EFI_OpenImplPlain( stream, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_EFI_Update( TA_EFI_Stream *stream, double inClose, double inVolume, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inClose ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
    TA_EFI_StepImpl( stream, inClose, inVolume, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_EFI_Peek( const TA_EFI_Stream *stream, double inClose, double inVolume, double *outReal )
 {
-   struct TA_EFI_Stream scratch;
+   const struct TA_EFI_Stream *sp = stream;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inClose ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_EFI_StepImpl( &scratch, inClose, inVolume, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_EFI_UpdateAndFill( TA_EFI_Stream *stream, const double inClose[], const double inVolume[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inClose || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   if( sp->optInTimePeriod == 1 )
    {
-      if( !TA_IS_FINITE( inClose[i] ) || !TA_IS_FINITE( inVolume[i] ) ) return TA_BAD_PARAM;
-      TA_EFI_StepImpl( stream, inClose[i], inVolume[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      double force;
+      double prevClose;
+
+      prevClose = sp->prevClose;
+      force = (inClose - prevClose) * inVolume;
+      prevClose = inClose;
+      *outReal= force;
+   }
+   else
+   {
+      double force;
+      double prevClose;
+      double prevMA;
+
+      prevClose = sp->prevClose;
+      prevMA = sp->prevMA;
+      force = (inClose - prevClose) * inVolume;
+      prevClose = inClose;
+      prevMA = fma(sp->emaBeta, prevMA, sp->optInK_1 * force);
+      *outReal= prevMA;
    }
    return TA_SUCCESS;
 }
@@ -682,6 +767,44 @@ TA_LIB_API TA_RetCode TA_EFI_UpdateAndFill( TA_EFI_Stream *stream, const double 
 TA_LIB_API TA_RetCode TA_EFI_Close( TA_EFI_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_EFI_Value( const TA_EFI_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_EFI_OutRange( const TA_EFI_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_EFI_Advance( TA_EFI_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_EFI_Clone( const TA_EFI_Stream *stream, TA_EFI_Stream **clone )
+{
+   struct TA_EFI_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_EFI_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

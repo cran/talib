@@ -57,10 +57,17 @@
  *  052603 MF   Adapt code to compile with .NET Managed C++
  */
 
-TA_LIB_API int TA_HT_DCPERIOD_Lookback( void )
+TA_NOINLINE TA_LIB_API int TA_HT_DCPERIOD_Lookback( void )
 {
    /* See mama_lookback for an explanation of these */
-   return 32 + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_HT_DCPERIOD,Ht_dcperiod);
+   return 32 + TA_GLOBALS_UNSTABLE(TA_FUNC_UNST_HT_DCPERIOD,Ht_dcperiod,(80 + 50 * 4),(80 + 50 * 8));
+}
+
+TA_LIB_API int TA_HT_DCPERIOD_DisplayShift( int outputIdx )
+{
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_FMA_MULTIVERSION
@@ -130,9 +137,9 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
    double todayValue;
    double smoothPeriod;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inReal )
@@ -151,7 +158,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
    /* Identify the minimum number of price bar needed
     * to calculate at least one output.
     */
-   lookbackTotal = 32 + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_HT_DCPERIOD,Ht_dcperiod);
+   lookbackTotal = TA_HT_DCPERIOD_Lookback();
    /* Move up the start index if there is not
     * enough initial data.
     */
@@ -286,7 +293,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
       {
          /* Do the Hilbert Transforms for even price bar */
          hilbertTempReal = a * smoothedValue;
-         detrender = 0 - detrender_Even[hilbertIdx];
+         detrender = -detrender_Even[hilbertIdx];
          detrender_Even[hilbertIdx] = hilbertTempReal;
          detrender += hilbertTempReal;
          detrender -= prev_detrender_Even;
@@ -295,7 +302,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
          prev_detrender_input_Even = smoothedValue;
          detrender *= adjustedPrevPeriod;
          hilbertTempReal = a * detrender;
-         Q1 = 0 - Q1_Even[hilbertIdx];
+         Q1 = -Q1_Even[hilbertIdx];
          Q1_Even[hilbertIdx] = hilbertTempReal;
          Q1 += hilbertTempReal;
          Q1 -= prev_Q1_Even;
@@ -304,7 +311,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
          prev_Q1_input_Even = detrender;
          Q1 *= adjustedPrevPeriod;
          hilbertTempReal = a * I1ForEvenPrev3;
-         jI = 0 - jI_Even[hilbertIdx];
+         jI = -jI_Even[hilbertIdx];
          jI_Even[hilbertIdx] = hilbertTempReal;
          jI += hilbertTempReal;
          jI -= prev_jI_Even;
@@ -313,7 +320,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
          prev_jI_input_Even = I1ForEvenPrev3;
          jI *= adjustedPrevPeriod;
          hilbertTempReal = a * Q1;
-         jQ = 0 - jQ_Even[hilbertIdx];
+         jQ = -jQ_Even[hilbertIdx];
          jQ_Even[hilbertIdx] = hilbertTempReal;
          jQ += hilbertTempReal;
          jQ -= prev_jQ_Even;
@@ -339,7 +346,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
       {
          /* Do the Hilbert Transforms for odd price bar */
          hilbertTempReal = a * smoothedValue;
-         detrender = 0 - detrender_Odd[hilbertIdx];
+         detrender = -detrender_Odd[hilbertIdx];
          detrender_Odd[hilbertIdx] = hilbertTempReal;
          detrender += hilbertTempReal;
          detrender -= prev_detrender_Odd;
@@ -348,7 +355,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
          prev_detrender_input_Odd = smoothedValue;
          detrender *= adjustedPrevPeriod;
          hilbertTempReal = a * detrender;
-         Q1 = 0 - Q1_Odd[hilbertIdx];
+         Q1 = -Q1_Odd[hilbertIdx];
          Q1_Odd[hilbertIdx] = hilbertTempReal;
          Q1 += hilbertTempReal;
          Q1 -= prev_Q1_Odd;
@@ -357,7 +364,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
          prev_Q1_input_Odd = detrender;
          Q1 *= adjustedPrevPeriod;
          hilbertTempReal = a * I1ForOddPrev3;
-         jI = 0 - jI_Odd[hilbertIdx];
+         jI = -jI_Odd[hilbertIdx];
          jI_Odd[hilbertIdx] = hilbertTempReal;
          jI += hilbertTempReal;
          jI -= prev_jI_Odd;
@@ -366,7 +373,7 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD( int    startIdx,
          prev_jI_input_Odd = I1ForOddPrev3;
          jI *= adjustedPrevPeriod;
          hilbertTempReal = a * Q1;
-         jQ = 0 - jQ_Odd[hilbertIdx];
+         jQ = -jQ_Odd[hilbertIdx];
          jQ_Odd[hilbertIdx] = hilbertTempReal;
          jQ += hilbertTempReal;
          jQ -= prev_jQ_Odd;
@@ -492,9 +499,9 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
    double todayValue;
    double smoothPeriod;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inReal )
@@ -507,7 +514,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
    a = 0.0962;
    b = 0.5769;
    rad2Deg = 180.0 / (4.0 * atan(1));
-   lookbackTotal = 32 + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_HT_DCPERIOD,Ht_dcperiod);
+   lookbackTotal = TA_HT_DCPERIOD_Lookback();
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -611,7 +618,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
       if( today % 2 == 0 )
       {
          hilbertTempReal = a * smoothedValue;
-         detrender = 0 - detrender_Even[hilbertIdx];
+         detrender = -detrender_Even[hilbertIdx];
          detrender_Even[hilbertIdx] = hilbertTempReal;
          detrender += hilbertTempReal;
          detrender -= prev_detrender_Even;
@@ -620,7 +627,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
          prev_detrender_input_Even = smoothedValue;
          detrender *= adjustedPrevPeriod;
          hilbertTempReal = a * detrender;
-         Q1 = 0 - Q1_Even[hilbertIdx];
+         Q1 = -Q1_Even[hilbertIdx];
          Q1_Even[hilbertIdx] = hilbertTempReal;
          Q1 += hilbertTempReal;
          Q1 -= prev_Q1_Even;
@@ -629,7 +636,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
          prev_Q1_input_Even = detrender;
          Q1 *= adjustedPrevPeriod;
          hilbertTempReal = a * I1ForEvenPrev3;
-         jI = 0 - jI_Even[hilbertIdx];
+         jI = -jI_Even[hilbertIdx];
          jI_Even[hilbertIdx] = hilbertTempReal;
          jI += hilbertTempReal;
          jI -= prev_jI_Even;
@@ -638,7 +645,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
          prev_jI_input_Even = I1ForEvenPrev3;
          jI *= adjustedPrevPeriod;
          hilbertTempReal = a * Q1;
-         jQ = 0 - jQ_Even[hilbertIdx];
+         jQ = -jQ_Even[hilbertIdx];
          jQ_Even[hilbertIdx] = hilbertTempReal;
          jQ += hilbertTempReal;
          jQ -= prev_jQ_Even;
@@ -657,7 +664,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
       } else 
       {
          hilbertTempReal = a * smoothedValue;
-         detrender = 0 - detrender_Odd[hilbertIdx];
+         detrender = -detrender_Odd[hilbertIdx];
          detrender_Odd[hilbertIdx] = hilbertTempReal;
          detrender += hilbertTempReal;
          detrender -= prev_detrender_Odd;
@@ -666,7 +673,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
          prev_detrender_input_Odd = smoothedValue;
          detrender *= adjustedPrevPeriod;
          hilbertTempReal = a * detrender;
-         Q1 = 0 - Q1_Odd[hilbertIdx];
+         Q1 = -Q1_Odd[hilbertIdx];
          Q1_Odd[hilbertIdx] = hilbertTempReal;
          Q1 += hilbertTempReal;
          Q1 -= prev_Q1_Odd;
@@ -675,7 +682,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
          prev_Q1_input_Odd = detrender;
          Q1 *= adjustedPrevPeriod;
          hilbertTempReal = a * I1ForOddPrev3;
-         jI = 0 - jI_Odd[hilbertIdx];
+         jI = -jI_Odd[hilbertIdx];
          jI_Odd[hilbertIdx] = hilbertTempReal;
          jI += hilbertTempReal;
          jI -= prev_jI_Odd;
@@ -684,7 +691,7 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
          prev_jI_input_Odd = I1ForOddPrev3;
          jI *= adjustedPrevPeriod;
          hilbertTempReal = a * Q1;
-         jQ = 0 - jQ_Odd[hilbertIdx];
+         jQ = -jQ_Odd[hilbertIdx];
          jQ_Odd[hilbertIdx] = hilbertTempReal;
          jQ += hilbertTempReal;
          jQ -= prev_jQ_Odd;
@@ -738,14 +745,16 @@ TA_RetCode TA_S_HT_DCPERIOD( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_HT_DCPERIOD_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_HT_DCPERIOD_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_HT_DCPERIOD_Value). */
+   double cur_outReal;
    double period;
    double periodWMASum;
    double periodWMASub;
    double trailingWMAValue;
+   double pad_0;
    double a;
    double b;
    int hilbertIdx;
@@ -781,13 +790,14 @@ struct TA_HT_DCPERIOD_Stream {
    double I1ForOddPrev3;
    double I1ForEvenPrev2;
    double I1ForEvenPrev3;
+   double pad_1;
    double rad2Deg;
+   double pad_2;
    double smoothPeriod;
    int streamParity;
    int ringPos_trailingWMAIdx;
    int ringCap_trailingWMAIdx;
    double *ring_trailingWMAIdx_inReal;
-   double *ringMirror_trailingWMAIdx_inReal;
 };
 
 /* Private function, not in public API. */
@@ -795,12 +805,11 @@ static void TA_HT_DCPERIOD_ReleaseImpl( struct TA_HT_DCPERIOD_Stream *sp )
 {
    if( !sp ) return;
    if( sp->ring_trailingWMAIdx_inReal ) TA_Free( sp->ring_trailingWMAIdx_inReal );
-   if( sp->ringMirror_trailingWMAIdx_inReal ) TA_Free( sp->ringMirror_trailingWMAIdx_inReal );
    TA_Free( sp );
 }
 
 /* Private function, not in public API. */
-static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double inReal, double *outReal )
+static TA_FMA_STEP_INLINE void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double inReal, double *outReal )
 {
    double tempReal;
    double tempReal2;
@@ -814,11 +823,9 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
    double Q2;
    double I2;
    double todayValue;
+   int ringPosL_trailingWMAIdx;
+   int ringCapL_trailingWMAIdx;
 
-   if( sp->ringCap_trailingWMAIdx == 0 )
-   {
-      sp->ring_trailingWMAIdx_inReal[0] = inReal;
-   }
    adjustedPrevPeriod = fma(0.075, sp->period, 0.54);
    todayValue = inReal;
    sp->periodWMASub += todayValue;
@@ -831,7 +838,7 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
    {
       /* Do the Hilbert Transforms for even price bar */
       hilbertTempReal = sp->a * smoothedValue;
-      detrender = 0 - sp->detrender_Even[sp->hilbertIdx];
+      detrender = -sp->detrender_Even[sp->hilbertIdx];
       sp->detrender_Even[sp->hilbertIdx] = hilbertTempReal;
       detrender += hilbertTempReal;
       detrender -= sp->prev_detrender_Even;
@@ -840,7 +847,7 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
       sp->prev_detrender_input_Even = smoothedValue;
       detrender *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * detrender;
-      Q1 = 0 - sp->Q1_Even[sp->hilbertIdx];
+      Q1 = -sp->Q1_Even[sp->hilbertIdx];
       sp->Q1_Even[sp->hilbertIdx] = hilbertTempReal;
       Q1 += hilbertTempReal;
       Q1 -= sp->prev_Q1_Even;
@@ -849,7 +856,7 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
       sp->prev_Q1_input_Even = detrender;
       Q1 *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * sp->I1ForEvenPrev3;
-      jI = 0 - sp->jI_Even[sp->hilbertIdx];
+      jI = -sp->jI_Even[sp->hilbertIdx];
       sp->jI_Even[sp->hilbertIdx] = hilbertTempReal;
       jI += hilbertTempReal;
       jI -= sp->prev_jI_Even;
@@ -858,7 +865,7 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
       sp->prev_jI_input_Even = sp->I1ForEvenPrev3;
       jI *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * Q1;
-      jQ = 0 - sp->jQ_Even[sp->hilbertIdx];
+      jQ = -sp->jQ_Even[sp->hilbertIdx];
       sp->jQ_Even[sp->hilbertIdx] = hilbertTempReal;
       jQ += hilbertTempReal;
       jQ -= sp->prev_jQ_Even;
@@ -884,7 +891,7 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
    {
       /* Do the Hilbert Transforms for odd price bar */
       hilbertTempReal = sp->a * smoothedValue;
-      detrender = 0 - sp->detrender_Odd[sp->hilbertIdx];
+      detrender = -sp->detrender_Odd[sp->hilbertIdx];
       sp->detrender_Odd[sp->hilbertIdx] = hilbertTempReal;
       detrender += hilbertTempReal;
       detrender -= sp->prev_detrender_Odd;
@@ -893,7 +900,7 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
       sp->prev_detrender_input_Odd = smoothedValue;
       detrender *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * detrender;
-      Q1 = 0 - sp->Q1_Odd[sp->hilbertIdx];
+      Q1 = -sp->Q1_Odd[sp->hilbertIdx];
       sp->Q1_Odd[sp->hilbertIdx] = hilbertTempReal;
       Q1 += hilbertTempReal;
       Q1 -= sp->prev_Q1_Odd;
@@ -902,7 +909,7 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
       sp->prev_Q1_input_Odd = detrender;
       Q1 *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * sp->I1ForOddPrev3;
-      jI = 0 - sp->jI_Odd[sp->hilbertIdx];
+      jI = -sp->jI_Odd[sp->hilbertIdx];
       sp->jI_Odd[sp->hilbertIdx] = hilbertTempReal;
       jI += hilbertTempReal;
       jI -= sp->prev_jI_Odd;
@@ -911,7 +918,7 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
       sp->prev_jI_input_Odd = sp->I1ForOddPrev3;
       jI *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * Q1;
-      jQ = 0 - sp->jQ_Odd[sp->hilbertIdx];
+      jQ = -sp->jQ_Odd[sp->hilbertIdx];
       sp->jQ_Odd[sp->hilbertIdx] = hilbertTempReal;
       jQ += hilbertTempReal;
       jQ -= sp->prev_jQ_Odd;
@@ -961,28 +968,29 @@ static void TA_HT_DCPERIOD_StepImpl( struct TA_HT_DCPERIOD_Stream *sp, double in
    sp->smoothPeriod = fma(0.67, sp->smoothPeriod, 0.33 * sp->period);
    *outReal= sp->smoothPeriod;
    /* Ooof... let's do the next price bar now! */
-   sp->ring_trailingWMAIdx_inReal[sp->ringPos_trailingWMAIdx] = inReal;
-   sp->ringPos_trailingWMAIdx = sp->ringPos_trailingWMAIdx + 1;
-   if( sp->ringPos_trailingWMAIdx >= sp->ringCap_trailingWMAIdx )
+   sp->cur_outReal = *outReal;
+   ringCapL_trailingWMAIdx = sp->ringCap_trailingWMAIdx;
+   ringPosL_trailingWMAIdx = sp->ringPos_trailingWMAIdx;
+   sp->ring_trailingWMAIdx_inReal[ringPosL_trailingWMAIdx] = inReal;
+   ringPosL_trailingWMAIdx = ringPosL_trailingWMAIdx + 1;
+   if( ringPosL_trailingWMAIdx >= ringCapL_trailingWMAIdx )
    {
-      sp->ringPos_trailingWMAIdx = 0;
+      ringPosL_trailingWMAIdx = 0;
    }
+   sp->ringPos_trailingWMAIdx = ringPosL_trailingWMAIdx;
    sp->streamParity = 1 - sp->streamParity;
 }
 
-static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_HT_DCPERIOD_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -990,9 +998,6 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int outIdx;
@@ -1060,7 +1065,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
       /* Identify the minimum number of price bar needed
        * to calculate at least one output.
        */
-      lookbackTotal = 32 + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_HT_DCPERIOD,Ht_dcperiod);
+      lookbackTotal = TA_HT_DCPERIOD_Lookback();
       /* Move up the start index if there is not
        * enough initial data.
        */
@@ -1195,7 +1200,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
          {
             /* Do the Hilbert Transforms for even price bar */
             hilbertTempReal = a * smoothedValue;
-            detrender = 0 - detrender_Even[hilbertIdx];
+            detrender = -detrender_Even[hilbertIdx];
             detrender_Even[hilbertIdx] = hilbertTempReal;
             detrender += hilbertTempReal;
             detrender -= prev_detrender_Even;
@@ -1204,7 +1209,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
             prev_detrender_input_Even = smoothedValue;
             detrender *= adjustedPrevPeriod;
             hilbertTempReal = a * detrender;
-            Q1 = 0 - Q1_Even[hilbertIdx];
+            Q1 = -Q1_Even[hilbertIdx];
             Q1_Even[hilbertIdx] = hilbertTempReal;
             Q1 += hilbertTempReal;
             Q1 -= prev_Q1_Even;
@@ -1213,7 +1218,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
             prev_Q1_input_Even = detrender;
             Q1 *= adjustedPrevPeriod;
             hilbertTempReal = a * I1ForEvenPrev3;
-            jI = 0 - jI_Even[hilbertIdx];
+            jI = -jI_Even[hilbertIdx];
             jI_Even[hilbertIdx] = hilbertTempReal;
             jI += hilbertTempReal;
             jI -= prev_jI_Even;
@@ -1222,7 +1227,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
             prev_jI_input_Even = I1ForEvenPrev3;
             jI *= adjustedPrevPeriod;
             hilbertTempReal = a * Q1;
-            jQ = 0 - jQ_Even[hilbertIdx];
+            jQ = -jQ_Even[hilbertIdx];
             jQ_Even[hilbertIdx] = hilbertTempReal;
             jQ += hilbertTempReal;
             jQ -= prev_jQ_Even;
@@ -1248,7 +1253,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
          {
             /* Do the Hilbert Transforms for odd price bar */
             hilbertTempReal = a * smoothedValue;
-            detrender = 0 - detrender_Odd[hilbertIdx];
+            detrender = -detrender_Odd[hilbertIdx];
             detrender_Odd[hilbertIdx] = hilbertTempReal;
             detrender += hilbertTempReal;
             detrender -= prev_detrender_Odd;
@@ -1257,7 +1262,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
             prev_detrender_input_Odd = smoothedValue;
             detrender *= adjustedPrevPeriod;
             hilbertTempReal = a * detrender;
-            Q1 = 0 - Q1_Odd[hilbertIdx];
+            Q1 = -Q1_Odd[hilbertIdx];
             Q1_Odd[hilbertIdx] = hilbertTempReal;
             Q1 += hilbertTempReal;
             Q1 -= prev_Q1_Odd;
@@ -1266,7 +1271,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
             prev_Q1_input_Odd = detrender;
             Q1 *= adjustedPrevPeriod;
             hilbertTempReal = a * I1ForOddPrev3;
-            jI = 0 - jI_Odd[hilbertIdx];
+            jI = -jI_Odd[hilbertIdx];
             jI_Odd[hilbertIdx] = hilbertTempReal;
             jI += hilbertTempReal;
             jI -= prev_jI_Odd;
@@ -1275,7 +1280,7 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
             prev_jI_input_Odd = I1ForOddPrev3;
             jI *= adjustedPrevPeriod;
             hilbertTempReal = a * Q1;
-            jQ = 0 - jQ_Odd[hilbertIdx];
+            jQ = -jQ_Odd[hilbertIdx];
             jQ_Odd[hilbertIdx] = hilbertTempReal;
             jQ += hilbertTempReal;
             jQ -= prev_jQ_Odd;
@@ -1379,24 +1384,32 @@ static TA_RetCode TA_HT_DCPERIOD_OpenImpl( struct TA_HT_DCPERIOD_Stream **stream
       sp->smoothPeriod = smoothPeriod;
       sp->streamParity = historyLen % 2;
       sp->ringCap_trailingWMAIdx = (int)(today - trailingWMAIdx);
-      if( sp->ringCap_trailingWMAIdx < 0 || sp->ringCap_trailingWMAIdx > historyLen ) { TA_HT_DCPERIOD_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(326); }
+      if( sp->ringCap_trailingWMAIdx < 1 || sp->ringCap_trailingWMAIdx > historyLen ) { TA_HT_DCPERIOD_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(326); }
       { size_t allocN = (size_t)(sp->ringCap_trailingWMAIdx > 0 ? sp->ringCap_trailingWMAIdx : 1);
         sp->ring_trailingWMAIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingWMAIdx_inReal ) { TA_HT_DCPERIOD_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingWMAIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingWMAIdx_inReal ) { TA_HT_DCPERIOD_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingWMAIdx_inReal, inReal + (historyLen - sp->ringCap_trailingWMAIdx), sizeof(double) * (size_t)sp->ringCap_trailingWMAIdx );
       }
       sp->ringPos_trailingWMAIdx = 0;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_HT_DCPERIOD_OpenInternal( struct TA_HT_DCPERIOD_Stream **stream, const double inReal[], int startIdx, int historyLen, double *outReal )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_HT_DCPERIOD_OpenImplFma( struct TA_HT_DCPERIOD_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_HT_DCPERIOD_OpenImpl( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_HT_DCPERIOD_OpenImplPlain( struct TA_HT_DCPERIOD_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_HT_DCPERIOD_OpenImpl( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_HT_DCPERIOD_OpenSinkFma( struct TA_HT_DCPERIOD_Stream **stream, const double inReal[], int startIdx, int historyLen, double *outReal )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -1410,22 +1423,35 @@ TA_RetCode TA_HT_DCPERIOD_OpenInternal( struct TA_HT_DCPERIOD_Stream **stream, c
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_HT_DCPERIOD_OpenInternal( struct TA_HT_DCPERIOD_Stream **stream, const double inReal[], int startIdx, int historyLen, double *outReal )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outReal = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_HT_DCPERIOD_OpenImplFma( stream, inReal, startIdx, historyLen, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 ) : TA_HT_DCPERIOD_OpenImplPlain( stream, inReal, startIdx, historyLen, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_HT_DCPERIOD_Open( TA_HT_DCPERIOD_Stream **stream, const double inReal[], int historyLen, double *outReal )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
-   return TA_HT_DCPERIOD_OpenInternal( stream, inReal, 0, historyLen, outReal );
+   return TA_FMA_AVAILABLE ? TA_HT_DCPERIOD_OpenSinkFma( stream, inReal, 0, historyLen, outReal ) : TA_HT_DCPERIOD_OpenInternal( stream, inReal, 0, historyLen, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_HT_DCPERIOD_OpenAndFill( TA_HT_DCPERIOD_Stream **stream, const double inReal[], int historyLen, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_HT_DCPERIOD_OpenAndFillInternal( stream, inReal, 0, historyLen, outBegIdx, outNBElement, outReal );
@@ -1434,50 +1460,286 @@ TA_LIB_API TA_RetCode TA_HT_DCPERIOD_OpenAndFill( TA_HT_DCPERIOD_Stream **stream
 /* Private function, not in public API. */
 TA_RetCode TA_HT_DCPERIOD_OpenAndFillInternal( struct TA_HT_DCPERIOD_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, double outReal[] )
 {
-   return TA_HT_DCPERIOD_OpenImpl( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outReal, 1 );
+   return TA_FMA_AVAILABLE ? TA_HT_DCPERIOD_OpenImplFma( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outReal, 1 ) : TA_HT_DCPERIOD_OpenImplPlain( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outReal, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_HT_DCPERIOD_Update( TA_HT_DCPERIOD_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_HT_DCPERIOD_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_HT_DCPERIOD_Peek( const TA_HT_DCPERIOD_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_HT_DCPERIOD_Stream scratch;
+   const struct TA_HT_DCPERIOD_Stream *sp = stream;
+   double tempReal;
+   double tempReal2;
+   double adjustedPrevPeriod;
+   double smoothedValue;
+   double hilbertTempReal;
+   double detrender;
+   double Q1;
+   double jI;
+   double jQ;
+   double Q2;
+   double I2;
+   double todayValue;
+   double I1ForEvenPrev2;
+   double I1ForEvenPrev3;
+   double I1ForOddPrev2;
+   double I1ForOddPrev3;
+   double Im;
+   double Re;
+   int hilbertIdx;
+   double period;
+   double periodWMASub;
+   double periodWMASum;
+   double prevI2;
+   double prevQ2;
+   double prev_Q1_Even;
+   double prev_Q1_Odd;
+   double prev_Q1_input_Even;
+   double prev_Q1_input_Odd;
+   double prev_detrender_Even;
+   double prev_detrender_Odd;
+   double prev_detrender_input_Even;
+   double prev_detrender_input_Odd;
+   double prev_jI_Even;
+   double prev_jI_Odd;
+   double prev_jI_input_Even;
+   double prev_jI_input_Odd;
+   double prev_jQ_Even;
+   double prev_jQ_Odd;
+   double prev_jQ_input_Even;
+   double prev_jQ_input_Odd;
+   double smoothPeriod;
+   double trailingWMAValue;
+   double *ring_trailingWMAIdx_inReal;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.ring_trailingWMAIdx_inReal = stream->ringMirror_trailingWMAIdx_inReal;
-   memcpy( scratch.ring_trailingWMAIdx_inReal, stream->ring_trailingWMAIdx_inReal, sizeof(double) * (size_t)(stream->ringCap_trailingWMAIdx > 0 ? stream->ringCap_trailingWMAIdx : 1) );
-   TA_HT_DCPERIOD_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_HT_DCPERIOD_UpdateAndFill( TA_HT_DCPERIOD_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   I1ForEvenPrev2 = sp->I1ForEvenPrev2;
+   I1ForEvenPrev3 = sp->I1ForEvenPrev3;
+   I1ForOddPrev2 = sp->I1ForOddPrev2;
+   I1ForOddPrev3 = sp->I1ForOddPrev3;
+   Im = sp->Im;
+   Re = sp->Re;
+   hilbertIdx = sp->hilbertIdx;
+   period = sp->period;
+   periodWMASub = sp->periodWMASub;
+   periodWMASum = sp->periodWMASum;
+   prevI2 = sp->prevI2;
+   prevQ2 = sp->prevQ2;
+   prev_Q1_Even = sp->prev_Q1_Even;
+   prev_Q1_Odd = sp->prev_Q1_Odd;
+   prev_Q1_input_Even = sp->prev_Q1_input_Even;
+   prev_Q1_input_Odd = sp->prev_Q1_input_Odd;
+   prev_detrender_Even = sp->prev_detrender_Even;
+   prev_detrender_Odd = sp->prev_detrender_Odd;
+   prev_detrender_input_Even = sp->prev_detrender_input_Even;
+   prev_detrender_input_Odd = sp->prev_detrender_input_Odd;
+   prev_jI_Even = sp->prev_jI_Even;
+   prev_jI_Odd = sp->prev_jI_Odd;
+   prev_jI_input_Even = sp->prev_jI_input_Even;
+   prev_jI_input_Odd = sp->prev_jI_input_Odd;
+   prev_jQ_Even = sp->prev_jQ_Even;
+   prev_jQ_Odd = sp->prev_jQ_Odd;
+   prev_jQ_input_Even = sp->prev_jQ_input_Even;
+   prev_jQ_input_Odd = sp->prev_jQ_input_Odd;
+   smoothPeriod = sp->smoothPeriod;
+   trailingWMAValue = sp->trailingWMAValue;
+   ring_trailingWMAIdx_inReal = sp->ring_trailingWMAIdx_inReal;
+   adjustedPrevPeriod = fma(0.075, period, 0.54);
+   todayValue = inReal;
+   periodWMASub += todayValue;
+   periodWMASub -= trailingWMAValue;
+   periodWMASum += todayValue * 4.0;
+   trailingWMAValue = ring_trailingWMAIdx_inReal[sp->ringPos_trailingWMAIdx];
+   smoothedValue = periodWMASum * 0.1;
+   periodWMASum -= periodWMASub;
+   if( sp->streamParity == 0 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_HT_DCPERIOD_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      /* Do the Hilbert Transforms for even price bar */
+      hilbertTempReal = sp->a * smoothedValue;
+      detrender = -sp->detrender_Even[hilbertIdx];
+      detrender += hilbertTempReal;
+      detrender -= prev_detrender_Even;
+      prev_detrender_Even = sp->b * prev_detrender_input_Even;
+      detrender += prev_detrender_Even;
+      prev_detrender_input_Even = smoothedValue;
+      detrender *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * detrender;
+      Q1 = -sp->Q1_Even[hilbertIdx];
+      Q1 += hilbertTempReal;
+      Q1 -= prev_Q1_Even;
+      prev_Q1_Even = sp->b * prev_Q1_input_Even;
+      Q1 += prev_Q1_Even;
+      prev_Q1_input_Even = detrender;
+      Q1 *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * I1ForEvenPrev3;
+      jI = -sp->jI_Even[hilbertIdx];
+      jI += hilbertTempReal;
+      jI -= prev_jI_Even;
+      prev_jI_Even = sp->b * prev_jI_input_Even;
+      jI += prev_jI_Even;
+      prev_jI_input_Even = I1ForEvenPrev3;
+      jI *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * Q1;
+      jQ = -sp->jQ_Even[hilbertIdx];
+      jQ += hilbertTempReal;
+      jQ -= prev_jQ_Even;
+      prev_jQ_Even = sp->b * prev_jQ_input_Even;
+      jQ += prev_jQ_Even;
+      prev_jQ_input_Even = Q1;
+      jQ *= adjustedPrevPeriod;
+      if( ++hilbertIdx == 3 )
+      {
+         hilbertIdx = 0;
+      }
+      Q2 = fma(0.2, Q1 + jI, 0.8 * prevQ2);
+      I2 = fma(0.2, I1ForEvenPrev3 - jQ, 0.8 * prevI2);
+      /* The variable I1 is the detrender delayed for
+       * 3 price bars.
+       *
+       * Save the current detrender value for being
+       * used by the "odd" logic later.
+       */
+      I1ForOddPrev3 = I1ForOddPrev2;
+      I1ForOddPrev2 = detrender;
+   } else 
+   {
+      /* Do the Hilbert Transforms for odd price bar */
+      hilbertTempReal = sp->a * smoothedValue;
+      detrender = -sp->detrender_Odd[hilbertIdx];
+      detrender += hilbertTempReal;
+      detrender -= prev_detrender_Odd;
+      prev_detrender_Odd = sp->b * prev_detrender_input_Odd;
+      detrender += prev_detrender_Odd;
+      prev_detrender_input_Odd = smoothedValue;
+      detrender *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * detrender;
+      Q1 = -sp->Q1_Odd[hilbertIdx];
+      Q1 += hilbertTempReal;
+      Q1 -= prev_Q1_Odd;
+      prev_Q1_Odd = sp->b * prev_Q1_input_Odd;
+      Q1 += prev_Q1_Odd;
+      prev_Q1_input_Odd = detrender;
+      Q1 *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * I1ForOddPrev3;
+      jI = -sp->jI_Odd[hilbertIdx];
+      jI += hilbertTempReal;
+      jI -= prev_jI_Odd;
+      prev_jI_Odd = sp->b * prev_jI_input_Odd;
+      jI += prev_jI_Odd;
+      prev_jI_input_Odd = I1ForOddPrev3;
+      jI *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * Q1;
+      jQ = -sp->jQ_Odd[hilbertIdx];
+      jQ += hilbertTempReal;
+      jQ -= prev_jQ_Odd;
+      prev_jQ_Odd = sp->b * prev_jQ_input_Odd;
+      jQ += prev_jQ_Odd;
+      prev_jQ_input_Odd = Q1;
+      jQ *= adjustedPrevPeriod;
+      Q2 = fma(0.2, Q1 + jI, 0.8 * prevQ2);
+      I2 = fma(0.2, I1ForOddPrev3 - jQ, 0.8 * prevI2);
+      /* The varaiable I1 is the detrender delayed for
+       * 3 price bars.
+       *
+       * Save the current detrender value for being
+       * used by the "even" logic later.
+       */
+      I1ForEvenPrev3 = I1ForEvenPrev2;
+      I1ForEvenPrev2 = detrender;
    }
+   /* Adjust the period for next price bar */
+   Re = fma(0.8, Re, 0.2 * (fma(I2, prevI2, Q2 * prevQ2)));
+   Im = fma(0.8, Im, 0.2 * (I2 * prevQ2 - Q2 * prevI2));
+   prevQ2 = Q2;
+   prevI2 = I2;
+   tempReal = period;
+   if( Im != 0.0 && Re != 0.0 )
+   {
+      period = 360.0 / (atan(Im / Re) * sp->rad2Deg);
+   }
+   tempReal2 = 1.5 * tempReal;
+   if( period > tempReal2 )
+   {
+      period = tempReal2;
+   }
+   tempReal2 = 0.67 * tempReal;
+   if( period < tempReal2 )
+   {
+      period = tempReal2;
+   }
+   if( period < 6 )
+   {
+      period = 6;
+   } else if( period > 50 )
+   {
+      period = 50;
+   }
+   period = fma(0.2, period, 0.8 * tempReal);
+   smoothPeriod = fma(0.67, smoothPeriod, 0.33 * period);
+   *outReal= smoothPeriod;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_HT_DCPERIOD_Close( TA_HT_DCPERIOD_Stream *stream )
 {
    TA_HT_DCPERIOD_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HT_DCPERIOD_Value( const TA_HT_DCPERIOD_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HT_DCPERIOD_OutRange( const TA_HT_DCPERIOD_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HT_DCPERIOD_Advance( TA_HT_DCPERIOD_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HT_DCPERIOD_Clone( const TA_HT_DCPERIOD_Stream *stream, TA_HT_DCPERIOD_Stream **clone )
+{
+   struct TA_HT_DCPERIOD_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_HT_DCPERIOD_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->ring_trailingWMAIdx_inReal = NULL;
+   if( stream->ring_trailingWMAIdx_inReal )
+   { size_t copyN = (size_t)(sp->ringCap_trailingWMAIdx > 0 ? sp->ringCap_trailingWMAIdx : 1);
+     sp->ring_trailingWMAIdx_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_trailingWMAIdx_inReal ) { TA_HT_DCPERIOD_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_trailingWMAIdx_inReal, stream->ring_trailingWMAIdx_inReal, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

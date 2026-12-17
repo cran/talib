@@ -4,46 +4,41 @@
 #' @title Hikkake Pattern
 #' @templateVar .title Hikkake Pattern
 #' @templateVar .author Serkan Korkmaz
-#' @templateVar .fun hikakke
+#' @templateVar .fun hikkake
 #' @templateVar .family Pattern Recognition
 #' @templateVar .formula ~open + high + low + close
 #'
-#' @returns
-#' An object of same [class] and [length] of `x`:
+#' @description
+#' \[DESCRIPTION OF THE INDICATOR\]
 #'
-#' \describe{
-#'  \item{CDLHIKKAKE}{[integer]}
-#' }
+#' @section Formula:
+#' \[DESCRIPTION OF THE FORMULA\]
 #'
-#' Pattern codes depend on `options(talib.normalize)`:
-#'
-#' * If `TRUE`: `1` = identified pattern; `-1` = identified bearish pattern.
-#' * If `FALSE`: `100` = identified pattern; `-100` = identified bearish pattern.
-#' * `0` = no pattern.
+#' * `2` / `-2` (`200` / `-200` if `FALSE`) = the bar confirms the most recent earlier bullish / bearish pattern.
 #'
 #' @template description
 #' @template candlestick
-hikakke <- function(
+hikkake <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
 	...
 ) {
-	UseMethod("hikakke")
+	UseMethod("hikkake")
 }
 
 #' @export
 #' @usage NULL
-#' @rdname hikakke
+#' @rdname hikkake
 #'
-#' @aliases hikakke
-CDLHIKKAKE <- hikakke
+#' @aliases hikkake
+CDLHIKKAKE <- hikkake
 
 #' @usage NULL
-#' @aliases hikakke
+#' @aliases hikkake
 #'
 #' @export
-hikakke.default <- function(
+hikkake.default <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
@@ -94,7 +89,7 @@ hikakke.default <- function(
 	)
 
 	## add column name
-	colnames(x) <- "CDLHIKKAKE"
+	colnames(x) <- "Hikkake"
 
 	## readd rownames
 	set_index(x, x_names)
@@ -104,17 +99,17 @@ hikakke.default <- function(
 }
 
 #' @usage NULL
-#' @aliases hikakke
+#' @aliases hikkake
 #'
 #' @export
-hikakke.data.frame <- function(
+hikkake.data.frame <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
 	...
 ) {
 	as.data.frame(
-		hikakke.default(
+		hikkake.default(
 			x = x,
 			cols = cols,
 			na.bridge = na.bridge,
@@ -124,17 +119,17 @@ hikakke.data.frame <- function(
 }
 
 #' @usage NULL
-#' @aliases hikakke
+#' @aliases hikkake
 #'
 #' @export
-hikakke.matrix <- function(
+hikkake.matrix <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
 	...
 ) {
 	as.matrix(
-		hikakke.default(
+		hikkake.default(
 			x = x,
 			cols = cols,
 			na.bridge = na.bridge,
@@ -144,10 +139,10 @@ hikakke.matrix <- function(
 }
 
 #' @usage NULL
-#' @aliases hikakke
+#' @aliases hikkake
 #'
 #' @export
-hikakke.xts <- function(
+hikkake.xts <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
@@ -156,7 +151,7 @@ hikakke.xts <- function(
 	assert_xts()
 
 	as.xts(
-		hikakke.default(
+		hikkake.default(
 			x = x,
 			cols = cols,
 			na.bridge = na.bridge,
@@ -167,7 +162,7 @@ hikakke.xts <- function(
 
 
 #' @usage NULL
-CDLHIKKAKE_lookback <- hikakke_lookback <- function(
+CDLHIKKAKE_lookback <- hikkake_lookback <- function(
 	x,
 	cols,
 	na.bridge = FALSE,
@@ -176,121 +171,4 @@ CDLHIKKAKE_lookback <- hikakke_lookback <- function(
 	.Call(
 		C_impl_ta_CDLHIKKAKE_lookback
 	)
-}
-
-#' @usage NULL
-#' @aliases hikakke
-#'
-#' @export
-hikakke.plotly <- function(
-	x,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check that input value
-	## 'x' is <plotly>-object
-	assert_plotly_object(x)
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {plotly}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~ open + high + low + close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- hikakke(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		na.bridge = na.bridge
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {plotly}-object
-	state <- .chart_state()
-	plotly_object <- pattern_ly(
-		p = state[["main"]],
-		x = constructed_indicator,
-		high = constructed_series[[2]],
-		low = constructed_series[[3]],
-		pattern_name = "hikakke",
-		agnostic = FALSE
-	)
-	state[["main"]] <- plotly_object
-
-	plotly_object
-}
-
-#' @usage NULL
-#' @aliases hikakke
-#'
-#' @export
-hikakke.ggplot <- function(
-	x,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check ggplot2 availability
-	assert_ggplot2()
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {ggplot}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~ open + high + low + close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- hikakke(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		na.bridge = na.bridge
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {ggplot2}-object
-	state <- .chart_state()
-	ggplot_object <- pattern_gg(
-		p = state[["main"]],
-		x = constructed_indicator,
-		high = constructed_series[[2]],
-		low = constructed_series[[3]],
-		pattern_name = "hikakke",
-		agnostic = FALSE
-	)
-	state[["main"]] <- ggplot_object
-
-	ggplot_object
 }

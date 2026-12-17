@@ -8,13 +8,19 @@
 #' @templateVar .family Overlap Studies
 #' @templateVar .formula ~close
 #'
+#' @description
+#' \[DESCRIPTION OF THE INDICATOR\]
+#'
+#' @section Formula:
+#' \[DESCRIPTION OF THE FORMULA\]
+#'
 ## splice:documentation:start
 ## splice:documentation:end
 #'
 #' @template description
 #' @param deviationsUp ([double]). Deviation multiplier for upper band. Defaults to `2`.
 #' @param deviationsDown ([double]). Deviation multiplier for lower band. Defaults to `2`.
-#' @param maType ([integer]). Type of Moving Average. Defaults to `0` ([SMA]). Can also be passed as talib::SMA.
+#' @param maType ([integer]). Type of Moving Average. Defaults to `0` ([SMA]). Can also be passed as talib::SMA. See [maType] for the available codes.
 #' @template returns
 bollinger_bands <- function(
 	x,
@@ -228,10 +234,6 @@ bollinger_bands.numeric <- function(
 		warning("'...' is passed but is unused for vectors.")
 	}
 
-	## strip talib-produced leading NAs
-	lookback <- attr(x, "lookback", exact = TRUE)
-	lead <- if (is.null(lookback)) 0L else as.integer(lookback)
-
 	## pass the argument directly
 	## to 'C'
 	x <- .Call(
@@ -241,7 +243,7 @@ bollinger_bands.numeric <- function(
 		as.double(deviationsUp),
 		as.double(deviationsDown),
 		as.maType(maType),
-		as.integer(lead),
+		as.integer(get_lead(x)),
 		as.logical(na.bridge)
 	)
 
@@ -251,224 +253,4 @@ bollinger_bands.numeric <- function(
 	class(x) <- NULL
 
 	x
-}
-
-#' @usage NULL
-#' @aliases bollinger_bands
-#'
-#' @export
-bollinger_bands.plotly <- function(
-	x,
-	cols,
-	timePeriod = 20,
-	deviationsUp = 2,
-	deviationsDown = 2,
-	maType = 0,
-	na.bridge = FALSE,
-	## splice:optional-plotly:start
-	color = "steelblue",
-	alpha = 0.2,
-	## splice:optional-plotly:end
-	...
-) {
-	## check that input value
-	## 'x' is <plotly>-object
-	assert_plotly_object(x)
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {plotly}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- bollinger_bands(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		timePeriod = timePeriod,
-		deviationsUp = deviationsUp,
-		deviationsDown = deviationsDown,
-		maType = maType,
-		na.bridge = TRUE
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {plotly}-object
-	## splice:plotly-assembly:start
-
-	## standard deviations
-	sd_down <- as.double(deviationsDown)
-	sd_up <- as.double(deviationsUp)
-
-	if (sd_down == sd_up) {
-		name <- label(
-			"Bollinger Bands",
-			timePeriod,
-			sd_up
-		)
-	} else {
-		name <- label(
-			"Bollinger Bands",
-			timePeriod,
-			sd_up,
-			sd_down
-		)
-	}
-
-	traces <- list(
-		list(
-			y = ~UpperBand,
-			name = paste("Upper Bollinger Band", paste0("+", sd_up, " sd")),
-			showlegend = FALSE
-		),
-		list(
-			y = ~MiddleBand,
-			name = c(
-				"SMA",
-				"EMA",
-				"WMA",
-				"DEMA",
-				"TEMA",
-				"TRIMA",
-				"KAMA",
-				"MAMA",
-				"T3"
-			)[maType + 1],
-			fill = "tonexty"
-		),
-		list(
-			y = ~LowerBand,
-			name = paste("Lower Bollinger Band", paste0("-", sd_down, " sd")),
-			fill = "tonexty",
-			showlegend = FALSE
-		)
-	)
-
-	traces <- modify_traces(
-		traces,
-		fillcolor = plotly::toRGB(
-			color,
-			alpha
-		),
-		line = list(
-			color = color
-		)
-	)
-	## splice:plotly-assembly:end
-
-	state <- .chart_state()
-	plotly_object <- build_plotly(
-		init = state[["main"]],
-		traces = traces,
-		decorators = list(),
-		name = get0(
-			x = "name",
-			ifnotfound = NULL
-		),
-		data = constructed_indicator
-	)
-	state[["main"]] <- plotly_object
-
-	plotly_object
-}
-
-#' @usage NULL
-#' @aliases bollinger_bands
-#'
-#' @export
-bollinger_bands.ggplot <- function(
-	x,
-	cols,
-	timePeriod = 20,
-	deviationsUp = 2,
-	deviationsDown = 2,
-	maType = 0,
-	na.bridge = FALSE,
-	## splice:optional-ggplot:start
-	## splice:optional-ggplot:end
-	...
-) {
-	## check ggplot2 availability
-	assert_ggplot2()
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {ggplot}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- bollinger_bands(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		timePeriod = timePeriod,
-		deviationsUp = deviationsUp,
-		deviationsDown = deviationsDown,
-		maType = maType,
-		na.bridge = TRUE
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {ggplot2}-object
-	## splice:ggplot-assembly:start
-	layers <- list(
-		list(y = "UpperBand"),
-		list(y = "MiddleBand"),
-		list(y = "LowerBand"),
-		list(
-			geom = "ribbon",
-			y = "MiddleBand",
-			y_upper = "UpperBand",
-			y_lower = "LowerBand"
-		)
-	)
-	name <- label("Bollinger Bands", timePeriod, deviationsUp)
-	## splice:ggplot-assembly:end
-
-	state <- .chart_state()
-	ggplot_object <- build_ggplot(
-		init = state[["main"]],
-		layers = layers,
-		decorators = list(),
-		name = get0(
-			x = "name",
-			ifnotfound = NULL
-		),
-		data = constructed_indicator
-	)
-	state[["main"]] <- ggplot_object
-
-	ggplot_object
 }

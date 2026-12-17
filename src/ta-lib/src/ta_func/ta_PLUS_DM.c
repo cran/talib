@@ -48,6 +48,7 @@
  *  -------------------------------------------------------------------
  *  MF       Mario Fortier
  *  CF       Christo Fogelberg
+ *  CC       Claude Code (AI assistant)
  *
  * Change history:
  *
@@ -56,9 +57,10 @@
  *  010802 MF     Template creation.
  *  052603 MF     Adapt code to compile with .NET Managed C++
  *  122104 MF,CF  Fix#1089506 for when optInTimePeriod is 1.
+ *  091326 MF,CC  #411 Wilder step without a divide or a branch.
  */
 
-TA_LIB_API int TA_PLUS_DM_Lookback( int optInTimePeriod )
+TA_NOINLINE TA_LIB_API int TA_PLUS_DM_Lookback( int optInTimePeriod )
 {
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 14;
@@ -66,11 +68,20 @@ TA_LIB_API int TA_PLUS_DM_Lookback( int optInTimePeriod )
       return -1;
    if( optInTimePeriod > 1 )
    {
-      return optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_PLUS_DM,Plus_dm) - 1;
+      return optInTimePeriod + TA_GLOBALS_UNSTABLE(TA_FUNC_UNST_PLUS_DM,Plus_dm,((optInTimePeriod > 1) ? (10 * (2 * optInTimePeriod - 1) + 1) / 2 : 0),((optInTimePeriod > 1) ? (19 * (2 * optInTimePeriod - 1) + 1) / 2 : 0)) - 1;
    } else 
    {
       return 1;
    }
+}
+
+TA_LIB_API int TA_PLUS_DM_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_PLUS_DM_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_PLUS_DM( int    startIdx,
@@ -88,14 +99,16 @@ TA_LIB_API TA_RetCode TA_PLUS_DM( int    startIdx,
    double prevHigh;
    double prevLow;
    double tempReal;
+   double invPeriod;
    double prevPlusDM;
    double diffP;
    double diffM;
+   double plusDM1;
    int i;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -176,13 +189,7 @@ TA_LIB_API TA_RetCode TA_PLUS_DM( int    startIdx,
     * Reference:
     *    New Concepts In Technical Trading Systems, J. Welles Wilder Jr
     */
-   if( optInTimePeriod > 1 )
-   {
-      lookbackTotal = optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_PLUS_DM,Plus_dm) - 1;
-   } else 
-   {
-      lookbackTotal = 1;
-   }
+   lookbackTotal = TA_PLUS_DM_Lookback(optInTimePeriod);
    /* Adjust startIdx to account for the lookback period. */
    if( startIdx < lookbackTotal )
    {
@@ -220,18 +227,14 @@ TA_LIB_API TA_RetCode TA_PLUS_DM( int    startIdx,
          diffM = prevLow - tempReal;
          /* Minus Delta */
          prevLow = tempReal;
-         if( diffP > 0 && diffP > diffM )
-         {
-            /* Case 1 and 3: +DM=diffP,-DM=0 */
-            outReal[outIdx++] = diffP;
-         } else 
-         {
-            outReal[outIdx++] = 0;
-         }
+         plusDM1 = (diffP > 0.0) ? diffP : 0.0;
+         plusDM1 = TA_KEEP_IF_GT(diffP, diffM, plusDM1);
+         outReal[outIdx++] = plusDM1;
       }
       *outNBElement= outIdx;
       return TA_SUCCESS;
    }
+   invPeriod = 1.0 / (double)optInTimePeriod;
    /* Process the initial DM */
    *outBegIdx= startIdx;
    prevPlusDM = 0.0;
@@ -250,15 +253,18 @@ TA_LIB_API TA_RetCode TA_PLUS_DM( int    startIdx,
       diffM = prevLow - tempReal;
       /* Minus Delta */
       prevLow = tempReal;
-      if( diffP > 0 && diffP > diffM )
-      {
-         /* Case 1 and 3: +DM=diffP,-DM=0 */
-         prevPlusDM += diffP;
-      }
+      /* +DM1 = diffP when diffP > diffM and diffP > 0: the select takes the
+       * first test and the max the second, as a non-positive delta cannot raise
+       * the sum. gcc keeps a branch if a select, not the max, ends the step.
+       */
+      tempReal = diffP - diffM;
+      plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+      tempReal = prevPlusDM + plusDM1;
+      prevPlusDM = TA_MAX_GT(prevPlusDM, tempReal);
    }
    /* Process subsequent DM */
    /* Skip the unstable period. */
-   i = TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_PLUS_DM,Plus_dm);
+   i = lookbackTotal - (optInTimePeriod - 1);
    while( i-- != 0 )
    {
       today += 1;
@@ -270,15 +276,11 @@ TA_LIB_API TA_RetCode TA_PLUS_DM( int    startIdx,
       diffM = prevLow - tempReal;
       /* Minus Delta */
       prevLow = tempReal;
-      if( diffP > 0 && diffP > diffM )
-      {
-         /* Case 1 and 3: +DM=diffP,-DM=0 */
-         prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod + diffP;
-      } else 
-      {
-         /* Case 2,4,5 and 7 */
-         prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod;
-      }
+      tempReal = diffP - diffM;
+      plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+      tempReal = prevPlusDM - prevPlusDM * invPeriod;
+      prevPlusDM = tempReal + plusDM1;
+      prevPlusDM = (tempReal > prevPlusDM) ? tempReal : prevPlusDM;
    }
    /* Now start to write the output in
     * the caller provided outReal.
@@ -296,15 +298,11 @@ TA_LIB_API TA_RetCode TA_PLUS_DM( int    startIdx,
       diffM = prevLow - tempReal;
       /* Minus Delta */
       prevLow = tempReal;
-      if( diffP > 0 && diffP > diffM )
-      {
-         /* Case 1 and 3: +DM=diffP,-DM=0 */
-         prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod + diffP;
-      } else 
-      {
-         /* Case 2,4,5 and 7 */
-         prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod;
-      }
+      tempReal = diffP - diffM;
+      plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+      tempReal = prevPlusDM - prevPlusDM * invPeriod;
+      prevPlusDM = tempReal + plusDM1;
+      prevPlusDM = (tempReal > prevPlusDM) ? tempReal : prevPlusDM;
       outReal[outIdx++] = prevPlusDM;
    }
    *outNBElement= outIdx;
@@ -326,14 +324,16 @@ TA_RetCode TA_S_PLUS_DM( int    startIdx,
    double prevHigh;
    double prevLow;
    double tempReal;
+   double invPeriod;
    double prevPlusDM;
    double diffP;
    double diffM;
+   double plusDM1;
    int i;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -349,13 +349,7 @@ TA_RetCode TA_S_PLUS_DM( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
-   if( optInTimePeriod > 1 )
-   {
-      lookbackTotal = optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_PLUS_DM,Plus_dm) - 1;
-   } else 
-   {
-      lookbackTotal = 1;
-   }
+   lookbackTotal = TA_PLUS_DM_Lookback(optInTimePeriod);
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -382,17 +376,14 @@ TA_RetCode TA_S_PLUS_DM( int    startIdx,
          tempReal = (double)inLow[today];
          diffM = prevLow - tempReal;
          prevLow = tempReal;
-         if( diffP > 0 && diffP > diffM )
-         {
-            outReal[outIdx++] = diffP;
-         } else 
-         {
-            outReal[outIdx++] = 0;
-         }
+         plusDM1 = (diffP > 0.0) ? diffP : 0.0;
+         plusDM1 = TA_KEEP_IF_GT(diffP, diffM, plusDM1);
+         outReal[outIdx++] = plusDM1;
       }
       *outNBElement= outIdx;
       return TA_SUCCESS;
    }
+   invPeriod = 1.0 / (double)optInTimePeriod;
    *outBegIdx= startIdx;
    prevPlusDM = 0.0;
    today = startIdx - lookbackTotal;
@@ -408,12 +399,12 @@ TA_RetCode TA_S_PLUS_DM( int    startIdx,
       tempReal = (double)inLow[today];
       diffM = prevLow - tempReal;
       prevLow = tempReal;
-      if( diffP > 0 && diffP > diffM )
-      {
-         prevPlusDM += diffP;
-      }
+      tempReal = diffP - diffM;
+      plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+      tempReal = prevPlusDM + plusDM1;
+      prevPlusDM = TA_MAX_GT(prevPlusDM, tempReal);
    }
-   i = TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_PLUS_DM,Plus_dm);
+   i = lookbackTotal - (optInTimePeriod - 1);
    while( i-- != 0 )
    {
       today += 1;
@@ -423,13 +414,11 @@ TA_RetCode TA_S_PLUS_DM( int    startIdx,
       tempReal = (double)inLow[today];
       diffM = prevLow - tempReal;
       prevLow = tempReal;
-      if( diffP > 0 && diffP > diffM )
-      {
-         prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod + diffP;
-      } else 
-      {
-         prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod;
-      }
+      tempReal = diffP - diffM;
+      plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+      tempReal = prevPlusDM - prevPlusDM * invPeriod;
+      prevPlusDM = tempReal + plusDM1;
+      prevPlusDM = (tempReal > prevPlusDM) ? tempReal : prevPlusDM;
    }
    outReal[0] = prevPlusDM;
    outIdx = 1;
@@ -442,13 +431,11 @@ TA_RetCode TA_S_PLUS_DM( int    startIdx,
       tempReal = (double)inLow[today];
       diffM = prevLow - tempReal;
       prevLow = tempReal;
-      if( diffP > 0 && diffP > diffM )
-      {
-         prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod + diffP;
-      } else 
-      {
-         prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod;
-      }
+      tempReal = diffP - diffM;
+      plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+      tempReal = prevPlusDM - prevPlusDM * invPeriod;
+      prevPlusDM = tempReal + plusDM1;
+      prevPlusDM = (tempReal > prevPlusDM) ? tempReal : prevPlusDM;
       outReal[outIdx++] = prevPlusDM;
    }
    *outNBElement= outIdx;
@@ -458,13 +445,17 @@ TA_RetCode TA_S_PLUS_DM( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_PLUS_DM_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_PLUS_DM_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_PLUS_DM_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double prevHigh;
    double prevLow;
+   double pad_0;
+   double invPeriod;
+   double pad_1;
    double prevPlusDM;
 };
 
@@ -476,6 +467,7 @@ static void TA_PLUS_DM_StepImpl( struct TA_PLUS_DM_Stream *sp, double inHigh, do
       double tempReal;
       double diffP;
       double diffM;
+      double plusDM1;
 
       tempReal = inHigh;
       diffP = tempReal - sp->prevHigh;
@@ -485,20 +477,17 @@ static void TA_PLUS_DM_StepImpl( struct TA_PLUS_DM_Stream *sp, double inHigh, do
       diffM = sp->prevLow - tempReal;
       /* Minus Delta */
       sp->prevLow = tempReal;
-      if( diffP > 0 && diffP > diffM )
-      {
-         /* Case 1 and 3: +DM=diffP,-DM=0 */
-         *outReal= diffP;
-      } else 
-      {
-         *outReal= 0;
-      }
+      plusDM1 = (diffP > 0.0) ? diffP : 0.0;
+      plusDM1 = TA_KEEP_IF_GT(diffP, diffM, plusDM1);
+      *outReal= plusDM1;
+      sp->cur_outReal = *outReal;
    }
    else
    {
       double tempReal;
       double diffP;
       double diffM;
+      double plusDM1;
 
       tempReal = inHigh;
       diffP = tempReal - sp->prevHigh;
@@ -508,46 +497,22 @@ static void TA_PLUS_DM_StepImpl( struct TA_PLUS_DM_Stream *sp, double inHigh, do
       diffM = sp->prevLow - tempReal;
       /* Minus Delta */
       sp->prevLow = tempReal;
-      if( diffP > 0 && diffP > diffM )
-      {
-         /* Case 1 and 3: +DM=diffP,-DM=0 */
-         sp->prevPlusDM = sp->prevPlusDM - sp->prevPlusDM / sp->optInTimePeriod + diffP;
-      } else 
-      {
-         /* Case 2,4,5 and 7 */
-         sp->prevPlusDM = sp->prevPlusDM - sp->prevPlusDM / sp->optInTimePeriod;
-      }
+      tempReal = diffP - diffM;
+      plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+      tempReal = sp->prevPlusDM - sp->prevPlusDM * sp->invPeriod;
+      sp->prevPlusDM = tempReal + plusDM1;
+      sp->prevPlusDM = (tempReal > sp->prevPlusDM) ? tempReal : sp->prevPlusDM;
       *outReal= sp->prevPlusDM;
+      sp->cur_outReal = *outReal;
    }
 }
 
-static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_PLUS_DM_OpenBody( struct TA_PLUS_DM_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_PLUS_DM_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inHigh || !inLow || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 14;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    if( optInTimePeriod <= 1 )
    {
@@ -561,6 +526,7 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
       double tempReal;
       double diffP;
       double diffM;
+      double plusDM1;
       /*
        * The DM1 (one period) is base on the largest part of
        * today's range that is outside of yesterdays range.
@@ -626,13 +592,7 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
        * Reference:
        *    New Concepts In Technical Trading Systems, J. Welles Wilder Jr
        */
-      if( optInTimePeriod > 1 )
-      {
-         lookbackTotal = optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_PLUS_DM,Plus_dm) - 1;
-      } else 
-      {
-         lookbackTotal = 1;
-      }
+      lookbackTotal = TA_PLUS_DM_Lookback(optInTimePeriod);
       /* Adjust startIdx to account for the lookback period. */
       if( startIdx < lookbackTotal )
       {
@@ -668,14 +628,9 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
          diffM = prevLow - tempReal;
          /* Minus Delta */
          prevLow = tempReal;
-         if( diffP > 0 && diffP > diffM )
-         {
-            /* Case 1 and 3: +DM=diffP,-DM=0 */
-            outReal[outIdx++ * outStride] = diffP;
-         } else 
-         {
-            outReal[outIdx++ * outStride] = 0;
-         }
+         plusDM1 = (diffP > 0.0) ? diffP : 0.0;
+         plusDM1 = TA_KEEP_IF_GT(diffP, diffM, plusDM1);
+         outReal[outIdx++ * outStride] = plusDM1;
       }
       *outNBElement= outIdx;
 
@@ -688,6 +643,7 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
       sp->prevLow = prevLow;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -702,9 +658,11 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
       double prevHigh = 0.0;
       double prevLow = 0.0;
       double tempReal;
+      double invPeriod = 0.0;
       double prevPlusDM = 0.0;
       double diffP;
       double diffM;
+      double plusDM1;
       int i;
       /*
        * The DM1 (one period) is base on the largest part of
@@ -771,13 +729,7 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
        * Reference:
        *    New Concepts In Technical Trading Systems, J. Welles Wilder Jr
        */
-      if( optInTimePeriod > 1 )
-      {
-         lookbackTotal = optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_PLUS_DM,Plus_dm) - 1;
-      } else 
-      {
-         lookbackTotal = 1;
-      }
+      lookbackTotal = TA_PLUS_DM_Lookback(optInTimePeriod);
       /* Adjust startIdx to account for the lookback period. */
       if( startIdx < lookbackTotal )
       {
@@ -795,6 +747,7 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
        */
       outIdx = 0;
       /* Trap the case where no smoothing is needed. */
+      invPeriod = 1.0 / (double)optInTimePeriod;
       /* Process the initial DM */
       *outBegIdx= startIdx;
       prevPlusDM = 0.0;
@@ -813,15 +766,18 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
          diffM = prevLow - tempReal;
          /* Minus Delta */
          prevLow = tempReal;
-         if( diffP > 0 && diffP > diffM )
-         {
-            /* Case 1 and 3: +DM=diffP,-DM=0 */
-            prevPlusDM += diffP;
-         }
+         /* +DM1 = diffP when diffP > diffM and diffP > 0: the select takes the
+          * first test and the max the second, as a non-positive delta cannot raise
+          * the sum. gcc keeps a branch if a select, not the max, ends the step.
+          */
+         tempReal = diffP - diffM;
+         plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+         tempReal = prevPlusDM + plusDM1;
+         prevPlusDM = TA_MAX_GT(prevPlusDM, tempReal);
       }
       /* Process subsequent DM */
       /* Skip the unstable period. */
-      i = TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_PLUS_DM,Plus_dm);
+      i = lookbackTotal - (optInTimePeriod - 1);
       while( i-- != 0 )
       {
          today += 1;
@@ -833,15 +789,11 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
          diffM = prevLow - tempReal;
          /* Minus Delta */
          prevLow = tempReal;
-         if( diffP > 0 && diffP > diffM )
-         {
-            /* Case 1 and 3: +DM=diffP,-DM=0 */
-            prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod + diffP;
-         } else 
-         {
-            /* Case 2,4,5 and 7 */
-            prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod;
-         }
+         tempReal = diffP - diffM;
+         plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+         tempReal = prevPlusDM - prevPlusDM * invPeriod;
+         prevPlusDM = tempReal + plusDM1;
+         prevPlusDM = (tempReal > prevPlusDM) ? tempReal : prevPlusDM;
       }
       /* Now start to write the output in
        * the caller provided outReal.
@@ -859,15 +811,11 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
          diffM = prevLow - tempReal;
          /* Minus Delta */
          prevLow = tempReal;
-         if( diffP > 0 && diffP > diffM )
-         {
-            /* Case 1 and 3: +DM=diffP,-DM=0 */
-            prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod + diffP;
-         } else 
-         {
-            /* Case 2,4,5 and 7 */
-            prevPlusDM = prevPlusDM - prevPlusDM / optInTimePeriod;
-         }
+         tempReal = diffP - diffM;
+         plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+         tempReal = prevPlusDM - prevPlusDM * invPeriod;
+         prevPlusDM = tempReal + plusDM1;
+         prevPlusDM = (tempReal > prevPlusDM) ? tempReal : prevPlusDM;
          outReal[outIdx++ * outStride] = prevPlusDM;
       }
       *outNBElement= outIdx;
@@ -879,15 +827,53 @@ static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const 
       sp->optInTimePeriod = optInTimePeriod;
       sp->prevHigh = prevHigh;
       sp->prevLow = prevLow;
+      sp->invPeriod = invPeriod;
       sp->prevPlusDM = prevPlusDM;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
    }
 
    return TA_INTERNAL_ERROR(377);
+}
+
+static TA_OPEN_BODY TA_RetCode TA_PLUS_DM_OpenFillFrame( struct TA_PLUS_DM_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_PLUS_DM_OpenBody( stream, inHigh, inLow, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_PLUS_DM_OpenSinkFrame( struct TA_PLUS_DM_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_PLUS_DM_OpenBody( stream, inHigh, inLow, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_PLUS_DM_OpenImpl( struct TA_PLUS_DM_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inHigh || !inLow || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 14;
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_PLUS_DM_OpenFillFrame( stream, inHigh, inLow, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_PLUS_DM_OpenSinkFrame( stream, inHigh, inLow, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -909,8 +895,7 @@ TA_LIB_API TA_RetCode TA_PLUS_DM_Open( TA_PLUS_DM_Stream **stream, const double 
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !outReal ) return TA_BAD_PARAM;
    return TA_PLUS_DM_OpenInternal( stream, inHigh, inLow, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -919,8 +904,7 @@ TA_LIB_API TA_RetCode TA_PLUS_DM_OpenAndFill( TA_PLUS_DM_Stream **stream, const 
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow ) return TA_BAD_PARAM;
    return TA_PLUS_DM_OpenAndFillInternal( stream, inHigh, inLow, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -934,36 +918,72 @@ TA_RetCode TA_PLUS_DM_OpenAndFillInternal( struct TA_PLUS_DM_Stream **stream, co
 
 TA_LIB_API TA_RetCode TA_PLUS_DM_Update( TA_PLUS_DM_Stream *stream, double inHigh, double inLow, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) ) return TA_BAD_PARAM;
    TA_PLUS_DM_StepImpl( stream, inHigh, inLow, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_PLUS_DM_Peek( const TA_PLUS_DM_Stream *stream, double inHigh, double inLow, double *outReal )
 {
-   struct TA_PLUS_DM_Stream scratch;
+   const struct TA_PLUS_DM_Stream *sp = stream;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_PLUS_DM_StepImpl( &scratch, inHigh, inLow, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_PLUS_DM_UpdateAndFill( TA_PLUS_DM_Stream *stream, const double inHigh[], const double inLow[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inHigh || !inLow || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   if( sp->optInTimePeriod <= 1 )
    {
-      if( !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) ) return TA_BAD_PARAM;
-      TA_PLUS_DM_StepImpl( stream, inHigh[i], inLow[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      double tempReal;
+      double diffP;
+      double diffM;
+      double plusDM1;
+      double prevHigh;
+      double prevLow;
+
+      prevHigh = sp->prevHigh;
+      prevLow = sp->prevLow;
+      tempReal = inHigh;
+      diffP = tempReal - prevHigh;
+      /* Plus Delta */
+      prevHigh = tempReal;
+      tempReal = inLow;
+      diffM = prevLow - tempReal;
+      /* Minus Delta */
+      prevLow = tempReal;
+      plusDM1 = (diffP > 0.0) ? diffP : 0.0;
+      plusDM1 = TA_KEEP_IF_GT(diffP, diffM, plusDM1);
+      *outReal= plusDM1;
+   }
+   else
+   {
+      double tempReal;
+      double diffP;
+      double diffM;
+      double plusDM1;
+      double prevHigh;
+      double prevLow;
+      double prevPlusDM;
+
+      prevHigh = sp->prevHigh;
+      prevLow = sp->prevLow;
+      prevPlusDM = sp->prevPlusDM;
+      tempReal = inHigh;
+      diffP = tempReal - prevHigh;
+      /* Plus Delta */
+      prevHigh = tempReal;
+      tempReal = inLow;
+      diffM = prevLow - tempReal;
+      /* Minus Delta */
+      prevLow = tempReal;
+      tempReal = diffP - diffM;
+      plusDM1 = TA_KEEP_IF_GT(tempReal, 0.0, diffP);
+      tempReal = prevPlusDM - prevPlusDM * sp->invPeriod;
+      prevPlusDM = tempReal + plusDM1;
+      prevPlusDM = (tempReal > prevPlusDM) ? tempReal : prevPlusDM;
+      *outReal= prevPlusDM;
    }
    return TA_SUCCESS;
 }
@@ -971,6 +991,44 @@ TA_LIB_API TA_RetCode TA_PLUS_DM_UpdateAndFill( TA_PLUS_DM_Stream *stream, const
 TA_LIB_API TA_RetCode TA_PLUS_DM_Close( TA_PLUS_DM_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_PLUS_DM_Value( const TA_PLUS_DM_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_PLUS_DM_OutRange( const TA_PLUS_DM_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_PLUS_DM_Advance( TA_PLUS_DM_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_PLUS_DM_Clone( const TA_PLUS_DM_Stream *stream, TA_PLUS_DM_Stream **clone )
+{
+   struct TA_PLUS_DM_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_PLUS_DM_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

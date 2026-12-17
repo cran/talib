@@ -38,12 +38,126 @@
 #include "ta_abstract.h"
 #include "ta_def_ui.h"
 
+/* ZIGZAG BEGIN */
+static const TA_RealRange TA_DEF_ZIGZAG_Sensitivity =
+{
+   0.0,
+   100.0,
+   2,
+   1.0,
+   20.0,
+   1.0
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_ZIGZAG_Sensitivity =
+{
+   TA_OptInput_RealRange,
+   "optInSensitivity",
+   TA_OPTIN_IS_PERCENT,
+
+   "Sensitivity",
+   (const void *)&TA_DEF_ZIGZAG_Sensitivity,
+   5.0,
+   "Minimum move away from the current extreme that reverses the leg, in percent",
+
+   NULL
+};
+
+static const TA_IntegerRange TA_DEF_ZIGZAG_MinTrendLength =
+{
+   1,
+   100000,
+   1,
+   20,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_ZIGZAG_MinTrendLength =
+{
+   TA_OptInput_IntegerRange,
+   "optInMinTrendLength",
+   0,
+
+   "Minimum Trend Length",
+   (const void *)&TA_DEF_ZIGZAG_MinTrendLength,
+   1,
+   "Minimum number of bars between two pivots",
+
+   NULL
+};
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_ZIGZAG_outZigZag =
+                               { TA_Output_Real, "outZigZag", TA_OUT_LINE };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Integer_ZIGZAG_outTrend =
+                               { TA_Output_Integer, "outTrend", TA_OUT_LINE | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Integer_ZIGZAG_outPivotIdx =
+                               { TA_Output_Integer, "outPivotIdx", TA_OUT_LINE | TA_OUT_BAR_INDEX };
+
+static const TA_InputParameterInfo TA_ZIGZAG_Input0 =
+                               { TA_Input_Price, "inPriceHL", TA_IN_PRICE_HIGH | TA_IN_PRICE_LOW | TA_IN_POSITIVE };
+
+static const TA_InputParameterInfo    *TA_ZIGZAG_Inputs[]    =
+{
+  &TA_ZIGZAG_Input0,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_ZIGZAG_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real_ZIGZAG_outZigZag,
+  &TA_DEF_UI_Output_Integer_ZIGZAG_outTrend,
+  &TA_DEF_UI_Output_Integer_ZIGZAG_outPivotIdx,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_ZIGZAG_OptInputs[] =
+{ &TA_DEF_UI_D_ZIGZAG_Sensitivity,
+  &TA_DEF_UI_D_ZIGZAG_MinTrendLength,
+  NULL
+};
+
+DEF_FUNCTION( ZIGZAG,
+              TA_GroupId_OverlapStudies,
+              "Zig Zag",
+              TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_PATH_DEP | TA_FUNC_FLG_POSITIVE_INPUT
+             );
+/* ZIGZAG END */
+
+/* ZLEMA BEGIN */
+static const TA_InputParameterInfo    *TA_ZLEMA_Inputs[]    =
+{
+  &TA_DEF_UI_Input_Real,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_ZLEMA_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_ZLEMA_OptInputs[] =
+{ &TA_DEF_UI_TimePeriod_30,
+  NULL
+};
+
+DEF_FUNCTION( ZLEMA,
+              TA_GroupId_OverlapStudies,
+              "Zero-Lag Exponential Moving Average",
+              TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_PERIOD1_IDENTITY
+             );
+/* ZLEMA END */
+
 /****************************************************************************
  * Step 2 - Add your TA function to the table.
  *          Keep in alphabetical order. Must be NULL terminated.
  ****************************************************************************/
 const TA_FuncDef *TA_DEF_TableZ[] =
 {
+   ADD_TO_TABLE(ZIGZAG),
+   ADD_TO_TABLE(ZLEMA),
    NULL
 };
 

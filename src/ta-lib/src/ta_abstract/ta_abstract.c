@@ -37,7 +37,6 @@
 
 #include <stddef.h>
 #include <string.h>
-#include <ctype.h>
 #include "ta_common.h"
 #include "ta_memory.h"
 #include "ta_abstract.h"
@@ -165,7 +164,7 @@ TA_RetCode TA_GroupTableFree( TA_StringTable *table )
       stringTablePriv = (TA_StringTablePriv *)table->hiddenData;
       if( !stringTablePriv )
       {
-         return TA_INTERNAL_ERROR(1);
+         return TA_BAD_OBJECT;
       }
 
       if( stringTablePriv->magicNumber != TA_STRING_TABLE_GROUP_MAGIC_NB )
@@ -298,7 +297,7 @@ TA_RetCode TA_FuncTableFree( TA_StringTable *table )
       stringTablePriv = (TA_StringTablePriv *)table->hiddenData;
       if( !stringTablePriv )
       {
-         return TA_INTERNAL_ERROR(3);
+         return TA_BAD_OBJECT;
       }
 
       if( stringTablePriv->magicNumber != TA_STRING_TABLE_FUNC_MAGIC_NB )
@@ -313,6 +312,23 @@ TA_RetCode TA_FuncTableFree( TA_StringTable *table )
    }
 
    return TA_SUCCESS;
+}
+
+static int TA_StrCmpNoCase( const char *a, const char *b )
+{
+   char ca, cb;
+
+   while( *a && *b )
+   {
+      ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a - 'A' + 'a') : *a;
+      cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b - 'A' + 'a') : *b;
+      if( ca != cb )
+         return (unsigned char)ca - (unsigned char)cb;
+      a++;
+      b++;
+   }
+
+   return (unsigned char)*a - (unsigned char)*b;
 }
 
 TA_RetCode TA_GetFuncHandle( const char *name, const TA_FuncHandle **handle )
@@ -337,7 +353,7 @@ TA_RetCode TA_GetFuncHandle( const char *name, const TA_FuncHandle **handle )
       return TA_BAD_PARAM;
    }
 
-   tmp = (char)tolower( firstChar );
+   tmp = (firstChar >= 'A' && firstChar <= 'Z') ? (char)(firstChar - 'A' + 'a') : firstChar;
 
    if( (tmp < 'a') || (tmp > 'z') )
    {
@@ -363,7 +379,7 @@ TA_RetCode TA_GetFuncHandle( const char *name, const TA_FuncHandle **handle )
       if( !funcInfo )
          return TA_INTERNAL_ERROR(4);
 
-      if( strcmp( funcInfo->name, name ) == 0 )
+      if( TA_StrCmpNoCase( funcInfo->name, name ) == 0 )
       {
          *handle = (TA_FuncHandle *)funcDef;
          return TA_SUCCESS;
@@ -392,6 +408,29 @@ TA_RetCode TA_GetFuncInfo(  const TA_FuncHandle *handle,
    *funcInfo = funcDef->funcInfo;
    if( !funcDef->funcInfo )
       return TA_INVALID_HANDLE;
+
+   return TA_SUCCESS;
+}
+
+TA_RetCode TA_GetFuncAttributes( const TA_FuncHandle *handle,
+                                 const char **json )
+{
+   const TA_FuncDef *funcDef;
+
+   if( !json || !handle )
+   {
+      return TA_BAD_PARAM;
+   }
+
+   *json = NULL;
+
+   funcDef = (const TA_FuncDef *)handle;
+   if( (funcDef->magicNumber != TA_FUNC_DEF_MAGIC_NB) || !funcDef->attributes )
+   {
+      return TA_INVALID_HANDLE;
+   }
+
+   *json = funcDef->attributes;
 
    return TA_SUCCESS;
 }
@@ -716,7 +755,8 @@ TA_RetCode TA_SetInputParamIntegerPtr( TA_ParamHolder *param,
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }
@@ -757,7 +797,8 @@ TA_RetCode TA_SetInputParamRealPtr( TA_ParamHolder *param,
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }
@@ -804,7 +845,8 @@ TA_RetCode TA_SetInputParamPricePtr( TA_ParamHolder     *param,
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }
@@ -894,7 +936,8 @@ TA_RetCode TA_SetOptInputParamInteger( TA_ParamHolder *param,
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }
@@ -933,7 +976,8 @@ TA_RetCode TA_SetOptInputParamReal( TA_ParamHolder *param,
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }
@@ -973,7 +1017,8 @@ TA_RetCode TA_SetOutputParamIntegerPtr( TA_ParamHolder *param,
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }
@@ -1014,7 +1059,8 @@ TA_RetCode TA_SetOutputParamRealPtr( TA_ParamHolder *param,
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }
@@ -1055,7 +1101,8 @@ TA_RetCode TA_GetLookback( const TA_ParamHolder *param, TA_Integer *lookback )
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }
@@ -1069,6 +1116,44 @@ TA_RetCode TA_GetLookback( const TA_ParamHolder *param, TA_Integer *lookback )
    if( !lookbackFunction ) return TA_INTERNAL_ERROR(2);
 
    *lookback = (*lookbackFunction)( paramHolderPriv );
+
+   return TA_SUCCESS;
+}
+
+TA_RetCode TA_GetDisplayShift( const TA_ParamHolder *param,
+                               unsigned int outputIdx,
+                               TA_Integer *displayShift )
+{
+   const TA_ParamHolderPriv *paramHolderPriv;
+
+   const TA_FuncDef *funcDef;
+   const TA_FuncInfo *funcInfo;
+   TA_FrameDisplayShift displayShiftFunction;
+
+   if( (param == NULL) || (displayShift == NULL))
+   {
+      return TA_BAD_PARAM;
+   }
+
+   paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
+   {
+      return TA_INVALID_PARAM_HOLDER;
+   }
+
+   funcInfo = paramHolderPriv->funcInfo;
+   if( !funcInfo ) return TA_INVALID_HANDLE;
+
+   funcDef = (const TA_FuncDef *)funcInfo->handle;
+   if( !funcDef ) return TA_INTERNAL_ERROR(2);
+   displayShiftFunction = funcDef->displayShift;
+   if( !displayShiftFunction ) return TA_INTERNAL_ERROR(2);
+
+   /* An index past INT_MAX lands negative and is rejected like any
+    * other index that names no output.
+    */
+   *displayShift = (*displayShiftFunction)( paramHolderPriv, (int)outputIdx );
 
    return TA_SUCCESS;
 }
@@ -1090,11 +1175,12 @@ TA_RetCode TA_CallFunc( const TA_ParamHolder *param,
        (outBegIdx == NULL) ||
        (outNbElement == NULL) )
    {
-      return TA_BAD_PARAM;
+      return TA_INVALID_PARAM_HOLDER;
    }
 
    paramHolderPriv = (TA_ParamHolderPriv *)(param->hiddenData);
-   if( paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB )
+   if( (paramHolderPriv == NULL) ||
+       (paramHolderPriv->magicNumber != TA_PARAM_HOLDER_PRIV_MAGIC_NB) )
    {
       return TA_INVALID_PARAM_HOLDER;
    }

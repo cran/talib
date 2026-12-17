@@ -73,7 +73,7 @@ TA_LIB_API int TA_STOCHRSI_Lookback( int optInTimePeriod, int optInFastK_Period,
       return -1;
    if( (int)optInFastD_Period == TA_INTEGER_DEFAULT )
       optInFastD_Period = 3;
-   else if( (int)optInFastD_Period < 1 || (int)optInFastD_Period > 100000 )
+   else if( (int)optInFastD_Period < 1 || (int)optInFastD_Period > 10000 )
       return -1;
    if( (int)optInFastD_MAType == TA_INTEGER_DEFAULT || optInFastD_MAType == TA_MAType_DEFAULT )
       optInFastD_MAType = 0;
@@ -81,6 +81,15 @@ TA_LIB_API int TA_STOCHRSI_Lookback( int optInTimePeriod, int optInFastK_Period,
       return -1;
    retValue = TA_RSI_Lookback(optInTimePeriod) + TA_STOCHF_Lookback(optInFastK_Period,optInFastD_Period,optInFastD_MAType);
    return retValue;
+}
+
+TA_LIB_API int TA_STOCHRSI_DisplayShift( int optInTimePeriod, int optInFastK_Period, int optInFastD_Period, TA_MAType optInFastD_MAType, int outputIdx )
+{
+   if( TA_STOCHRSI_Lookback( optInTimePeriod, optInFastK_Period, optInFastD_Period, optInFastD_MAType ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 2 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_STOCHRSI( int    startIdx,
@@ -104,9 +113,9 @@ TA_LIB_API TA_RetCode TA_STOCHRSI( int    startIdx,
    int outBegIdx2;
    int outNbElement1;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -119,7 +128,7 @@ TA_LIB_API TA_RetCode TA_STOCHRSI( int    startIdx,
       return TA_BAD_PARAM;
    if( (int)optInFastD_Period == TA_INTEGER_DEFAULT )
       optInFastD_Period = 3;
-   else if( (int)optInFastD_Period < 1 || (int)optInFastD_Period > 100000 )
+   else if( (int)optInFastD_Period < 1 || (int)optInFastD_Period > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInFastD_MAType == TA_INTEGER_DEFAULT || optInFastD_MAType == TA_MAType_DEFAULT )
       optInFastD_MAType = 0;
@@ -195,7 +204,7 @@ TA_LIB_API TA_RetCode TA_STOCHRSI( int    startIdx,
    }
    retCode = TA_STOCHF(0,tempArraySize - 1,tempRSIBuffer,tempRSIBuffer,tempRSIBuffer,optInFastK_Period,optInFastD_Period,optInFastD_MAType,&outBegIdx2,outNBElement,outFastK,outFastD);
    free(tempRSIBuffer);
-   if( retCode != TA_SUCCESS || (int)*outNBElement == 0 )
+   if( retCode != TA_SUCCESS || *outNBElement == 0 )
    {
       *outBegIdx= 0;
       *outNBElement= 0;
@@ -225,9 +234,9 @@ TA_RetCode TA_S_STOCHRSI( int    startIdx,
    int outBegIdx2;
    int outNbElement1;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -240,7 +249,7 @@ TA_RetCode TA_S_STOCHRSI( int    startIdx,
       return TA_BAD_PARAM;
    if( (int)optInFastD_Period == TA_INTEGER_DEFAULT )
       optInFastD_Period = 3;
-   else if( (int)optInFastD_Period < 1 || (int)optInFastD_Period > 100000 )
+   else if( (int)optInFastD_Period < 1 || (int)optInFastD_Period > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInFastD_MAType == TA_INTEGER_DEFAULT || optInFastD_MAType == TA_MAType_DEFAULT )
       optInFastD_MAType = 0;
@@ -290,7 +299,7 @@ TA_RetCode TA_S_STOCHRSI( int    startIdx,
    }
    retCode = TA_STOCHF(0,tempArraySize - 1,tempRSIBuffer,tempRSIBuffer,tempRSIBuffer,optInFastK_Period,optInFastD_Period,optInFastD_MAType,&outBegIdx2,outNBElement,outFastK,outFastD);
    free(tempRSIBuffer);
-   if( retCode != TA_SUCCESS || (int)*outNBElement == 0 )
+   if( retCode != TA_SUCCESS || *outNBElement == 0 )
    {
       *outBegIdx= 0;
       *outNBElement= 0;
@@ -302,18 +311,16 @@ TA_RetCode TA_S_STOCHRSI( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_STOCHRSI_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_STOCHRSI_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_STOCHRSI_Value). */
+   double cur_outFastK;
+   double cur_outFastD;
    int optInTimePeriod;
    int optInFastK_Period;
    int optInFastD_Period;
    TA_MAType optInFastD_MAType;
-   /* Peek runs the SAME step body on a scratch copy; sub handles are
-    * heap pointers a struct copy cannot clone, so the copy carries this
-    * flag and the step calls sub-Peek instead of sub-Update. */
-   int peekMode;
    TA_RSI_Stream *sub0;
    TA_STOCHF_Stream *sub1;
 };
@@ -328,19 +335,11 @@ static TA_RetCode TA_STOCHRSI_StepImpl( struct TA_STOCHRSI_Stream *sp, double in
 
    /* Pipeline the new bar through the sub-streams (batch tail order). */
    {
-      TA_RetCode subRc;
-      if( sp->peekMode )
-         subRc = TA_RSI_Peek( (const TA_RSI_Stream *)sp->sub0, inReal, &cur_tempRSIBuffer );
-      else
-         subRc = TA_RSI_Update( sp->sub0, inReal, &cur_tempRSIBuffer );
+      TA_RetCode subRc = TA_RSI_Update( sp->sub0, inReal, &cur_tempRSIBuffer );
       if( subRc != TA_SUCCESS ) return subRc;
    }
    {
-      TA_RetCode subRc;
-      if( sp->peekMode )
-         subRc = TA_STOCHF_Peek( (const TA_STOCHF_Stream *)sp->sub1, cur_tempRSIBuffer, cur_tempRSIBuffer, cur_tempRSIBuffer, &cur_outFastK, &cur_outFastD );
-      else
-         subRc = TA_STOCHF_Update( sp->sub1, cur_tempRSIBuffer, cur_tempRSIBuffer, cur_tempRSIBuffer, &cur_outFastK, &cur_outFastD );
+      TA_RetCode subRc = TA_STOCHF_Update( sp->sub1, cur_tempRSIBuffer, cur_tempRSIBuffer, cur_tempRSIBuffer, &cur_outFastK, &cur_outFastD );
       if( subRc != TA_SUCCESS ) return subRc;
    }
    *outFastK = cur_outFastK;
@@ -348,55 +347,24 @@ static TA_RetCode TA_STOCHRSI_StepImpl( struct TA_STOCHRSI_Stream *sp, double in
    return TA_SUCCESS;
 }
 
-static TA_RetCode TA_STOCHRSI_OpenImpl( struct TA_STOCHRSI_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int optInFastK_Period, int optInFastD_Period, TA_MAType optInFastD_MAType, int *outBegIdx, int *outNBElement, double outFastK[], double outFastD[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_STOCHRSI_OpenBody( struct TA_STOCHRSI_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int optInFastK_Period, int optInFastD_Period, TA_MAType optInFastD_MAType, int *outBegIdx, int *outNBElement, double outFastK[], double outFastD[], int outStride )
 {
    struct TA_STOCHRSI_Stream *sp;
    int endIdx;
    int dummyBegIdx;
    int dummyNBElement;
    TA_RetCode subRc;
-   double subOpenDummy;
    double *sc_outFastK;
    double *sc_outFastD;
    TA_RSI_Stream *sub0;
    TA_STOCHF_Stream *sub1;
 
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal || !outFastK || !outFastD ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 14;
-   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( (int)optInFastK_Period == TA_INTEGER_DEFAULT )
-      optInFastK_Period = 5;
-   else if( (int)optInFastK_Period < 1 || (int)optInFastK_Period > 100000 )
-      return TA_BAD_PARAM;
-   if( (int)optInFastD_Period == TA_INTEGER_DEFAULT )
-      optInFastD_Period = 3;
-   else if( (int)optInFastD_Period < 1 || (int)optInFastD_Period > 100000 )
-      return TA_BAD_PARAM;
-   if( (int)optInFastD_MAType == TA_INTEGER_DEFAULT || optInFastD_MAType == TA_MAType_DEFAULT )
-      optInFastD_MAType = 0;
-   else if( (int)optInFastD_MAType < TA_MATYPE_MIN || (int)optInFastD_MAType > TA_MATYPE_MAX )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
-
    endIdx = historyLen - 1;
    dummyBegIdx = 0;
    dummyNBElement = 0;
    subRc = TA_SUCCESS;
-   subOpenDummy = 0.0;
    sub0 = NULL;
    sub1 = NULL;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement; (void)subRc; (void)subOpenDummy;
    if( outStride ) sc_outFastK = outFastK;
    else
    {
@@ -457,6 +425,7 @@ static TA_RetCode TA_STOCHRSI_OpenImpl( struct TA_STOCHRSI_Stream **stream, cons
       {
          dummyBegIdx = 0;
          dummyNBElement = 0;
+         *outBegIdx = 0; *outNBElement = 0;
          TA_RSI_Close( sub0 ); TA_STOCHF_Close( sub1 ); if( !outStride ) TA_Free( sc_outFastK ); if( !outStride ) TA_Free( sc_outFastD );
          return TA_INSUFFICIENT_HISTORY;
       }
@@ -472,7 +441,7 @@ static TA_RetCode TA_STOCHRSI_OpenImpl( struct TA_STOCHRSI_Stream **stream, cons
        * sub-call's own startIdx (the seeding point). */
       {
          subRc = TA_RSI_OpenAndFillInternal( &sub0, inReal, (startIdx - lookbackSTOCHF), (endIdx) + 1, optInTimePeriod, &outBegIdx1, &outNbElement1, tempRSIBuffer );
-         if( subRc != TA_SUCCESS )
+         if( TA_UNLIKELY(subRc != TA_SUCCESS) )
          {
             free(tempRSIBuffer);
             TA_RSI_Close( sub0 ); TA_STOCHF_Close( sub1 ); if( !outStride ) TA_Free( sc_outFastK ); if( !outStride ) TA_Free( sc_outFastD );
@@ -492,7 +461,7 @@ static TA_RetCode TA_STOCHRSI_OpenImpl( struct TA_STOCHRSI_Stream **stream, cons
        * sub-call's own startIdx (the seeding point). */
       {
          subRc = TA_STOCHF_OpenAndFillInternal( &sub1, tempRSIBuffer, tempRSIBuffer, tempRSIBuffer, (0), (tempArraySize - 1) + 1, optInFastK_Period, optInFastD_Period, optInFastD_MAType, &outBegIdx2, &dummyNBElement, sc_outFastK, sc_outFastD );
-         if( subRc != TA_SUCCESS )
+         if( TA_UNLIKELY(subRc != TA_SUCCESS) )
          {
             free(tempRSIBuffer);
             TA_RSI_Close( sub0 ); TA_STOCHF_Close( sub1 ); if( !outStride ) TA_Free( sc_outFastK ); if( !outStride ) TA_Free( sc_outFastD );
@@ -501,7 +470,7 @@ static TA_RetCode TA_STOCHRSI_OpenImpl( struct TA_STOCHRSI_Stream **stream, cons
       }
       retCode = subRc;
       free(tempRSIBuffer);
-      if( retCode != TA_SUCCESS || (int)dummyNBElement == 0 )
+      if( retCode != TA_SUCCESS || dummyNBElement == 0 )
       {
          dummyBegIdx = 0;
          dummyNBElement = 0;
@@ -510,7 +479,7 @@ static TA_RetCode TA_STOCHRSI_OpenImpl( struct TA_STOCHRSI_Stream **stream, cons
       }
 
       /* Capture the live producer state + sub handles. */
-      if( dummyNBElement < 1 ) { TA_RSI_Close( sub0 ); TA_STOCHF_Close( sub1 ); if( !outStride ) TA_Free( sc_outFastK ); if( !outStride ) TA_Free( sc_outFastD ); return TA_INSUFFICIENT_HISTORY; }
+      if( dummyNBElement < 1 ) { *outBegIdx = 0; *outNBElement = 0; TA_RSI_Close( sub0 ); TA_STOCHF_Close( sub1 ); if( !outStride ) TA_Free( sc_outFastK ); if( !outStride ) TA_Free( sc_outFastD ); return TA_INSUFFICIENT_HISTORY; }
       sp = (struct TA_STOCHRSI_Stream *)TA_Malloc( sizeof(*sp) );
       if( !sp ) { TA_RSI_Close( sub0 ); TA_STOCHF_Close( sub1 ); if( !outStride ) TA_Free( sc_outFastK ); if( !outStride ) TA_Free( sc_outFastD ); return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
@@ -528,9 +497,61 @@ static TA_RetCode TA_STOCHRSI_OpenImpl( struct TA_STOCHRSI_Stream **stream, cons
       if( !outStride ) TA_Free( sc_outFastD );
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outFastK = outFastK[(*outNBElement - 1) * outStride];
+      sp->cur_outFastD = outFastD[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_STOCHRSI_OpenFillFrame( struct TA_STOCHRSI_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int optInFastK_Period, int optInFastD_Period, TA_MAType optInFastD_MAType, int *outBegIdx, int *outNBElement, double outFastK[], double outFastD[] )
+{
+   return TA_STOCHRSI_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, optInFastK_Period, optInFastD_Period, optInFastD_MAType, outBegIdx, outNBElement, outFastK, outFastD, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_STOCHRSI_OpenSinkFrame( struct TA_STOCHRSI_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int optInFastK_Period, int optInFastD_Period, TA_MAType optInFastD_MAType, int *outBegIdx, int *outNBElement, double outFastK[], double outFastD[] )
+{
+   double sink_outFastK = 0;
+   double sink_outFastD = 0;
+   TA_RetCode retCode = TA_STOCHRSI_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, optInFastK_Period, optInFastD_Period, optInFastD_MAType, outBegIdx, outNBElement, &sink_outFastK, &sink_outFastD, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outFastK ) *outFastK = sink_outFastK;
+      if( outFastD ) *outFastD = sink_outFastD;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_STOCHRSI_OpenImpl( struct TA_STOCHRSI_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int optInFastK_Period, int optInFastD_Period, TA_MAType optInFastD_MAType, int *outBegIdx, int *outNBElement, double outFastK[], double outFastD[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal || !outFastK || !outFastD ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 14;
+   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( (int)optInFastK_Period == TA_INTEGER_DEFAULT )
+      optInFastK_Period = 5;
+   else if( (int)optInFastK_Period < 1 || (int)optInFastK_Period > 100000 )
+      return TA_BAD_PARAM;
+   if( (int)optInFastD_Period == TA_INTEGER_DEFAULT )
+      optInFastD_Period = 3;
+   else if( (int)optInFastD_Period < 1 || (int)optInFastD_Period > 10000 )
+      return TA_BAD_PARAM;
+   if( (int)optInFastD_MAType == TA_INTEGER_DEFAULT || optInFastD_MAType == TA_MAType_DEFAULT )
+      optInFastD_MAType = 0;
+   else if( (int)optInFastD_MAType < TA_MATYPE_MIN || (int)optInFastD_MAType > TA_MATYPE_MAX )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_STOCHRSI_OpenFillFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, optInFastK_Period, optInFastD_Period, optInFastD_MAType, outBegIdx, outNBElement, outFastK, outFastD ) : TA_STOCHRSI_OpenSinkFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, optInFastK_Period, optInFastD_Period, optInFastD_MAType, outBegIdx, outNBElement, outFastK, outFastD );
 }
 
 /* Private function, not in public API. */
@@ -554,8 +575,7 @@ TA_LIB_API TA_RetCode TA_STOCHRSI_Open( TA_STOCHRSI_Stream **stream, const doubl
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outFastK || !outFastD ) return TA_BAD_PARAM;
    return TA_STOCHRSI_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, optInFastK_Period, optInFastD_Period, optInFastD_MAType, outFastK, outFastD );
 }
@@ -564,8 +584,7 @@ TA_LIB_API TA_RetCode TA_STOCHRSI_OpenAndFill( TA_STOCHRSI_Stream **stream, cons
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outFastK || !outFastD ) return TA_BAD_PARAM;
    if( (const void *)outFastK == (const void *)inReal || (const void *)outFastD == (const void *)inReal || (const void *)outFastK == (const void *)outFastD ) return TA_BAD_PARAM;
    return TA_STOCHRSI_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, optInFastK_Period, optInFastD_Period, optInFastD_MAType, outBegIdx, outNBElement, outFastK, outFastD );
@@ -581,40 +600,40 @@ TA_LIB_API TA_RetCode TA_STOCHRSI_Update( TA_STOCHRSI_Stream *stream, double inR
 {
    TA_RetCode retCode;
 
-   if( !stream || !outFastK || !outFastD ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outFastK || !outFastD ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    retCode = TA_STOCHRSI_StepImpl( stream, inReal, outFastK, outFastD );
    if( retCode != TA_SUCCESS ) return retCode;
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->cur_outFastK = *outFastK;
+   stream->cur_outFastD = *outFastD;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_STOCHRSI_Peek( const TA_STOCHRSI_Stream *stream, double inReal, double *outFastK, double *outFastD )
 {
-   struct TA_STOCHRSI_Stream scratch;
+   const struct TA_STOCHRSI_Stream *sp = stream;
+   double cur_tempRSIBuffer = 0.0;
+   double cur_outFastK = 0.0;
+   double cur_outFastD = 0.0;
 
    if( !stream || !outFastK || !outFastD ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.peekMode = 1;
-   return TA_STOCHRSI_StepImpl( &scratch, inReal, outFastK, outFastD );
-}
 
-TA_LIB_API TA_RetCode TA_STOCHRSI_UpdateAndFill( TA_STOCHRSI_Stream *stream, const double inReal[], int barCount, double outFastK[], double outFastD[] )
-{
-   int i;
-   TA_RetCode retCode;
-
-   if( !stream || !inReal || !outFastK || !outFastD ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outFastK == (const void *)inReal || (const void *)outFastD == (const void *)inReal || (const void *)outFastK == (const void *)outFastD ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   /* Pipeline the new bar through the sub-streams (batch tail order). */
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      retCode = TA_STOCHRSI_StepImpl( stream, inReal[i], &outFastK[i], &outFastD[i] );
-      if( retCode != TA_SUCCESS ) return retCode;
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      TA_RetCode subRc = TA_RSI_Peek( (const TA_RSI_Stream *)sp->sub0, inReal, &cur_tempRSIBuffer );
+      if( subRc != TA_SUCCESS ) return subRc;
    }
+   {
+      TA_RetCode subRc = TA_STOCHF_Peek( (const TA_STOCHF_Stream *)sp->sub1, cur_tempRSIBuffer, cur_tempRSIBuffer, cur_tempRSIBuffer, &cur_outFastK, &cur_outFastD );
+      if( subRc != TA_SUCCESS ) return subRc;
+   }
+   *outFastK = cur_outFastK;
+   *outFastD = cur_outFastD;
    return TA_SUCCESS;
 }
 
@@ -624,6 +643,53 @@ TA_LIB_API TA_RetCode TA_STOCHRSI_Close( TA_STOCHRSI_Stream *stream )
    TA_RSI_Close( stream->sub0 );
    TA_STOCHF_Close( stream->sub1 );
    TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_STOCHRSI_Value( const TA_STOCHRSI_Stream *stream, double *outFastK, double *outFastD )
+{
+   if( !stream || !outFastK || !outFastD ) return TA_BAD_PARAM;
+   *outFastK = stream->cur_outFastK;
+   *outFastD = stream->cur_outFastD;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_STOCHRSI_OutRange( const TA_STOCHRSI_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_STOCHRSI_Advance( TA_STOCHRSI_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_STOCHRSI_Clone( const TA_STOCHRSI_Stream *stream, TA_STOCHRSI_Stream **clone )
+{
+   struct TA_STOCHRSI_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_STOCHRSI_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->sub0 = NULL;
+   sp->sub1 = NULL;
+   if( stream->sub0 )
+   { TA_RetCode subRc = TA_RSI_Clone( stream->sub0, &sp->sub0 );
+     if( subRc != TA_SUCCESS ) { TA_STOCHRSI_Close( sp ); return subRc; } }
+   if( stream->sub1 )
+   { TA_RetCode subRc = TA_STOCHF_Clone( stream->sub1, &sp->sub1 );
+     if( subRc != TA_SUCCESS ) { TA_STOCHRSI_Close( sp ); return subRc; } }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

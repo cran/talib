@@ -1,12 +1,13 @@
 /* ta_bench — Generic performance benchmark for ALL TA-Lib indicators.
  *
  * Uses ta_abstract (TA_ForEachFunc, TA_CallFunc) to iterate all indicators
- * generically. Compares C-ref (direct call) against codegen servers
- * (JSON-RPC with load_data + use_preloaded + server-side iteration).
+ * generically, timing each server (JSON-RPC with load_data + use_preloaded +
+ * server-side iteration). C-ref is a frozen release, bin/ta_ref_<X_Y_Z>_serve:
+ * the newest member of ta_ref/ unless --cref=X_Y_Z picks another.
  *
  * Usage:
  *   ./ta_bench [--points=N] [--iters=N] [--language=c,rust] [--function=RSI,SMA]
- *              [--mode=batch|open|openfill]
+ *              [--mode=batch|open|openfill] [--cref=X_Y_Z]
  *              [--shape=NAME] [--seed=N] [--regime-period=N] [--trend-strength=F]
  *              [--list-shapes] [--verify-corpus]
  *
@@ -18,11 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
-#include <time.h>
 
-#ifdef __APPLE__
-#include <mach/mach_time.h>
-#endif
 #if defined(WIN32) || defined(_WIN32)
 #include <windows.h>
 /* MSVC portability: popen/pclose are prefixed, strcasestr is a GNU
@@ -43,6 +40,10 @@ static char *win_strcasestr(const char *haystack, const char *needle)
 #define strcasestr win_strcasestr
 #endif
 
+#if !defined(WIN32) && !defined(_WIN32)
+#include <dirent.h>
+#endif
+
 #include "ta_libc.h"
 #include "codegen_pipe.h"
 #include "bench_corpus.h"
@@ -53,35 +54,12 @@ static char *win_strcasestr(const char *haystack, const char *needle)
 #define MAX_POINTS        200000
 #define DEFAULT_POINTS    100000
 #define DEFAULT_ITERS     100
-#define MAX_FUNCTIONS     200
+#define MAX_FUNCTIONS     512
 #define JSON_BUF_SIZE     (32 * 1024 * 1024)
-
-/* ---- Timing ---- */
-
-static long long get_nanotime(void) {
-#ifdef __APPLE__
-    static mach_timebase_info_data_t info = {0, 0};
-    if( info.denom == 0 ) mach_timebase_info(&info);
-    uint64_t t = mach_absolute_time();
-    return (long long)(t * info.numer / info.denom);
-#elif defined(WIN32) || defined(_WIN32)
-    static LARGE_INTEGER freq = {0};
-    LARGE_INTEGER t;
-    if( freq.QuadPart == 0 ) QueryPerformanceFrequency(&freq);
-    QueryPerformanceCounter(&t);
-    return (t.QuadPart / freq.QuadPart) * 1000000000LL
-         + (t.QuadPart % freq.QuadPart) * 1000000000LL / freq.QuadPart;
-#else
-    struct timespec ts;
-    if( clock_gettime(CLOCK_MONOTONIC, &ts) == 0 )
-        return (long long)ts.tv_sec * 1000000000LL + (long long)ts.tv_nsec;
-    return 0;
-#endif
-}
 
 /* ---- Test data (corpus shapes live in bench_corpus.h) ---- */
 
-static TA_Real *g_open, *g_high, *g_low, *g_close, *g_volume, *g_oi;
+static TA_Real *g_open, *g_high, *g_low, *g_close, *g_volume, *g_oi, *g_periods;
 static int g_nPoints;
 
 static void generate_price_data(int n, const BenchCorpusCfg *corpus) {
@@ -92,9 +70,10 @@ static void generate_price_data(int n, const BenchCorpusCfg *corpus) {
     g_close  = calloc(n, sizeof(TA_Real));
     g_volume = calloc(n, sizeof(TA_Real));
     g_oi     = calloc(n, sizeof(TA_Real));
-    if( !g_open || !g_high || !g_low || !g_close || !g_volume || !g_oi )
+    g_periods = calloc(n, sizeof(TA_Real));
+    if( !g_open || !g_high || !g_low || !g_close || !g_volume || !g_oi || !g_periods )
         TA_TOOL_OOM("the price data arrays");
-    bench_corpus_gen(corpus, n, g_open, g_high, g_low, g_close, g_volume, g_oi, NULL);
+    bench_corpus_gen(corpus, n, g_open, g_high, g_low, g_close, g_volume, g_oi, g_periods);
 }
 
 /* ---- JSON helpers ---- */
@@ -131,11 +110,14 @@ typedef struct {
                        (e.g. an opt-in third-party comparison server) */
 } BenchLanguage;
 
-static const char *const argv_cref[]   = {"./ta_ref_serve", NULL};
+static char g_cref_path[64];
+static const char *argv_cref[]         = {g_cref_path, NULL};
 static const char *const argv_c[]      = {"./ta_codegen_serve_c", NULL};
 static const char *const argv_rust[]   = {"./ta_codegen_serve_rust", NULL};
 static const char *const argv_java[]   = {"java", "-cp", "ta_codegen_java", "TaCodegenServe", NULL};
 static const char *const argv_csharp[] = {"dotnet", "ta_codegen_csharp/TaCodegenServe.dll", NULL};
+static const char *const argv_ts[]     = {"node", "ta_codegen_ts/tools/taCodegenServe.js", NULL};
+static const char *const argv_go[]     = {"./ta_codegen_serve_go", NULL};
 
 static BenchLanguage LANGUAGES[] = {
     {"cref",     "C-ref",    argv_cref,     {0}, 0, 0},
@@ -143,6 +125,8 @@ static BenchLanguage LANGUAGES[] = {
     {"rust",     "Rust",     argv_rust,     {0}, 0, 0},
     {"java",     "Java",     argv_java,     {0}, 0, 0},
     {"csharp",   "C#",       argv_csharp,   {0}, 0, 0},
+    {"ts",       "TypeScript", argv_ts,     {0}, 0, 0},
+    {"go",       "Go",       argv_go,       {0}, 0, 0},
 };
 #define NUM_LANGUAGES (sizeof(LANGUAGES)/sizeof(LANGUAGES[0]))
 
@@ -161,6 +145,8 @@ static int send_load_data(BenchLanguage *lang, char *buf, int sz, char *resp, in
     pos = json_write_double_array(buf, sz, pos, g_volume, g_nPoints);
     pos = codegen_appendf(buf, sz, pos, ",\"openInterest\":");
     pos = json_write_double_array(buf, sz, pos, g_oi, g_nPoints);
+    pos = codegen_appendf(buf, sz, pos, ",\"periods\":");
+    pos = json_write_double_array(buf, sz, pos, g_periods, g_nPoints);
     pos = codegen_appendf(buf, sz, pos, "}}");
     if( codegen_pipe_call(&lang->cp, buf, resp, rsz) != TA_TEST_PASS ) return -1;
     return (strstr(resp, "\"ok\"") != NULL) ? 0 : -1;
@@ -177,7 +163,7 @@ static int g_period_override = 0;
      2 = TA_<N>_OpenAndFill -- the warm-up that also fills the history arrays
    The warm-up arms time an Open+Close round trip; the handle must be released
    each iteration, and the free is nanoseconds against a whole-history replay.
-   Note the frozen `cref` server predates the streaming API, so it answers only
+   The cref serve is built with the stream tiers compiled out, so it answers only
    mode 0 -- there is no cross-version reference column for the warm-up. */
 static int g_bench_mode = 0;
 static const char *g_mode_name = "batch";
@@ -196,7 +182,7 @@ static int build_bench_request(char *buf, int sz, const TA_FuncInfo *fi,
         const TA_OptInputParameterInfo *optInfo;
         TA_GetOptInputParameterInfo(fi->handle, i, &optInfo);
         if( optInfo->type == TA_OptInput_RealRange ) {
-            pos = codegen_appendf(buf, sz, pos, ",\"%s\":%.15g",
+            pos = codegen_appendf(buf, sz, pos, ",\"%s\":%.17g",
                             optInfo->paramName, optInfo->defaultValue);
         } else {
             int val = (int)optInfo->defaultValue;
@@ -239,10 +225,16 @@ static void thermal_wait(char *respBuf, int respSz) {
     }
 }
 
-/* Spread of the cref arm across BENCH_PASSES, accumulated over all rows. The
- * ratio columns below are only as meaningful as this is small. */
-static double g_spread_sum = 0.0, g_spread_worst = 0.0;
-static int    g_spread_n = 0;
+/* Spread across BENCH_PASSES, per arm. A ratio is no better than the noisier
+ * of its two timings. */
+static double g_spread_sum[NUM_LANGUAGES], g_spread_worst[NUM_LANGUAGES];
+static int    g_spread_n[NUM_LANGUAGES];
+
+/* A server that reports "jit_in_timing" (C#) says whether code was compiled
+ * while it timed, and "warm_capped" whether its warm-up stopped at the cap
+ * before the tiers settled. A row is unsettled when the pass it keeps says so;
+ * a server that sends neither field is taken as settled. */
+static int g_reports_settle[NUM_LANGUAGES], g_unsettled[NUM_LANGUAGES];
 
 /* ---- Per-indicator benchmark callback ---- */
 
@@ -295,12 +287,12 @@ static void bench_one_function(const TA_FuncInfo *fi, void *opaque) {
 
     /* Collect timing from all active servers.
      * Run 3 passes and keep the minimum per server — eliminates icache noise
-     * from running all 161 indicators back-to-back in one binary. */
+     * from running every indicator back-to-back in one binary. */
     long long ref_ns = 0;
     long long timings[16] = {0};
     long long t_max[16] = {0};
     int has_timing[16] = {0};
-
+    int unsettled[16] = {0};
 
     #define BENCH_PASSES 3
     for( int pass = 0; pass < BENCH_PASSES; pass++ ) {
@@ -311,14 +303,19 @@ static void bench_one_function(const TA_FuncInfo *fi, void *opaque) {
                 continue;
             int len;
             const char *t = json_find_field(ctx->respBuf, "timing_ns", &len);
-            if( t ) {
+            const char *rc = json_find_field(ctx->respBuf, "retCode", &len);
+            if( t && !(rc && atoi(rc) != 0) ) {
                 long long ns = strtoll(t, NULL, 10);
-                /* Error responses carry timing_ns 0 — not a measurement.
-                 * Without this guard an errored call would show up as a
-                 * (green) 0 ns row instead of ERR. */
+                /* Error responses carry timing_ns 0, and a call the library
+                 * rejected times the rejection: neither is a measurement. */
                 if( ns > 0 ) {
-                    if( !has_timing[li] || ns < timings[li] )
+                    const char *jit = json_find_field(ctx->respBuf, "jit_in_timing", &len);
+                    const char *cap = json_find_field(ctx->respBuf, "warm_capped", &len);
+                    if( jit ) g_reports_settle[li] = 1;
+                    if( !has_timing[li] || ns < timings[li] ) {
                         timings[li] = ns;
+                        unsettled[li] = (jit && atoll(jit) > 0) || (cap && atoi(cap) != 0);
+                    }
                     /* Widest and narrowest too: min alone cannot say whether
                        the box was quiet enough for the row to mean anything. */
                     if( !has_timing[li] || ns > t_max[li] ) t_max[li] = ns;
@@ -328,20 +325,15 @@ static void bench_one_function(const TA_FuncInfo *fi, void *opaque) {
         }
     }
 
-    /* Extract ref timing for ratio coloring */
-    double ref_spread = -1.0;
     for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
-        if( has_timing[li] && strcmp(LANGUAGES[li].name, "cref") == 0 ) {
+        if( !has_timing[li] ) continue;
+        if( strcmp(LANGUAGES[li].name, "cref") == 0 )
             ref_ns = timings[li];
-            if( ref_ns > 0 )
-                ref_spread = (double)(t_max[li] - timings[li]) / (double)ref_ns;
-        }
-    }
-    /* Track the worst row so the footer can say whether the run was quiet. */
-    if( ref_spread >= 0.0 ) {
-        g_spread_sum += ref_spread;
-        g_spread_n++;
-        if( ref_spread > g_spread_worst ) g_spread_worst = ref_spread;
+        double sp = (double)(t_max[li] - timings[li]) / (double)timings[li];
+        g_spread_sum[li] += sp;
+        g_spread_n[li]++;
+        if( sp > g_spread_worst[li] ) g_spread_worst[li] = sp;
+        g_unsettled[li] += unsettled[li];
     }
 
     /* Print row */
@@ -354,10 +346,18 @@ static void bench_one_function(const TA_FuncInfo *fi, void *opaque) {
         } else if( is_cref ) {
             printf(" %10lld", timings[li]);
         } else {
-            double ratio = (ref_ns > 0) ? (double)timings[li] / (double)ref_ns : 0.0;
+            double ratio = (ref_ns > 0) ? (double)timings[li] / (double)ref_ns : 1.0;
             const char *clr = (ratio > 1.10) ? "\033[31m" : (ratio < 0.90) ? "\033[32m" : "";
             const char *rst = (*clr) ? "\033[0m" : "";
             printf(" %s%10lld%s", clr, timings[li], rst);
+        }
+    }
+    {
+        const char *sep = "  unsettled: ";
+        for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
+            if( !has_timing[li] || !unsettled[li] ) continue;
+            printf("%s%s", sep, LANGUAGES[li].display);
+            sep = ", ";
         }
     }
     printf("\n");
@@ -365,6 +365,34 @@ static void bench_one_function(const TA_FuncInfo *fi, void *opaque) {
 }
 
 /* ---- Main ---- */
+
+/* The newest member of ../ta_ref/ (ta_ref_<X>_<Y>_<Z>.c), as "X_Y_Z" in out;
+ * 0 when there is none to be found. */
+static int newest_ref_member(char *out, int size)
+{
+#if defined(WIN32) || defined(_WIN32)
+    (void)out; (void)size;
+    return 0;
+#else
+    DIR *d = opendir("../ta_ref");
+    struct dirent *e;
+    int best[3] = {-1, -1, -1};
+    if( !d ) return 0;
+    while( (e = readdir(d)) != NULL ) {
+        int v[3], n = 0;
+        if( sscanf(e->d_name, "ta_ref_%d_%d_%d.c%n", &v[0], &v[1], &v[2], &n) == 3
+            && n > 0 && e->d_name[n] == '\0'
+            && (v[0] > best[0] || (v[0] == best[0] && (v[1] > best[1]
+                || (v[1] == best[1] && v[2] > best[2])))) ) {
+            best[0] = v[0]; best[1] = v[1]; best[2] = v[2];
+        }
+    }
+    closedir(d);
+    if( best[0] < 0 ) return 0;
+    snprintf(out, size, "%d_%d_%d", best[0], best[1], best[2]);
+    return 1;
+#endif
+}
 
 int main(int argc, char *argv[]) {
     int n_points = DEFAULT_POINTS;
@@ -379,6 +407,8 @@ int main(int argc, char *argv[]) {
     int seed = BENCH_CORPUS_SEED;
     double trend_strength = BENCH_CORPUS_TREND;
     int regime_period = 0;   /* 0 = derive (see below) */
+    const char *cref_version = NULL;
+    char cref_newest[32];
     int shape;
 
     for( int i = 1; i < argc; i++ ) {
@@ -401,6 +431,7 @@ int main(int argc, char *argv[]) {
         else if( strcmp(argv[i], "--list-shapes") == 0 )  { bench_shape_list(); return 0; }
         else if( strcmp(argv[i], "--verify-corpus") == 0 ) verify_corpus = 1;
         else if( strncmp(argv[i], "--max-spread=", 13) == 0 ) max_spread = atof(argv[i]+13)/100.0;
+        else if( strncmp(argv[i], "--cref=", 7) == 0 )        cref_version = argv[i]+7;
         else {
             /* Reject rather than ignore: a mistyped --shape= would otherwise
              * silently benchmark the default class and report it as the one
@@ -434,6 +465,22 @@ int main(int argc, char *argv[]) {
     if( verify_corpus )
         return bench_corpus_selfcheck(n_points, &corpus) ? 1 : 0;
 
+    /* A member whose file is gone is refused, whatever bin/ still holds. */
+    if( !cref_version && newest_ref_member(cref_newest, sizeof(cref_newest)) )
+        cref_version = cref_newest;
+    if( cref_version ) {
+        char member[96];
+        FILE *mf;
+        snprintf(member, sizeof(member), "../ta_ref/ta_ref_%s.c", cref_version);
+        mf = fopen(member, "r");
+        if( !mf ) {
+            fprintf(stderr, "ta_bench: no member ta_ref/ta_ref_%s.c for --cref\n", cref_version);
+            return 2;
+        }
+        fclose(mf);
+        snprintf(g_cref_path, sizeof(g_cref_path), "./ta_ref_%s_serve", cref_version);
+    }
+
     TA_Initialize();
     generate_price_data(n_points, &corpus);
 
@@ -455,9 +502,19 @@ int main(int argc, char *argv[]) {
     for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
         if( LANGUAGES[li].optional && !lang_filter ) continue;
         if( !lang_matches(lang_filter, LANGUAGES[li].name) ) continue;
+        if( LANGUAGES[li].argv[0][0] == '\0' ) {
+            printf("  FAILED to start %s server: no member in ../ta_ref (use --cref=X_Y_Z)\n",
+                   LANGUAGES[li].display);
+            continue;
+        }
         if( codegen_pipe_open(&LANGUAGES[li].cp, LANGUAGES[li].argv) == TA_TEST_PASS ) {
             LANGUAGES[li].active = 1;
-            printf("  Started %s server (pid %d)\n", LANGUAGES[li].display, LANGUAGES[li].cp.child_pid);
+            if( strcmp(LANGUAGES[li].name, "cref") == 0 )
+                printf("  Started %s server (%s, pid %d)\n", LANGUAGES[li].display,
+                       g_cref_path + 2, LANGUAGES[li].cp.child_pid);
+            else
+                printf("  Started %s server (pid %d)\n", LANGUAGES[li].display,
+                       LANGUAGES[li].cp.child_pid);
         } else {
             printf("  FAILED to start %s server\n", LANGUAGES[li].display);
         }
@@ -516,31 +573,46 @@ int main(int argc, char *argv[]) {
            ctx.count, n_points, n_iters, bench_shape_name(shape));
     printf("(red >10%% slower, green >10%% faster than C-ref)\n");
 
-    /* Say how quiet the box was. Without this the ratios above look equally
-       authoritative whether the spread was 2% or 200%. */
+    int any_unsettled = 0;
+    for( unsigned int li = 0; li < NUM_LANGUAGES; li++ ) {
+        if( g_spread_n[li] <= 0 ) continue;
+        printf("%s spread over %d passes: mean %.0f%%, worst %.0f%% (%d rows)",
+               LANGUAGES[li].display, BENCH_PASSES,
+               g_spread_sum[li] / (double)g_spread_n[li] * 100.0,
+               g_spread_worst[li] * 100.0, g_spread_n[li]);
+        if( g_reports_settle[li] ) printf(", %d unsettled", g_unsettled[li]);
+        printf(".\n");
+        any_unsettled |= g_unsettled[li] > 0;
+    }
+    /* Advisory, unlike --max-spread: the count also catches the server's own
+       helpers compiling during a kept pass, so failing on it would fail clean runs. */
+    if( any_unsettled )
+        printf("unsettled: the kept pass compiled code while timed, or its warm-up stopped at"
+               " the cap; re-run those rows.\n");
+
+    /* Only cref gates --max-spread: the Java arm exceeds it at any --iters a
+       local regtest.py perftest can afford. */
     int too_noisy = 0;
-    if( g_spread_n > 0 ) {
-        double mean = g_spread_sum / (double)g_spread_n;
-        printf("C-ref spread over %d passes: mean %.0f%%, worst %.0f%% (%d rows).\n",
-               BENCH_PASSES, mean * 100.0, g_spread_worst * 100.0, g_spread_n);
-        if( max_spread > 0.0 && mean > max_spread ) {
+    if( max_spread > 0.0 && g_spread_n[0] > 0 ) {
+        double ref_mean = g_spread_sum[0] / (double)g_spread_n[0];
+        if( ref_mean > max_spread ) {
             fprintf(stderr,
                     "ta_bench: mean C-ref spread %.0f%% exceeds --max-spread=%.0f%% — "
                     "treat the ratios above as unresolved.\n",
-                    mean * 100.0, max_spread * 100.0);
+                    ref_mean * 100.0, max_spread * 100.0);
             too_noisy = 1;
         }
-    } else if( !LANGUAGES[0].active ) {
-        printf("No C-ref column: the ratio colours above are uncalibrated "
-               "(add cref to --language).\n");
     }
+    if( g_spread_n[0] == 0 )
+        printf("No C-ref timings: nothing above is coloured%s.\n",
+               lang_matches(lang_filter, LANGUAGES[0].name) ? "" : " (add cref to --language)");
 
     /* Cleanup */
     for( unsigned int li = 0; li < NUM_LANGUAGES; li++ )
         if( LANGUAGES[li].active )
             codegen_pipe_close(&LANGUAGES[li].cp);
     free(reqBuf); free(respBuf);
-    free(g_open); free(g_high); free(g_low); free(g_close); free(g_volume); free(g_oi);
+    free(g_open); free(g_high); free(g_low); free(g_close); free(g_volume); free(g_oi); free(g_periods);
     TA_Shutdown();
     return too_noisy ? 1 : 0;
 }

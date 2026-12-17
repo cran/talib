@@ -63,9 +63,11 @@
  *                literal cap lets the streaming rescan-window machinery bound it,
  *                and a separate counter j keeps it distinct from the DC-phase
  *                circular-buffer loop (which still uses i).
+ *  100726 MF,CC  #492. The Auto rule sized on when the flags of two starts
+ *                stop disagreeing.
  */
 
-TA_LIB_API int TA_HT_TRENDMODE_Lookback( void )
+TA_NOINLINE TA_LIB_API int TA_HT_TRENDMODE_Lookback( void )
 {
    /* 31 input are skip
     * +32 output are skip to account for misc lookback
@@ -74,8 +76,18 @@ TA_LIB_API int TA_HT_TRENDMODE_Lookback( void )
     *
     * 31 is for being compatible with Tradestation.
     * See mama_lookback for an explanation of the "32".
+    *
+    * The flag of two starts is equal or not, at either level: the Auto count
+    * buys a rarer late disagreement.
     */
-   return 63 + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_HT_TRENDMODE,Ht_trendmode);
+   return 63 + TA_GLOBALS_UNSTABLE(TA_FUNC_UNST_HT_TRENDMODE,Ht_trendmode,120 + 20 * 4,120 + 20 * 8);
+}
+
+TA_LIB_API int TA_HT_TRENDMODE_DisplayShift( int outputIdx )
+{
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_FMA_MULTIVERSION
@@ -169,9 +181,9 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
    double sine;
    double leadSine;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inReal )
@@ -214,7 +226,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
    /* Identify the minimum number of price bar needed
     * to calculate at least one output.
     */
-   lookbackTotal = 63 + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_HT_TRENDMODE,Ht_trendmode);
+   lookbackTotal = TA_HT_TRENDMODE_Lookback();
    /* Move up the start index if there is not
     * enough initial data.
     */
@@ -358,7 +370,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
       {
          /* Do the Hilbert Transforms for even price bar */
          hilbertTempReal = a * smoothedValue;
-         detrender = 0 - detrender_Even[hilbertIdx];
+         detrender = -detrender_Even[hilbertIdx];
          detrender_Even[hilbertIdx] = hilbertTempReal;
          detrender += hilbertTempReal;
          detrender -= prev_detrender_Even;
@@ -367,7 +379,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
          prev_detrender_input_Even = smoothedValue;
          detrender *= adjustedPrevPeriod;
          hilbertTempReal = a * detrender;
-         Q1 = 0 - Q1_Even[hilbertIdx];
+         Q1 = -Q1_Even[hilbertIdx];
          Q1_Even[hilbertIdx] = hilbertTempReal;
          Q1 += hilbertTempReal;
          Q1 -= prev_Q1_Even;
@@ -376,7 +388,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
          prev_Q1_input_Even = detrender;
          Q1 *= adjustedPrevPeriod;
          hilbertTempReal = a * I1ForEvenPrev3;
-         jI = 0 - jI_Even[hilbertIdx];
+         jI = -jI_Even[hilbertIdx];
          jI_Even[hilbertIdx] = hilbertTempReal;
          jI += hilbertTempReal;
          jI -= prev_jI_Even;
@@ -385,7 +397,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
          prev_jI_input_Even = I1ForEvenPrev3;
          jI *= adjustedPrevPeriod;
          hilbertTempReal = a * Q1;
-         jQ = 0 - jQ_Even[hilbertIdx];
+         jQ = -jQ_Even[hilbertIdx];
          jQ_Even[hilbertIdx] = hilbertTempReal;
          jQ += hilbertTempReal;
          jQ -= prev_jQ_Even;
@@ -411,7 +423,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
       {
          /* Do the Hilbert Transforms for odd price bar */
          hilbertTempReal = a * smoothedValue;
-         detrender = 0 - detrender_Odd[hilbertIdx];
+         detrender = -detrender_Odd[hilbertIdx];
          detrender_Odd[hilbertIdx] = hilbertTempReal;
          detrender += hilbertTempReal;
          detrender -= prev_detrender_Odd;
@@ -420,7 +432,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
          prev_detrender_input_Odd = smoothedValue;
          detrender *= adjustedPrevPeriod;
          hilbertTempReal = a * detrender;
-         Q1 = 0 - Q1_Odd[hilbertIdx];
+         Q1 = -Q1_Odd[hilbertIdx];
          Q1_Odd[hilbertIdx] = hilbertTempReal;
          Q1 += hilbertTempReal;
          Q1 -= prev_Q1_Odd;
@@ -429,7 +441,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
          prev_Q1_input_Odd = detrender;
          Q1 *= adjustedPrevPeriod;
          hilbertTempReal = a * I1ForOddPrev3;
-         jI = 0 - jI_Odd[hilbertIdx];
+         jI = -jI_Odd[hilbertIdx];
          jI_Odd[hilbertIdx] = hilbertTempReal;
          jI += hilbertTempReal;
          jI -= prev_jI_Odd;
@@ -438,7 +450,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
          prev_jI_input_Odd = I1ForOddPrev3;
          jI *= adjustedPrevPeriod;
          hilbertTempReal = a * Q1;
-         jQ = 0 - jQ_Odd[hilbertIdx];
+         jQ = -jQ_Odd[hilbertIdx];
          jQ_Odd[hilbertIdx] = hilbertTempReal;
          jQ += hilbertTempReal;
          jQ -= prev_jQ_Odd;
@@ -489,7 +501,14 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
       /* Compute Dominant Cycle Phase */
       prevDCPhase = DCPhase;
       DCPeriod = smoothPeriod + 0.5;
-      DCPeriodInt = (int)DCPeriod;
+      /* A NaN period has no int value, and C leaves converting one undefined. */
+      if( DCPeriod >= 0.0 )
+      {
+         DCPeriodInt = (int)DCPeriod;
+      } else 
+      {
+         DCPeriodInt = 0;
+      }
       realPart = 0.0;
       imagPart = 0.0;
       /* idx is used to iterate for up to 50 of the last
@@ -541,7 +560,14 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
       leadSine = sin((DCPhase + 45) * deg2Rad);
       /* Compute Trendline */
       DCPeriod = smoothPeriod + 0.5;
-      DCPeriodInt = (int)DCPeriod;
+      /* A NaN period has no int value, and C leaves converting one undefined. */
+      if( DCPeriod >= 0.0 )
+      {
+         DCPeriodInt = (int)DCPeriod;
+      } else 
+      {
+         DCPeriodInt = 0;
+      }
       /* Average the RAW price over the dominant cycle period.
        * Unlike the DC-phase loop above (which reads the smoothPrice
        * circular buffer), the iTrend average reads the raw price,
@@ -574,7 +600,7 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE( int    startIdx,
       /* Compute the trend Mode , and assume trend by default */
       trend = 1;
       /* Measure days in trend from last crossing of the SineWave Indicator lines */
-      if( sine > leadSine && prevSine <= prevLeadSine || sine < leadSine && prevSine >= prevLeadSine )
+      if( (sine > leadSine && prevSine <= prevLeadSine) || (sine < leadSine && prevSine >= prevLeadSine) )
       {
          daysInTrend = 0;
          trend = 0;
@@ -698,9 +724,9 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
    double sine;
    double leadSine;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inReal )
@@ -729,7 +755,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
    rad2Deg = 45.0 / tempReal;
    deg2Rad = 1.0 / rad2Deg;
    constDeg2RadBy360 = tempReal * 8.0;
-   lookbackTotal = 63 + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_HT_TRENDMODE,Ht_trendmode);
+   lookbackTotal = TA_HT_TRENDMODE_Lookback();
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -839,7 +865,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
       if( today % 2 == 0 )
       {
          hilbertTempReal = a * smoothedValue;
-         detrender = 0 - detrender_Even[hilbertIdx];
+         detrender = -detrender_Even[hilbertIdx];
          detrender_Even[hilbertIdx] = hilbertTempReal;
          detrender += hilbertTempReal;
          detrender -= prev_detrender_Even;
@@ -848,7 +874,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
          prev_detrender_input_Even = smoothedValue;
          detrender *= adjustedPrevPeriod;
          hilbertTempReal = a * detrender;
-         Q1 = 0 - Q1_Even[hilbertIdx];
+         Q1 = -Q1_Even[hilbertIdx];
          Q1_Even[hilbertIdx] = hilbertTempReal;
          Q1 += hilbertTempReal;
          Q1 -= prev_Q1_Even;
@@ -857,7 +883,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
          prev_Q1_input_Even = detrender;
          Q1 *= adjustedPrevPeriod;
          hilbertTempReal = a * I1ForEvenPrev3;
-         jI = 0 - jI_Even[hilbertIdx];
+         jI = -jI_Even[hilbertIdx];
          jI_Even[hilbertIdx] = hilbertTempReal;
          jI += hilbertTempReal;
          jI -= prev_jI_Even;
@@ -866,7 +892,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
          prev_jI_input_Even = I1ForEvenPrev3;
          jI *= adjustedPrevPeriod;
          hilbertTempReal = a * Q1;
-         jQ = 0 - jQ_Even[hilbertIdx];
+         jQ = -jQ_Even[hilbertIdx];
          jQ_Even[hilbertIdx] = hilbertTempReal;
          jQ += hilbertTempReal;
          jQ -= prev_jQ_Even;
@@ -885,7 +911,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
       } else 
       {
          hilbertTempReal = a * smoothedValue;
-         detrender = 0 - detrender_Odd[hilbertIdx];
+         detrender = -detrender_Odd[hilbertIdx];
          detrender_Odd[hilbertIdx] = hilbertTempReal;
          detrender += hilbertTempReal;
          detrender -= prev_detrender_Odd;
@@ -894,7 +920,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
          prev_detrender_input_Odd = smoothedValue;
          detrender *= adjustedPrevPeriod;
          hilbertTempReal = a * detrender;
-         Q1 = 0 - Q1_Odd[hilbertIdx];
+         Q1 = -Q1_Odd[hilbertIdx];
          Q1_Odd[hilbertIdx] = hilbertTempReal;
          Q1 += hilbertTempReal;
          Q1 -= prev_Q1_Odd;
@@ -903,7 +929,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
          prev_Q1_input_Odd = detrender;
          Q1 *= adjustedPrevPeriod;
          hilbertTempReal = a * I1ForOddPrev3;
-         jI = 0 - jI_Odd[hilbertIdx];
+         jI = -jI_Odd[hilbertIdx];
          jI_Odd[hilbertIdx] = hilbertTempReal;
          jI += hilbertTempReal;
          jI -= prev_jI_Odd;
@@ -912,7 +938,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
          prev_jI_input_Odd = I1ForOddPrev3;
          jI *= adjustedPrevPeriod;
          hilbertTempReal = a * Q1;
-         jQ = 0 - jQ_Odd[hilbertIdx];
+         jQ = -jQ_Odd[hilbertIdx];
          jQ_Odd[hilbertIdx] = hilbertTempReal;
          jQ += hilbertTempReal;
          jQ -= prev_jQ_Odd;
@@ -955,7 +981,13 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
       smoothPeriod = fma(0.67, smoothPeriod, 0.33 * period);
       prevDCPhase = DCPhase;
       DCPeriod = smoothPeriod + 0.5;
-      DCPeriodInt = (int)DCPeriod;
+      if( DCPeriod >= 0.0 )
+      {
+         DCPeriodInt = (int)DCPeriod;
+      } else 
+      {
+         DCPeriodInt = 0;
+      }
       realPart = 0.0;
       imagPart = 0.0;
       idx = smoothPrice_Idx;
@@ -1002,7 +1034,13 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
       sine = sin(DCPhase * deg2Rad);
       leadSine = sin((DCPhase + 45) * deg2Rad);
       DCPeriod = smoothPeriod + 0.5;
-      DCPeriodInt = (int)DCPeriod;
+      if( DCPeriod >= 0.0 )
+      {
+         DCPeriodInt = (int)DCPeriod;
+      } else 
+      {
+         DCPeriodInt = 0;
+      }
       tempReal = 0.0;
       for( j = 0; j < 50; j += 1 )
       {
@@ -1020,7 +1058,7 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
       iTrend2 = iTrend1;
       iTrend1 = tempReal;
       trend = 1;
-      if( sine > leadSine && prevSine <= prevLeadSine || sine < leadSine && prevSine >= prevLeadSine )
+      if( (sine > leadSine && prevSine <= prevLeadSine) || (sine < leadSine && prevSine >= prevLeadSine) )
       {
          daysInTrend = 0;
          trend = 0;
@@ -1055,10 +1093,11 @@ TA_RetCode TA_S_HT_TRENDMODE( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_HT_TRENDMODE_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_HT_TRENDMODE_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_HT_TRENDMODE_Value). */
+   int cur_outInteger;
    double period;
    double periodWMASum;
    double periodWMASub;
@@ -1066,6 +1105,7 @@ struct TA_HT_TRENDMODE_Stream {
    double iTrend1;
    double iTrend2;
    double iTrend3;
+   double pad_0;
    double a;
    double b;
    int hilbertIdx;
@@ -1101,9 +1141,11 @@ struct TA_HT_TRENDMODE_Stream {
    double I1ForOddPrev3;
    double I1ForEvenPrev2;
    double I1ForEvenPrev3;
+   double pad_1;
    double rad2Deg;
    double deg2Rad;
    double constDeg2RadBy360;
+   double pad_2;
    double smoothPeriod;
    double DCPhase;
    int daysInTrend;
@@ -1115,14 +1157,11 @@ struct TA_HT_TRENDMODE_Stream {
    int ringPos_trailingWMAIdx;
    int ringCap_trailingWMAIdx;
    double *ring_trailingWMAIdx_inReal;
-   double *ringMirror_trailingWMAIdx_inReal;
    int winPos_j;
    int winCap_j;
    double *win_j_inReal;
-   double *winMirror_j_inReal;
    int cbSize_smoothPrice;
    double *cb_smoothPrice;
-   double *cbMirror_smoothPrice;
 };
 
 /* Private function, not in public API. */
@@ -1130,16 +1169,13 @@ static void TA_HT_TRENDMODE_ReleaseImpl( struct TA_HT_TRENDMODE_Stream *sp )
 {
    if( !sp ) return;
    if( sp->ring_trailingWMAIdx_inReal ) TA_Free( sp->ring_trailingWMAIdx_inReal );
-   if( sp->ringMirror_trailingWMAIdx_inReal ) TA_Free( sp->ringMirror_trailingWMAIdx_inReal );
    if( sp->win_j_inReal ) TA_Free( sp->win_j_inReal );
-   if( sp->winMirror_j_inReal ) TA_Free( sp->winMirror_j_inReal );
    if( sp->cb_smoothPrice ) TA_Free( sp->cb_smoothPrice );
-   if( sp->cbMirror_smoothPrice ) TA_Free( sp->cbMirror_smoothPrice );
    TA_Free( sp );
 }
 
 /* Private function, not in public API. */
-static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double inReal, int *outInteger )
+static TA_FMA_STEP_INLINE void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double inReal, int *outInteger )
 {
    int i;
    int j;
@@ -1165,11 +1201,9 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
    double trendline;
    double prevSine;
    double prevLeadSine;
+   int ringPosL_trailingWMAIdx;
+   int ringCapL_trailingWMAIdx;
 
-   if( sp->ringCap_trailingWMAIdx == 0 )
-   {
-      sp->ring_trailingWMAIdx_inReal[0] = inReal;
-   }
    sp->win_j_inReal[sp->winPos_j] = inReal;
    adjustedPrevPeriod = fma(0.075, sp->period, 0.54);
    todayValue = inReal;
@@ -1187,7 +1221,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
    {
       /* Do the Hilbert Transforms for even price bar */
       hilbertTempReal = sp->a * smoothedValue;
-      detrender = 0 - sp->detrender_Even[sp->hilbertIdx];
+      detrender = -sp->detrender_Even[sp->hilbertIdx];
       sp->detrender_Even[sp->hilbertIdx] = hilbertTempReal;
       detrender += hilbertTempReal;
       detrender -= sp->prev_detrender_Even;
@@ -1196,7 +1230,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
       sp->prev_detrender_input_Even = smoothedValue;
       detrender *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * detrender;
-      Q1 = 0 - sp->Q1_Even[sp->hilbertIdx];
+      Q1 = -sp->Q1_Even[sp->hilbertIdx];
       sp->Q1_Even[sp->hilbertIdx] = hilbertTempReal;
       Q1 += hilbertTempReal;
       Q1 -= sp->prev_Q1_Even;
@@ -1205,7 +1239,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
       sp->prev_Q1_input_Even = detrender;
       Q1 *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * sp->I1ForEvenPrev3;
-      jI = 0 - sp->jI_Even[sp->hilbertIdx];
+      jI = -sp->jI_Even[sp->hilbertIdx];
       sp->jI_Even[sp->hilbertIdx] = hilbertTempReal;
       jI += hilbertTempReal;
       jI -= sp->prev_jI_Even;
@@ -1214,7 +1248,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
       sp->prev_jI_input_Even = sp->I1ForEvenPrev3;
       jI *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * Q1;
-      jQ = 0 - sp->jQ_Even[sp->hilbertIdx];
+      jQ = -sp->jQ_Even[sp->hilbertIdx];
       sp->jQ_Even[sp->hilbertIdx] = hilbertTempReal;
       jQ += hilbertTempReal;
       jQ -= sp->prev_jQ_Even;
@@ -1240,7 +1274,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
    {
       /* Do the Hilbert Transforms for odd price bar */
       hilbertTempReal = sp->a * smoothedValue;
-      detrender = 0 - sp->detrender_Odd[sp->hilbertIdx];
+      detrender = -sp->detrender_Odd[sp->hilbertIdx];
       sp->detrender_Odd[sp->hilbertIdx] = hilbertTempReal;
       detrender += hilbertTempReal;
       detrender -= sp->prev_detrender_Odd;
@@ -1249,7 +1283,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
       sp->prev_detrender_input_Odd = smoothedValue;
       detrender *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * detrender;
-      Q1 = 0 - sp->Q1_Odd[sp->hilbertIdx];
+      Q1 = -sp->Q1_Odd[sp->hilbertIdx];
       sp->Q1_Odd[sp->hilbertIdx] = hilbertTempReal;
       Q1 += hilbertTempReal;
       Q1 -= sp->prev_Q1_Odd;
@@ -1258,7 +1292,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
       sp->prev_Q1_input_Odd = detrender;
       Q1 *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * sp->I1ForOddPrev3;
-      jI = 0 - sp->jI_Odd[sp->hilbertIdx];
+      jI = -sp->jI_Odd[sp->hilbertIdx];
       sp->jI_Odd[sp->hilbertIdx] = hilbertTempReal;
       jI += hilbertTempReal;
       jI -= sp->prev_jI_Odd;
@@ -1267,7 +1301,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
       sp->prev_jI_input_Odd = sp->I1ForOddPrev3;
       jI *= adjustedPrevPeriod;
       hilbertTempReal = sp->a * Q1;
-      jQ = 0 - sp->jQ_Odd[sp->hilbertIdx];
+      jQ = -sp->jQ_Odd[sp->hilbertIdx];
       sp->jQ_Odd[sp->hilbertIdx] = hilbertTempReal;
       jQ += hilbertTempReal;
       jQ -= sp->prev_jQ_Odd;
@@ -1318,7 +1352,14 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
    /* Compute Dominant Cycle Phase */
    prevDCPhase = sp->DCPhase;
    DCPeriod = sp->smoothPeriod + 0.5;
-   DCPeriodInt = (int)DCPeriod;
+   /* A NaN period has no int value, and C leaves converting one undefined. */
+   if( DCPeriod >= 0.0 )
+   {
+      DCPeriodInt = (int)DCPeriod;
+   } else 
+   {
+      DCPeriodInt = 0;
+   }
    realPart = 0.0;
    imagPart = 0.0;
    /* idx is used to iterate for up to 50 of the last
@@ -1370,7 +1411,14 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
    sp->leadSine = sin((sp->DCPhase + 45) * sp->deg2Rad);
    /* Compute Trendline */
    DCPeriod = sp->smoothPeriod + 0.5;
-   DCPeriodInt = (int)DCPeriod;
+   /* A NaN period has no int value, and C leaves converting one undefined. */
+   if( DCPeriod >= 0.0 )
+   {
+      DCPeriodInt = (int)DCPeriod;
+   } else 
+   {
+      DCPeriodInt = 0;
+   }
    /* Average the RAW price over the dominant cycle period.
     * Unlike the DC-phase loop above (which reads the smoothPrice
     * circular buffer), the iTrend average reads the raw price,
@@ -1403,7 +1451,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
    /* Compute the trend Mode , and assume trend by default */
    trend = 1;
    /* Measure days in trend from last crossing of the SineWave Indicator lines */
-   if( sp->sine > sp->leadSine && prevSine <= prevLeadSine || sp->sine < sp->leadSine && prevSine >= prevLeadSine )
+   if( (sp->sine > sp->leadSine && prevSine <= prevLeadSine) || (sp->sine < sp->leadSine && prevSine >= prevLeadSine) )
    {
       sp->daysInTrend = 0;
       trend = 0;
@@ -1430,12 +1478,16 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
    {
       sp->smoothPrice_Idx = 0;
    }
-   sp->ring_trailingWMAIdx_inReal[sp->ringPos_trailingWMAIdx] = inReal;
-   sp->ringPos_trailingWMAIdx = sp->ringPos_trailingWMAIdx + 1;
-   if( sp->ringPos_trailingWMAIdx >= sp->ringCap_trailingWMAIdx )
+   sp->cur_outInteger = *outInteger;
+   ringCapL_trailingWMAIdx = sp->ringCap_trailingWMAIdx;
+   ringPosL_trailingWMAIdx = sp->ringPos_trailingWMAIdx;
+   sp->ring_trailingWMAIdx_inReal[ringPosL_trailingWMAIdx] = inReal;
+   ringPosL_trailingWMAIdx = ringPosL_trailingWMAIdx + 1;
+   if( ringPosL_trailingWMAIdx >= ringCapL_trailingWMAIdx )
    {
-      sp->ringPos_trailingWMAIdx = 0;
+      ringPosL_trailingWMAIdx = 0;
    }
+   sp->ringPos_trailingWMAIdx = ringPosL_trailingWMAIdx;
    sp->winPos_j = sp->winPos_j + 1;
    if( sp->winPos_j >= sp->winCap_j )
    {
@@ -1444,7 +1496,7 @@ static void TA_HT_TRENDMODE_StepImpl( struct TA_HT_TRENDMODE_Stream *sp, double 
    sp->streamParity = 1 - sp->streamParity;
 }
 
-static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
 {
    struct TA_HT_TRENDMODE_Stream *sp;
    double local_smoothPrice[50];
@@ -1452,15 +1504,12 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
    int smoothPrice_Idx;
    int maxIdx_smoothPrice;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outInteger ) return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -1468,9 +1517,6 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int outIdx;
@@ -1582,7 +1628,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
       /* Identify the minimum number of price bar needed
        * to calculate at least one output.
        */
-      lookbackTotal = 63 + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_HT_TRENDMODE,Ht_trendmode);
+      lookbackTotal = TA_HT_TRENDMODE_Lookback();
       /* Move up the start index if there is not
        * enough initial data.
        */
@@ -1726,7 +1772,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
          {
             /* Do the Hilbert Transforms for even price bar */
             hilbertTempReal = a * smoothedValue;
-            detrender = 0 - detrender_Even[hilbertIdx];
+            detrender = -detrender_Even[hilbertIdx];
             detrender_Even[hilbertIdx] = hilbertTempReal;
             detrender += hilbertTempReal;
             detrender -= prev_detrender_Even;
@@ -1735,7 +1781,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
             prev_detrender_input_Even = smoothedValue;
             detrender *= adjustedPrevPeriod;
             hilbertTempReal = a * detrender;
-            Q1 = 0 - Q1_Even[hilbertIdx];
+            Q1 = -Q1_Even[hilbertIdx];
             Q1_Even[hilbertIdx] = hilbertTempReal;
             Q1 += hilbertTempReal;
             Q1 -= prev_Q1_Even;
@@ -1744,7 +1790,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
             prev_Q1_input_Even = detrender;
             Q1 *= adjustedPrevPeriod;
             hilbertTempReal = a * I1ForEvenPrev3;
-            jI = 0 - jI_Even[hilbertIdx];
+            jI = -jI_Even[hilbertIdx];
             jI_Even[hilbertIdx] = hilbertTempReal;
             jI += hilbertTempReal;
             jI -= prev_jI_Even;
@@ -1753,7 +1799,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
             prev_jI_input_Even = I1ForEvenPrev3;
             jI *= adjustedPrevPeriod;
             hilbertTempReal = a * Q1;
-            jQ = 0 - jQ_Even[hilbertIdx];
+            jQ = -jQ_Even[hilbertIdx];
             jQ_Even[hilbertIdx] = hilbertTempReal;
             jQ += hilbertTempReal;
             jQ -= prev_jQ_Even;
@@ -1779,7 +1825,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
          {
             /* Do the Hilbert Transforms for odd price bar */
             hilbertTempReal = a * smoothedValue;
-            detrender = 0 - detrender_Odd[hilbertIdx];
+            detrender = -detrender_Odd[hilbertIdx];
             detrender_Odd[hilbertIdx] = hilbertTempReal;
             detrender += hilbertTempReal;
             detrender -= prev_detrender_Odd;
@@ -1788,7 +1834,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
             prev_detrender_input_Odd = smoothedValue;
             detrender *= adjustedPrevPeriod;
             hilbertTempReal = a * detrender;
-            Q1 = 0 - Q1_Odd[hilbertIdx];
+            Q1 = -Q1_Odd[hilbertIdx];
             Q1_Odd[hilbertIdx] = hilbertTempReal;
             Q1 += hilbertTempReal;
             Q1 -= prev_Q1_Odd;
@@ -1797,7 +1843,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
             prev_Q1_input_Odd = detrender;
             Q1 *= adjustedPrevPeriod;
             hilbertTempReal = a * I1ForOddPrev3;
-            jI = 0 - jI_Odd[hilbertIdx];
+            jI = -jI_Odd[hilbertIdx];
             jI_Odd[hilbertIdx] = hilbertTempReal;
             jI += hilbertTempReal;
             jI -= prev_jI_Odd;
@@ -1806,7 +1852,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
             prev_jI_input_Odd = I1ForOddPrev3;
             jI *= adjustedPrevPeriod;
             hilbertTempReal = a * Q1;
-            jQ = 0 - jQ_Odd[hilbertIdx];
+            jQ = -jQ_Odd[hilbertIdx];
             jQ_Odd[hilbertIdx] = hilbertTempReal;
             jQ += hilbertTempReal;
             jQ -= prev_jQ_Odd;
@@ -1857,7 +1903,14 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
          /* Compute Dominant Cycle Phase */
          prevDCPhase = DCPhase;
          DCPeriod = smoothPeriod + 0.5;
-         DCPeriodInt = (int)DCPeriod;
+         /* A NaN period has no int value, and C leaves converting one undefined. */
+         if( DCPeriod >= 0.0 )
+         {
+            DCPeriodInt = (int)DCPeriod;
+         } else 
+         {
+            DCPeriodInt = 0;
+         }
          realPart = 0.0;
          imagPart = 0.0;
          /* idx is used to iterate for up to 50 of the last
@@ -1909,7 +1962,14 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
          leadSine = sin((DCPhase + 45) * deg2Rad);
          /* Compute Trendline */
          DCPeriod = smoothPeriod + 0.5;
-         DCPeriodInt = (int)DCPeriod;
+         /* A NaN period has no int value, and C leaves converting one undefined. */
+         if( DCPeriod >= 0.0 )
+         {
+            DCPeriodInt = (int)DCPeriod;
+         } else 
+         {
+            DCPeriodInt = 0;
+         }
          /* Average the RAW price over the dominant cycle period.
           * Unlike the DC-phase loop above (which reads the smoothPrice
           * circular buffer), the iTrend average reads the raw price,
@@ -1942,7 +2002,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
          /* Compute the trend Mode , and assume trend by default */
          trend = 1;
          /* Measure days in trend from last crossing of the SineWave Indicator lines */
-         if( sine > leadSine && prevSine <= prevLeadSine || sine < leadSine && prevSine >= prevLeadSine )
+         if( (sine > leadSine && prevSine <= prevLeadSine) || (sine < leadSine && prevSine >= prevLeadSine) )
          {
             daysInTrend = 0;
             trend = 0;
@@ -1975,7 +2035,7 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
 
       /* Capture the live batch state into the handle. */
       sp = (struct TA_HT_TRENDMODE_Stream *)TA_Malloc( sizeof(*sp) );
-      if( !sp ) { if( smoothPrice != &local_smoothPrice[0] ) TA_Free( smoothPrice ); return TA_ALLOC_ERR; }
+      if( !sp ) { return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
       sp->period = period;
       sp->periodWMASum = periodWMASum;
@@ -2031,12 +2091,10 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
       sp->maxIdx_smoothPrice = maxIdx_smoothPrice;
       sp->streamParity = historyLen % 2;
       sp->ringCap_trailingWMAIdx = (int)(today - trailingWMAIdx);
-      if( sp->ringCap_trailingWMAIdx < 0 || sp->ringCap_trailingWMAIdx > historyLen ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(334); }
+      if( sp->ringCap_trailingWMAIdx < 1 || sp->ringCap_trailingWMAIdx > historyLen ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(334); }
       { size_t allocN = (size_t)(sp->ringCap_trailingWMAIdx > 0 ? sp->ringCap_trailingWMAIdx : 1);
         sp->ring_trailingWMAIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingWMAIdx_inReal ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingWMAIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingWMAIdx_inReal ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingWMAIdx_inReal, inReal + (historyLen - sp->ringCap_trailingWMAIdx), sizeof(double) * (size_t)sp->ringCap_trailingWMAIdx );
       }
       sp->ringPos_trailingWMAIdx = 0;
@@ -2044,27 +2102,32 @@ static TA_RetCode TA_HT_TRENDMODE_OpenImpl( struct TA_HT_TRENDMODE_Stream **stre
       if( sp->winCap_j < 1 || sp->winCap_j > historyLen ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(335); }
       sp->win_j_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_j );
       if( !sp->win_j_inReal ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_j_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_j );
-      if( !sp->winMirror_j_inReal ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->win_j_inReal, inReal + (historyLen - sp->winCap_j), sizeof(double) * (size_t)sp->winCap_j );
       sp->winPos_j = 0;
       sp->cbSize_smoothPrice = maxIdx_smoothPrice + 1;
-      if( sp->cbSize_smoothPrice < 1 || sp->cbSize_smoothPrice > historyLen + 1 ) { if( smoothPrice != &local_smoothPrice[0] ) TA_Free( smoothPrice ); TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(336); }
+      if( sp->cbSize_smoothPrice < 1 || sp->cbSize_smoothPrice > historyLen + 1 ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(336); }
       sp->cb_smoothPrice = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_smoothPrice );
-      if( !sp->cb_smoothPrice ) { if( smoothPrice != &local_smoothPrice[0] ) TA_Free( smoothPrice ); TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->cbMirror_smoothPrice = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_smoothPrice );
-      if( !sp->cbMirror_smoothPrice ) { if( smoothPrice != &local_smoothPrice[0] ) TA_Free( smoothPrice ); TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+      if( !sp->cb_smoothPrice ) { TA_HT_TRENDMODE_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->cb_smoothPrice, smoothPrice, sizeof(double) * (size_t)sp->cbSize_smoothPrice );
-      if( smoothPrice != &local_smoothPrice[0] ) TA_Free( smoothPrice ); 
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_HT_TRENDMODE_OpenInternal( struct TA_HT_TRENDMODE_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outInteger )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_HT_TRENDMODE_OpenImplFma( struct TA_HT_TRENDMODE_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+{
+   return TA_HT_TRENDMODE_OpenImpl( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outInteger, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_HT_TRENDMODE_OpenImplPlain( struct TA_HT_TRENDMODE_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+{
+   return TA_HT_TRENDMODE_OpenImpl( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outInteger, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_HT_TRENDMODE_OpenSinkFma( struct TA_HT_TRENDMODE_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outInteger )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -2078,22 +2141,35 @@ TA_RetCode TA_HT_TRENDMODE_OpenInternal( struct TA_HT_TRENDMODE_Stream **stream,
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_HT_TRENDMODE_OpenInternal( struct TA_HT_TRENDMODE_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outInteger )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   int sink_outInteger = 0;
+   retCode = TA_FMA_AVAILABLE ? TA_HT_TRENDMODE_OpenImplFma( stream, inReal, startIdx, historyLen, &dummyBegIdx, &dummyNBElement, &sink_outInteger, 0 ) : TA_HT_TRENDMODE_OpenImplPlain( stream, inReal, startIdx, historyLen, &dummyBegIdx, &dummyNBElement, &sink_outInteger, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outInteger = sink_outInteger;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_HT_TRENDMODE_Open( TA_HT_TRENDMODE_Stream **stream, const double inReal[], int historyLen, int *outInteger )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outInteger ) return TA_BAD_PARAM;
-   return TA_HT_TRENDMODE_OpenInternal( stream, inReal, 0, historyLen, outInteger );
+   return TA_FMA_AVAILABLE ? TA_HT_TRENDMODE_OpenSinkFma( stream, inReal, 0, historyLen, outInteger ) : TA_HT_TRENDMODE_OpenInternal( stream, inReal, 0, historyLen, outInteger );
 }
 
 TA_LIB_API TA_RetCode TA_HT_TRENDMODE_OpenAndFill( TA_HT_TRENDMODE_Stream **stream, const double inReal[], int historyLen, int *outBegIdx, int *outNBElement, int outInteger[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outInteger ) return TA_BAD_PARAM;
    if( (const void *)outInteger == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_HT_TRENDMODE_OpenAndFillInternal( stream, inReal, 0, historyLen, outBegIdx, outNBElement, outInteger );
@@ -2102,54 +2178,461 @@ TA_LIB_API TA_RetCode TA_HT_TRENDMODE_OpenAndFill( TA_HT_TRENDMODE_Stream **stre
 /* Private function, not in public API. */
 TA_RetCode TA_HT_TRENDMODE_OpenAndFillInternal( struct TA_HT_TRENDMODE_Stream **stream, const double inReal[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[] )
 {
-   return TA_HT_TRENDMODE_OpenImpl( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outInteger, 1 );
+   return TA_FMA_AVAILABLE ? TA_HT_TRENDMODE_OpenImplFma( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outInteger, 1 ) : TA_HT_TRENDMODE_OpenImplPlain( stream, inReal, startIdx, historyLen, outBegIdx, outNBElement, outInteger, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_HT_TRENDMODE_Update( TA_HT_TRENDMODE_Stream *stream, double inReal, int *outInteger )
 {
-   if( !stream || !outInteger ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outInteger ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_HT_TRENDMODE_StepImpl( stream, inReal, outInteger );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_HT_TRENDMODE_Peek( const TA_HT_TRENDMODE_Stream *stream, double inReal, int *outInteger )
 {
-   struct TA_HT_TRENDMODE_Stream scratch;
+   const struct TA_HT_TRENDMODE_Stream *sp = stream;
+   int i;
+   int j;
+   double tempReal;
+   double tempReal2;
+   double adjustedPrevPeriod;
+   double smoothedValue;
+   double hilbertTempReal;
+   double detrender;
+   double Q1;
+   double jI;
+   double jQ;
+   double Q2;
+   double I2;
+   double todayValue;
+   int idx;
+   int DCPeriodInt;
+   double DCPeriod;
+   double imagPart;
+   double realPart;
+   int trend;
+   double prevDCPhase;
+   double trendline;
+   double prevSine;
+   double prevLeadSine;
+   double DCPhase;
+   double I1ForEvenPrev2;
+   double I1ForEvenPrev3;
+   double I1ForOddPrev2;
+   double I1ForOddPrev3;
+   double Im;
+   double Re;
+   int daysInTrend;
+   int hilbertIdx;
+   double iTrend1;
+   double iTrend2;
+   double iTrend3;
+   double leadSine;
+   double period;
+   double periodWMASub;
+   double periodWMASum;
+   double prevI2;
+   double prevQ2;
+   double prev_Q1_Even;
+   double prev_Q1_Odd;
+   double prev_Q1_input_Even;
+   double prev_Q1_input_Odd;
+   double prev_detrender_Even;
+   double prev_detrender_Odd;
+   double prev_detrender_input_Even;
+   double prev_detrender_input_Odd;
+   double prev_jI_Even;
+   double prev_jI_Odd;
+   double prev_jI_input_Even;
+   double prev_jI_input_Odd;
+   double prev_jQ_Even;
+   double prev_jQ_Odd;
+   double prev_jQ_input_Even;
+   double prev_jQ_input_Odd;
+   double sine;
+   double smoothPeriod;
+   double trailingWMAValue;
+   double *cb_smoothPrice;
+   double *ring_trailingWMAIdx_inReal;
+   double *win_j_inReal;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
+   int pkSlot1 = -1;
+   double pkVal1 = 0.0;
 
    if( !stream || !outInteger ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.ring_trailingWMAIdx_inReal = stream->ringMirror_trailingWMAIdx_inReal;
-   memcpy( scratch.ring_trailingWMAIdx_inReal, stream->ring_trailingWMAIdx_inReal, sizeof(double) * (size_t)(stream->ringCap_trailingWMAIdx > 0 ? stream->ringCap_trailingWMAIdx : 1) );
-   scratch.win_j_inReal = stream->winMirror_j_inReal;
-   memcpy( scratch.win_j_inReal, stream->win_j_inReal, sizeof(double) * (size_t)stream->winCap_j );
-   scratch.cb_smoothPrice = stream->cbMirror_smoothPrice;
-   memcpy( scratch.cb_smoothPrice, stream->cb_smoothPrice, sizeof(double) * (size_t)stream->cbSize_smoothPrice );
-   TA_HT_TRENDMODE_StepImpl( &scratch, inReal, outInteger );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_HT_TRENDMODE_UpdateAndFill( TA_HT_TRENDMODE_Stream *stream, const double inReal[], int barCount, int outInteger[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outInteger ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outInteger == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   DCPhase = sp->DCPhase;
+   I1ForEvenPrev2 = sp->I1ForEvenPrev2;
+   I1ForEvenPrev3 = sp->I1ForEvenPrev3;
+   I1ForOddPrev2 = sp->I1ForOddPrev2;
+   I1ForOddPrev3 = sp->I1ForOddPrev3;
+   Im = sp->Im;
+   Re = sp->Re;
+   daysInTrend = sp->daysInTrend;
+   hilbertIdx = sp->hilbertIdx;
+   iTrend1 = sp->iTrend1;
+   iTrend2 = sp->iTrend2;
+   iTrend3 = sp->iTrend3;
+   leadSine = sp->leadSine;
+   period = sp->period;
+   periodWMASub = sp->periodWMASub;
+   periodWMASum = sp->periodWMASum;
+   prevI2 = sp->prevI2;
+   prevQ2 = sp->prevQ2;
+   prev_Q1_Even = sp->prev_Q1_Even;
+   prev_Q1_Odd = sp->prev_Q1_Odd;
+   prev_Q1_input_Even = sp->prev_Q1_input_Even;
+   prev_Q1_input_Odd = sp->prev_Q1_input_Odd;
+   prev_detrender_Even = sp->prev_detrender_Even;
+   prev_detrender_Odd = sp->prev_detrender_Odd;
+   prev_detrender_input_Even = sp->prev_detrender_input_Even;
+   prev_detrender_input_Odd = sp->prev_detrender_input_Odd;
+   prev_jI_Even = sp->prev_jI_Even;
+   prev_jI_Odd = sp->prev_jI_Odd;
+   prev_jI_input_Even = sp->prev_jI_input_Even;
+   prev_jI_input_Odd = sp->prev_jI_input_Odd;
+   prev_jQ_Even = sp->prev_jQ_Even;
+   prev_jQ_Odd = sp->prev_jQ_Odd;
+   prev_jQ_input_Even = sp->prev_jQ_input_Even;
+   prev_jQ_input_Odd = sp->prev_jQ_input_Odd;
+   sine = sp->sine;
+   smoothPeriod = sp->smoothPeriod;
+   trailingWMAValue = sp->trailingWMAValue;
+   cb_smoothPrice = sp->cb_smoothPrice;
+   ring_trailingWMAIdx_inReal = sp->ring_trailingWMAIdx_inReal;
+   win_j_inReal = sp->win_j_inReal;
+   pkSlot0 = sp->winPos_j;
+   pkVal0 = inReal;
+   adjustedPrevPeriod = fma(0.075, period, 0.54);
+   todayValue = inReal;
+   periodWMASub += todayValue;
+   periodWMASub -= trailingWMAValue;
+   periodWMASum += todayValue * 4.0;
+   trailingWMAValue = ring_trailingWMAIdx_inReal[sp->ringPos_trailingWMAIdx];
+   smoothedValue = periodWMASum * 0.1;
+   periodWMASum -= periodWMASub;
+   /* Remember the smoothedValue into the smoothPrice
+    * circular buffer.
+    */
+   pkSlot1 = sp->smoothPrice_Idx;
+   pkVal1 = smoothedValue;
+   if( sp->streamParity == 0 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_HT_TRENDMODE_StepImpl( stream, inReal[i], &outInteger[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      /* Do the Hilbert Transforms for even price bar */
+      hilbertTempReal = sp->a * smoothedValue;
+      detrender = -sp->detrender_Even[hilbertIdx];
+      detrender += hilbertTempReal;
+      detrender -= prev_detrender_Even;
+      prev_detrender_Even = sp->b * prev_detrender_input_Even;
+      detrender += prev_detrender_Even;
+      prev_detrender_input_Even = smoothedValue;
+      detrender *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * detrender;
+      Q1 = -sp->Q1_Even[hilbertIdx];
+      Q1 += hilbertTempReal;
+      Q1 -= prev_Q1_Even;
+      prev_Q1_Even = sp->b * prev_Q1_input_Even;
+      Q1 += prev_Q1_Even;
+      prev_Q1_input_Even = detrender;
+      Q1 *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * I1ForEvenPrev3;
+      jI = -sp->jI_Even[hilbertIdx];
+      jI += hilbertTempReal;
+      jI -= prev_jI_Even;
+      prev_jI_Even = sp->b * prev_jI_input_Even;
+      jI += prev_jI_Even;
+      prev_jI_input_Even = I1ForEvenPrev3;
+      jI *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * Q1;
+      jQ = -sp->jQ_Even[hilbertIdx];
+      jQ += hilbertTempReal;
+      jQ -= prev_jQ_Even;
+      prev_jQ_Even = sp->b * prev_jQ_input_Even;
+      jQ += prev_jQ_Even;
+      prev_jQ_input_Even = Q1;
+      jQ *= adjustedPrevPeriod;
+      if( ++hilbertIdx == 3 )
+      {
+         hilbertIdx = 0;
+      }
+      Q2 = fma(0.2, Q1 + jI, 0.8 * prevQ2);
+      I2 = fma(0.2, I1ForEvenPrev3 - jQ, 0.8 * prevI2);
+      /* The variable I1 is the detrender delayed for
+       * 3 price bars.
+       *
+       * Save the current detrender value for being
+       * used by the "odd" logic later.
+       */
+      I1ForOddPrev3 = I1ForOddPrev2;
+      I1ForOddPrev2 = detrender;
+   } else 
+   {
+      /* Do the Hilbert Transforms for odd price bar */
+      hilbertTempReal = sp->a * smoothedValue;
+      detrender = -sp->detrender_Odd[hilbertIdx];
+      detrender += hilbertTempReal;
+      detrender -= prev_detrender_Odd;
+      prev_detrender_Odd = sp->b * prev_detrender_input_Odd;
+      detrender += prev_detrender_Odd;
+      prev_detrender_input_Odd = smoothedValue;
+      detrender *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * detrender;
+      Q1 = -sp->Q1_Odd[hilbertIdx];
+      Q1 += hilbertTempReal;
+      Q1 -= prev_Q1_Odd;
+      prev_Q1_Odd = sp->b * prev_Q1_input_Odd;
+      Q1 += prev_Q1_Odd;
+      prev_Q1_input_Odd = detrender;
+      Q1 *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * I1ForOddPrev3;
+      jI = -sp->jI_Odd[hilbertIdx];
+      jI += hilbertTempReal;
+      jI -= prev_jI_Odd;
+      prev_jI_Odd = sp->b * prev_jI_input_Odd;
+      jI += prev_jI_Odd;
+      prev_jI_input_Odd = I1ForOddPrev3;
+      jI *= adjustedPrevPeriod;
+      hilbertTempReal = sp->a * Q1;
+      jQ = -sp->jQ_Odd[hilbertIdx];
+      jQ += hilbertTempReal;
+      jQ -= prev_jQ_Odd;
+      prev_jQ_Odd = sp->b * prev_jQ_input_Odd;
+      jQ += prev_jQ_Odd;
+      prev_jQ_input_Odd = Q1;
+      jQ *= adjustedPrevPeriod;
+      Q2 = fma(0.2, Q1 + jI, 0.8 * prevQ2);
+      I2 = fma(0.2, I1ForOddPrev3 - jQ, 0.8 * prevI2);
+      /* The varaiable I1 is the detrender delayed for
+       * 3 price bars.
+       *
+       * Save the current detrender value for being
+       * used by the "even" logic later.
+       */
+      I1ForEvenPrev3 = I1ForEvenPrev2;
+      I1ForEvenPrev2 = detrender;
    }
+   /* Adjust the period for next price bar */
+   Re = fma(0.8, Re, 0.2 * (fma(I2, prevI2, Q2 * prevQ2)));
+   Im = fma(0.8, Im, 0.2 * (I2 * prevQ2 - Q2 * prevI2));
+   prevQ2 = Q2;
+   prevI2 = I2;
+   tempReal = period;
+   if( Im != 0.0 && Re != 0.0 )
+   {
+      period = 360.0 / (atan(Im / Re) * sp->rad2Deg);
+   }
+   tempReal2 = 1.5 * tempReal;
+   if( period > tempReal2 )
+   {
+      period = tempReal2;
+   }
+   tempReal2 = 0.67 * tempReal;
+   if( period < tempReal2 )
+   {
+      period = tempReal2;
+   }
+   if( period < 6 )
+   {
+      period = 6;
+   } else if( period > 50 )
+   {
+      period = 50;
+   }
+   period = fma(0.2, period, 0.8 * tempReal);
+   smoothPeriod = fma(0.67, smoothPeriod, 0.33 * period);
+   /* Compute Dominant Cycle Phase */
+   prevDCPhase = DCPhase;
+   DCPeriod = smoothPeriod + 0.5;
+   /* A NaN period has no int value, and C leaves converting one undefined. */
+   if( DCPeriod >= 0.0 )
+   {
+      DCPeriodInt = (int)DCPeriod;
+   } else 
+   {
+      DCPeriodInt = 0;
+   }
+   realPart = 0.0;
+   imagPart = 0.0;
+   /* idx is used to iterate for up to 50 of the last
+    * value of smoothPrice.
+    */
+   idx = sp->smoothPrice_Idx;
+   for( i = 0; i < DCPeriodInt; i += 1 )
+   {
+      tempReal = (double)i * sp->constDeg2RadBy360 / (double)DCPeriodInt;
+      tempReal2 = (idx != pkSlot1) ? cb_smoothPrice[idx] : pkVal1;
+      realPart += sin(tempReal) * tempReal2;
+      imagPart += cos(tempReal) * tempReal2;
+      if( idx == 0 )
+      {
+         idx = 50 - 1;
+      } else 
+      {
+         idx -= 1;
+      }
+   }
+   tempReal = fabs(imagPart);
+   if( tempReal > 0.0 )
+   {
+      DCPhase = atan(realPart / imagPart) * sp->rad2Deg;
+   } else if( tempReal <= 0.01 )
+   {
+      if( realPart < 0.0 )
+      {
+         DCPhase -= 90.0;
+      } else if( realPart > 0.0 )
+      {
+         DCPhase += 90.0;
+      }
+   }
+   DCPhase += 90.0;
+   /* Compensate for one bar lag of the weighted moving average */
+   DCPhase += 360.0 / smoothPeriod;
+   if( imagPart < 0.0 )
+   {
+      DCPhase += 180.0;
+   }
+   if( DCPhase > 315.0 )
+   {
+      DCPhase -= 360.0;
+   }
+   prevSine = sine;
+   prevLeadSine = leadSine;
+   sine = sin(DCPhase * sp->deg2Rad);
+   leadSine = sin((DCPhase + 45) * sp->deg2Rad);
+   /* Compute Trendline */
+   DCPeriod = smoothPeriod + 0.5;
+   /* A NaN period has no int value, and C leaves converting one undefined. */
+   if( DCPeriod >= 0.0 )
+   {
+      DCPeriodInt = (int)DCPeriod;
+   } else 
+   {
+      DCPeriodInt = 0;
+   }
+   /* Average the RAW price over the dominant cycle period.
+    * Unlike the DC-phase loop above (which reads the smoothPrice
+    * circular buffer), the iTrend average reads the raw price,
+    * exactly as published (Ehlers, "Rocket Science for Traders":
+    * ITrend sums Price, not SmoothPrice). See issue #88.
+    */
+   /* Sum the last DCPeriodInt (<= 50) raw prices. The fixed 50-iteration
+    * loop with an inner guard is a streaming-friendly rewrite of the
+    * data-dependent backward scan `for(i<DCPeriodInt) sum += inReal[idx--]`
+    * (idx starting at today): identical terms in identical order, so
+    * bit-for-bit unchanged, but the constant cap lets the rescan-window
+    * machinery bound the window (DCPeriod is clamped to [6.5, 50.5]).
+    */
+   tempReal = 0.0;
+   for( j = 0; j < 50; j += 1 )
+   {
+      if( j < DCPeriodInt )
+      {
+         tempReal += (((sp->winPos_j + sp->winCap_j - j >= sp->winCap_j) ? sp->winPos_j + sp->winCap_j - j - sp->winCap_j : sp->winPos_j + sp->winCap_j - j) != pkSlot0) ? win_j_inReal[(sp->winPos_j + sp->winCap_j - j >= sp->winCap_j) ? sp->winPos_j + sp->winCap_j - j - sp->winCap_j : sp->winPos_j + sp->winCap_j - j] : pkVal0;
+      }
+   }
+   if( DCPeriodInt > 0 )
+   {
+      tempReal = tempReal / (double)DCPeriodInt;
+   }
+   trendline = (fma(2.0, iTrend2, fma(4.0, tempReal, 3.0 * iTrend1)) + iTrend3) / 10.0;
+   iTrend3 = iTrend2;
+   iTrend2 = iTrend1;
+   iTrend1 = tempReal;
+   /* Compute the trend Mode , and assume trend by default */
+   trend = 1;
+   /* Measure days in trend from last crossing of the SineWave Indicator lines */
+   if( (sine > leadSine && prevSine <= prevLeadSine) || (sine < leadSine && prevSine >= prevLeadSine) )
+   {
+      daysInTrend = 0;
+      trend = 0;
+   }
+   daysInTrend += 1;
+   if( daysInTrend < 0.5 * smoothPeriod )
+   {
+      trend = 0;
+   }
+   tempReal = DCPhase - prevDCPhase;
+   if( smoothPeriod != 0.0 && (tempReal > 0.67 * 360.0 / smoothPeriod && tempReal < 1.5 * 360.0 / smoothPeriod) )
+   {
+      trend = 0;
+   }
+   tempReal = (sp->smoothPrice_Idx != pkSlot1) ? cb_smoothPrice[sp->smoothPrice_Idx] : pkVal1;
+   if( trendline != 0.0 && fabs((tempReal - trendline) / trendline) >= 0.015 )
+   {
+      trend = 1;
+   }
+   *outInteger= trend;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_HT_TRENDMODE_Close( TA_HT_TRENDMODE_Stream *stream )
 {
    TA_HT_TRENDMODE_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HT_TRENDMODE_Value( const TA_HT_TRENDMODE_Stream *stream, int *outInteger )
+{
+   if( !stream || !outInteger ) return TA_BAD_PARAM;
+   *outInteger = stream->cur_outInteger;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HT_TRENDMODE_OutRange( const TA_HT_TRENDMODE_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HT_TRENDMODE_Advance( TA_HT_TRENDMODE_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HT_TRENDMODE_Clone( const TA_HT_TRENDMODE_Stream *stream, TA_HT_TRENDMODE_Stream **clone )
+{
+   struct TA_HT_TRENDMODE_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_HT_TRENDMODE_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->ring_trailingWMAIdx_inReal = NULL;
+   sp->win_j_inReal = NULL;
+   sp->cb_smoothPrice = NULL;
+   if( stream->ring_trailingWMAIdx_inReal )
+   { size_t copyN = (size_t)(sp->ringCap_trailingWMAIdx > 0 ? sp->ringCap_trailingWMAIdx : 1);
+     sp->ring_trailingWMAIdx_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_trailingWMAIdx_inReal ) { TA_HT_TRENDMODE_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_trailingWMAIdx_inReal, stream->ring_trailingWMAIdx_inReal, sizeof(double) * copyN ); }
+   if( stream->win_j_inReal )
+   { size_t copyN = (size_t)(sp->winCap_j);
+     sp->win_j_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->win_j_inReal ) { TA_HT_TRENDMODE_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->win_j_inReal, stream->win_j_inReal, sizeof(double) * copyN ); }
+   if( stream->cb_smoothPrice )
+   { size_t copyN = (size_t)(sp->cbSize_smoothPrice);
+     sp->cb_smoothPrice = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->cb_smoothPrice ) { TA_HT_TRENDMODE_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->cb_smoothPrice, stream->cb_smoothPrice, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

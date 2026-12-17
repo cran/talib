@@ -63,6 +63,7 @@
  *  071326 MF,CC  Fix #112: an all-flat window (every close==open) leaves
  *                upsum==downsum==0, so 100*(0/0) emitted NaN from a *successful*
  *                call. Guard the divide, returning IMI's neutral center 50.0.
+ *  092426 MF,CC  #440 ratio once per bar, not per element; branch-free split.
  */
 
 TA_LIB_API int TA_IMI_Lookback( int optInTimePeriod )
@@ -72,6 +73,15 @@ TA_LIB_API int TA_IMI_Lookback( int optInTimePeriod )
    else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
       return -1;
    return optInTimePeriod - 1;
+}
+
+TA_LIB_API int TA_IMI_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_IMI_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_IMI( int    startIdx,
@@ -86,9 +96,9 @@ TA_LIB_API TA_RetCode TA_IMI( int    startIdx,
    int lookback;
    int outIdx;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -125,21 +135,20 @@ TA_LIB_API TA_RetCode TA_IMI( int    startIdx,
       int i;
       for( i = startIdx - (optInTimePeriod - 1); i <= startIdx; i += 1 )
       {
-         double close = inClose[i];
-         double open = inOpen[i];
-         if( close > open )
-         {
-            upsum += close - open;
-         } else 
-         {
-            downsum += open - close;
-         }
-         /* #112: an all-flat window (every close==open) leaves upsum==downsum==0.
-          * Guard the 0/0 so a successful call never emits NaN; IMI is a 0..100
-          * oscillator, so no up/down bias returns its neutral center, 50.0.
+         double diff = inClose[i] - inOpen[i];
+         /* max(diff, 0) spelled with fabs is branch-free in every backend. Java
+          * compiles a ternary to a branch and gcc an if/else; either mispredicts
+          * on random data, though the if/else retires fewer instructions.
           */
-         outReal[outIdx] = (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
+         double up = (diff + fabs(diff)) * 0.5;
+         upsum += up;
+         downsum += up - diff;
       }
+      /* #112: an all-flat window (every close==open) leaves upsum==downsum==0.
+       * Guard the 0/0 so a successful call never emits NaN; IMI is a 0..100
+       * oscillator, so no up/down bias returns its neutral center, 50.0.
+       */
+      outReal[outIdx] = (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
       startIdx += 1;
       outIdx += 1;
    }
@@ -159,9 +168,9 @@ TA_RetCode TA_S_IMI( int    startIdx,
    int lookback;
    int outIdx;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -197,17 +206,12 @@ TA_RetCode TA_S_IMI( int    startIdx,
       int i;
       for( i = startIdx - (optInTimePeriod - 1); i <= startIdx; i += 1 )
       {
-         double close = (double)inClose[i];
-         double open = (double)inOpen[i];
-         if( close > open )
-         {
-            upsum += close - open;
-         } else 
-         {
-            downsum += open - close;
-         }
-         outReal[outIdx] = (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
+         double diff = (double)inClose[i] - (double)inOpen[i];
+         double up = (diff + fabs(diff)) * 0.5;
+         upsum += up;
+         downsum += up - diff;
       }
+      outReal[outIdx] = (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
       startIdx += 1;
       outIdx += 1;
    }
@@ -218,17 +222,16 @@ TA_RetCode TA_S_IMI( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_IMI_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_IMI_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_IMI_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    int winPos_i;
    int winCap_i;
    double *win_i_inOpen;
-   double *winMirror_i_inOpen;
    double *win_i_inClose;
-   double *winMirror_i_inClose;
 };
 
 /* Private function, not in public API. */
@@ -236,9 +239,7 @@ static void TA_IMI_ReleaseImpl( struct TA_IMI_Stream *sp )
 {
    if( !sp ) return;
    if( sp->win_i_inOpen ) TA_Free( sp->win_i_inOpen );
-   if( sp->winMirror_i_inOpen ) TA_Free( sp->winMirror_i_inOpen );
    if( sp->win_i_inClose ) TA_Free( sp->win_i_inClose );
-   if( sp->winMirror_i_inClose ) TA_Free( sp->winMirror_i_inClose );
    TA_Free( sp );
 }
 
@@ -248,8 +249,8 @@ static void TA_IMI_StepImpl( struct TA_IMI_Stream *sp, double inOpen, double inC
    double upsum;
    double downsum;
    int i;
-   double close;
-   double open;
+   double diff;
+   double up;
 
    sp->win_i_inOpen[sp->winPos_i] = inOpen;
    sp->win_i_inClose[sp->winPos_i] = inClose;
@@ -257,21 +258,21 @@ static void TA_IMI_StepImpl( struct TA_IMI_Stream *sp, double inOpen, double inC
    downsum = 0.0;
    for( i = sp->optInTimePeriod - 1; i >= 0; i -= 1 )
    {
-      close = sp->win_i_inClose[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i];
-      open = sp->win_i_inOpen[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i];
-      if( close > open )
-      {
-         upsum += close - open;
-      } else 
-      {
-         downsum += open - close;
-      }
-      /* #112: an all-flat window (every close==open) leaves upsum==downsum==0.
-       * Guard the 0/0 so a successful call never emits NaN; IMI is a 0..100
-       * oscillator, so no up/down bias returns its neutral center, 50.0.
+      diff = sp->win_i_inClose[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i] - sp->win_i_inOpen[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i];
+      /* max(diff, 0) spelled with fabs is branch-free in every backend. Java
+       * compiles a ternary to a branch and gcc an if/else; either mispredicts
+       * on random data, though the if/else retires fewer instructions.
        */
-      *outReal= (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
+      up = (diff + fabs(diff)) * 0.5;
+      upsum += up;
+      downsum += up - diff;
    }
+   /* #112: an all-flat window (every close==open) leaves upsum==downsum==0.
+    * Guard the 0/0 so a successful call never emits NaN; IMI is a 0..100
+    * oscillator, so no up/down bias returns its neutral center, 50.0.
+    */
+   *outReal= (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
+   sp->cur_outReal = *outReal;
    sp->winPos_i = sp->winPos_i + 1;
    if( sp->winPos_i >= sp->winCap_i )
    {
@@ -279,33 +280,12 @@ static void TA_IMI_StepImpl( struct TA_IMI_Stream *sp, double inOpen, double inC
    }
 }
 
-static TA_RetCode TA_IMI_OpenImpl( struct TA_IMI_Stream **stream, const double inOpen[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_IMI_OpenBody( struct TA_IMI_Stream **stream, const double inOpen[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_IMI_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inOpen || !inClose || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 14;
-   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int lookback;
@@ -330,21 +310,20 @@ static TA_RetCode TA_IMI_OpenImpl( struct TA_IMI_Stream **stream, const double i
          int i;
          for( i = startIdx - (optInTimePeriod - 1); i <= startIdx; i += 1 )
          {
-            double close = inClose[i];
-            double open = inOpen[i];
-            if( close > open )
-            {
-               upsum += close - open;
-            } else 
-            {
-               downsum += open - close;
-            }
-            /* #112: an all-flat window (every close==open) leaves upsum==downsum==0.
-             * Guard the 0/0 so a successful call never emits NaN; IMI is a 0..100
-             * oscillator, so no up/down bias returns its neutral center, 50.0.
+            double diff = inClose[i] - inOpen[i];
+            /* max(diff, 0) spelled with fabs is branch-free in every backend. Java
+             * compiles a ternary to a branch and gcc an if/else; either mispredicts
+             * on random data, though the if/else retires fewer instructions.
              */
-            outReal[outIdx * outStride] = (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
+            double up = (diff + fabs(diff)) * 0.5;
+            upsum += up;
+            downsum += up - diff;
          }
+         /* #112: an all-flat window (every close==open) leaves upsum==downsum==0.
+          * Guard the 0/0 so a successful call never emits NaN; IMI is a 0..100
+          * oscillator, so no up/down bias returns its neutral center, 50.0.
+          */
+         outReal[outIdx * outStride] = (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
          startIdx += 1;
          outIdx += 1;
       }
@@ -359,20 +338,53 @@ static TA_RetCode TA_IMI_OpenImpl( struct TA_IMI_Stream **stream, const double i
       if( sp->winCap_i < 1 || sp->winCap_i > historyLen ) { TA_IMI_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(337); }
       sp->win_i_inOpen = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_i );
       if( !sp->win_i_inOpen ) { TA_IMI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_i_inOpen = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_i );
-      if( !sp->winMirror_i_inOpen ) { TA_IMI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->win_i_inOpen, inOpen + (historyLen - sp->winCap_i), sizeof(double) * (size_t)sp->winCap_i );
       sp->win_i_inClose = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_i );
       if( !sp->win_i_inClose ) { TA_IMI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_i_inClose = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_i );
-      if( !sp->winMirror_i_inClose ) { TA_IMI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->win_i_inClose, inClose + (historyLen - sp->winCap_i), sizeof(double) * (size_t)sp->winCap_i );
       sp->winPos_i = 0;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_IMI_OpenFillFrame( struct TA_IMI_Stream **stream, const double inOpen[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_IMI_OpenBody( stream, inOpen, inClose, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_IMI_OpenSinkFrame( struct TA_IMI_Stream **stream, const double inOpen[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_IMI_OpenBody( stream, inOpen, inClose, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_IMI_OpenImpl( struct TA_IMI_Stream **stream, const double inOpen[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inOpen || !inClose || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 14;
+   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_IMI_OpenFillFrame( stream, inOpen, inClose, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_IMI_OpenSinkFrame( stream, inOpen, inClose, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -394,8 +406,7 @@ TA_LIB_API TA_RetCode TA_IMI_Open( TA_IMI_Stream **stream, const double inOpen[]
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inOpen || !inClose || !outReal ) return TA_BAD_PARAM;
    return TA_IMI_OpenInternal( stream, inOpen, inClose, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -404,8 +415,7 @@ TA_LIB_API TA_RetCode TA_IMI_OpenAndFill( TA_IMI_Stream **stream, const double i
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inOpen || !inClose || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inOpen || (const void *)outReal == (const void *)inClose ) return TA_BAD_PARAM;
    return TA_IMI_OpenAndFillInternal( stream, inOpen, inClose, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -419,47 +429,111 @@ TA_RetCode TA_IMI_OpenAndFillInternal( struct TA_IMI_Stream **stream, const doub
 
 TA_LIB_API TA_RetCode TA_IMI_Update( TA_IMI_Stream *stream, double inOpen, double inClose, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inOpen ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
    TA_IMI_StepImpl( stream, inOpen, inClose, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_IMI_Peek( const TA_IMI_Stream *stream, double inOpen, double inClose, double *outReal )
 {
-   struct TA_IMI_Stream scratch;
+   const struct TA_IMI_Stream *sp = stream;
+   double upsum;
+   double downsum;
+   int i;
+   double diff;
+   double up;
+   double *win_i_inClose;
+   double *win_i_inOpen;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
+   double pkVal1 = 0.0;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inOpen ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.win_i_inOpen = stream->winMirror_i_inOpen;
-   memcpy( scratch.win_i_inOpen, stream->win_i_inOpen, sizeof(double) * (size_t)stream->winCap_i );
-   scratch.win_i_inClose = stream->winMirror_i_inClose;
-   memcpy( scratch.win_i_inClose, stream->win_i_inClose, sizeof(double) * (size_t)stream->winCap_i );
-   TA_IMI_StepImpl( &scratch, inOpen, inClose, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_IMI_UpdateAndFill( TA_IMI_Stream *stream, const double inOpen[], const double inClose[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inOpen || !inClose || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inOpen || (const void *)outReal == (const void *)inClose ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   win_i_inClose = sp->win_i_inClose;
+   win_i_inOpen = sp->win_i_inOpen;
+   pkSlot0 = sp->winPos_i;
+   pkVal0 = inOpen;
+   pkVal1 = inClose;
+   upsum = 0.0;
+   downsum = 0.0;
+   for( i = sp->optInTimePeriod - 1; i >= 0; i -= 1 )
    {
-      if( !TA_IS_FINITE( inOpen[i] ) || !TA_IS_FINITE( inClose[i] ) ) return TA_BAD_PARAM;
-      TA_IMI_StepImpl( stream, inOpen[i], inClose[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      diff = ((((sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i) != pkSlot0) ? win_i_inClose[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i] : pkVal1) - ((((sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i) != pkSlot0) ? win_i_inOpen[(sp->winPos_i + sp->winCap_i - i >= sp->winCap_i) ? sp->winPos_i + sp->winCap_i - i - sp->winCap_i : sp->winPos_i + sp->winCap_i - i] : pkVal0);
+      /* max(diff, 0) spelled with fabs is branch-free in every backend. Java
+       * compiles a ternary to a branch and gcc an if/else; either mispredicts
+       * on random data, though the if/else retires fewer instructions.
+       */
+      up = (diff + fabs(diff)) * 0.5;
+      upsum += up;
+      downsum += up - diff;
    }
+   /* #112: an all-flat window (every close==open) leaves upsum==downsum==0.
+    * Guard the 0/0 so a successful call never emits NaN; IMI is a 0..100
+    * oscillator, so no up/down bias returns its neutral center, 50.0.
+    */
+   *outReal= (upsum + downsum == 0.0) ? 50.0 : 100.0 * (upsum / (upsum + downsum));
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_IMI_Close( TA_IMI_Stream *stream )
 {
    TA_IMI_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_IMI_Value( const TA_IMI_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_IMI_OutRange( const TA_IMI_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_IMI_Advance( TA_IMI_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_IMI_Clone( const TA_IMI_Stream *stream, TA_IMI_Stream **clone )
+{
+   struct TA_IMI_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_IMI_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->win_i_inOpen = NULL;
+   sp->win_i_inClose = NULL;
+   if( stream->win_i_inOpen )
+   { size_t copyN = (size_t)(sp->winCap_i);
+     sp->win_i_inOpen = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->win_i_inOpen ) { TA_IMI_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->win_i_inOpen, stream->win_i_inOpen, sizeof(double) * copyN ); }
+   if( stream->win_i_inClose )
+   { size_t copyN = (size_t)(sp->winCap_i);
+     sp->win_i_inClose = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->win_i_inClose ) { TA_IMI_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->win_i_inClose, stream->win_i_inClose, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

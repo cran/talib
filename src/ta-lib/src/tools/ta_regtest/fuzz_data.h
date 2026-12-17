@@ -2,14 +2,16 @@
 #define FUZZ_DATA_H
 
 /* fuzz_data.h — deterministic input generator + output hasher, compiled
- * byte-identically into both ta_regtest and ta_064_serve so a (shape,seed,n)
- * tuple reproduces the same inputs on each side. See CLAUDE.md (--fuzz-064).
+ * byte-identically into both ta_regtest and the ta_ref serves so a
+ * (shape,seed,n) tuple reproduces the same inputs on each side. See CLAUDE.md
+ * (--ref).
  * Both sides must be COMPILED with -ffp-contract=off so the generator can't be
  * FMA-fused on one side only; the pragma below is not enough on its own, GCC
  * ignores it (issue #150). */
 
 #pragma STDC FP_CONTRACT OFF
 #include <math.h>
+#include <string.h>
 
 /* ---- splitmix64 PRNG (deterministic, self-contained) ---- */
 static unsigned long long fuzz_sm_next(unsigned long long *s)
@@ -42,24 +44,30 @@ enum {
     FUZZ_ZEROSUM,       /* symmetric high=-low bars: high+low == 0 EXACTLY, the */
                         /* only shape landing high+low in the 1e-14 TA_IS_ZERO  */
                         /* band -> exercises the ACCBANDS degenerate else branch */
-                        /* (no divide by high+low) in both fuzz-064 and stream   */
+                        /* (no divide by high+low) in both --ref and stream      */
+    FUZZ_DOMAIN_MAX,    /* bars at the edges of the input domain, +/-3e37, with */
+                        /* sign flips and ordinary bars between them            */
     FUZZ_NSHAPES
 };
 
 /* ---- FUZZ_CANDLE: deterministic, pattern-rich inside-bar OHLC ------------ */
 /* Pure geometry (no TA calls) so it compiles byte-identically into both sides
- * of the fuzz-064 oracle and the stream server. Lays a catalog of hand-designed
- * hikkake / modified-hikkake windows (bull & bear detection, confirmation in and
- * out of the 3-bar window, and single-predicate-broken near-misses) separated by
- * FLAT filler so the confirmation countdown expires between windows. "Close near
- * low/high" for a modified-hikkake 2nd candle is forced by putting Close exactly
- * on the Low/High (<= Low+avg for any avg>=0), robust to candle settings. */
+ * of the frozen-release fuzz and the stream server. Lays a catalog of
+ * hand-designed hikkake / modified-hikkake windows (bull & bear detection,
+ * confirmation in and out of the 3-bar window, and single-predicate-broken
+ * near-misses) separated by FLAT filler so the confirmation countdown expires
+ * between windows. "Close near low/high" for a modified-hikkake 2nd candle is
+ * forced by putting Close exactly on the Low/High (<= Low+avg for any
+ * avg>=0), robust to candle settings. */
 static int fuzz_cdl_bar(double *o,double *h,double *l,double *c,double *v,double *oi,
                         int p,int n,double O,double H,double L,double Cl)
 {
     double hi=H, lo=L;
-    if(hi<O)hi=O; if(hi<Cl)hi=Cl;   /* clamp to a valid candle */
-    if(lo>O)lo=O; if(lo>Cl)lo=Cl;
+    /* clamp to a valid candle */
+    if(hi<O)hi=O;
+    if(hi<Cl)hi=Cl;
+    if(lo>O)lo=O;
+    if(lo>Cl)lo=Cl;
     if(p<n){ o[p]=O; h[p]=hi; l[p]=lo; c[p]=Cl; v[p]=1000.0; oi[p]=100.0; p++; }
     return p;
 }
@@ -110,13 +118,14 @@ static int fuzz_cdl_hikkakemod(double *o,double *h,double *l,double *c,double *v
 }
 /* ---- FUZZ_CANDLE deterministic pattern catalog (issue #109) --------------- */
 /* Beyond the seed-driven hikkake windows below, lay one hand-built firing
- * instance of each otherwise-vacuous multi-candle pattern so the fuzz-064 and
- * stream_verify gates exercise its real decision logic instead of comparing
- * all-zero output to all-zero. Each window self-primes with a short neutral run
- * so its candle-setting averages (BodyLong/Short/Doji, shadows, Near/Far, ...)
- * don't depend on the neighbouring windows. Pure geometry (no TA calls), so it
- * stays byte-identical across the v0.6.4 oracle boundary. The windows are a
- * fixed, seed-independent prefix, so every seed fires every pattern.
+ * instance of each otherwise-vacuous multi-candle pattern so the
+ * frozen-release fuzz and stream_verify exercise its real decision logic
+ * instead of comparing all-zero output to all-zero. Each window self-primes
+ * with a short neutral run so its candle-setting averages
+ * (BodyLong/Short/Doji, shadows, Near/Far, ...) don't depend on the
+ * neighbouring windows. Pure geometry (no TA calls), so it stays
+ * byte-identical on both sides of a frozen-release comparison. The windows
+ * are a fixed, seed-independent prefix, so every seed fires every pattern.
  * Each window was validated against the shipped library to produce the exact
  * expected output at the expected bar. */
 
@@ -496,13 +505,13 @@ static void fuzz_candle_gen(int seed, int n,
 /* Drives the ACCBANDS degenerate branch, TA_IS_ZERO(high+low) -> upper=high,
  * lower=low (skipping the 4*(high-low)/(high+low) divide). No other shape lands
  * high+low inside the 1e-14 TA_IS_ZERO band (all perturb high/low with
- * independent draws), so this is the sole oracle coverage — fuzz-064 vs v0.6.4
- * AND stream_verify vs batch — of that else branch. A symmetric bar high=+a,
+ * independent draws), so this is the sole oracle coverage of that else branch,
+ * in the frozen-release fuzz and in stream_verify. A symmetric bar high=+a,
  * low=-a gives high+low == +0.0 exactly for any finite a (IEEE x + (-x) == +0);
  * all-zero bars cover a==0. Interleaved with ordinary positive bars so the
  * degenerate bars both ENTER and LEAVE the moving-average window (the add-side
  * and subtract-side of the else branch). Pure geometry, no TA calls, so it
- * compiles byte-identically into both sides of the fuzz-064 oracle. */
+ * compiles byte-identically into both sides of the frozen-release fuzz. */
 static void fuzz_zerosum_gen(int seed, int n,
                              double *o, double *h, double *l, double *c,
                              double *v, double *oi)
@@ -548,6 +557,64 @@ static void fuzz_zerosum_gen(int seed, int n,
     }
 }
 
+/* ---- FUZZ_DOMAIN_MAX: bars at the edges of the input domain ------------ */
+/* The spec's tested input domain is TA_REAL_MIN..TA_REAL_MAX (+/-3e37). The
+ * other shapes stop near 1e9, so this one carries every series to the bound:
+ * most bars sit between 91% and 100% of +3e37 or of -3e37, in random order,
+ * so adjacent bars flip sign across the whole domain, and the rest are
+ * ordinary bars near 100, so a window also mixes values 35 orders of magnitude
+ * apart. Volume and open interest reach the bound too (and stay >= 1000, as
+ * every shape's do).
+ *
+ * The bound is spelled here rather than taken from ta_defs.h because the
+ * frozen-release serves include this file ahead of any TA-Lib header.
+ *
+ * Each bar is built from its high down, so no value leaves the domain: high is
+ * at most the bound, low is at most 2% below high, and open and close are
+ * drawn between them. A negative bar is the mirror image of a positive one. Every
+ * bar takes the same seven draws whichever branch it lands in. */
+#define FUZZ_DOMAIN_BOUND 3e37
+static void fuzz_domain_max_gen(int seed, int n,
+                                double *o, double *h, double *l, double *c,
+                                double *v, double *oi)
+{
+    unsigned long long s =
+        0x243F6A8885A308D3ULL
+        ^ ((unsigned long long)(unsigned int)seed * 0xD1B54A32D192ED03ULL)
+        ^ ((unsigned long long)FUZZ_DOMAIN_MAX << 32);
+    int i;
+    for( i = 0; i < n; i++ )
+    {
+        double r = fuzz_sm_unit(&s);
+        double scale, a, t, w, span, hi, lo, open, close;
+        scale = (r < 0.90) ? FUZZ_DOMAIN_BOUND : 100.0;
+        t = fuzz_sm_unit(&s) * 0.07;
+        a = 0.93 + t;
+        hi = a * scale;
+        t = fuzz_sm_unit(&s) * 0.02;
+        w = hi * t;
+        lo = hi - w;
+        span = hi - lo;
+        t = fuzz_sm_unit(&s) * span;
+        close = lo + t;
+        t = fuzz_sm_unit(&s) * span;
+        open = lo + t;
+        if( r >= 0.45 && r < 0.90 )
+        {
+            /* the mirror image near -3e37 */
+            t = hi; hi = -lo; lo = -t;
+            open = -open; close = -close;
+        }
+        o[i] = open; h[i] = hi; l[i] = lo; c[i] = close;
+        t = fuzz_sm_unit(&s) * 0.99;
+        a = 0.01 + t;
+        v[i] = a * FUZZ_DOMAIN_BOUND;
+        t = fuzz_sm_unit(&s) * 0.99;
+        a = 0.01 + t;
+        oi[i] = a * FUZZ_DOMAIN_BOUND;
+    }
+}
+
 /* Fill OHLCV+OI arrays (length n) from (shape,seed). high>=max(o,c),
  * low<=min(o,c). Mul/add split into statements: that stops clang's
  * statement-local contraction, but not GCC's — see the header note (#150). */
@@ -557,6 +624,7 @@ static void fuzz_gen(int shape, int seed, int n,
 {
     if( shape == FUZZ_CANDLE ) { fuzz_candle_gen(seed, n, o, h, l, c, v, oi); return; }
     if( shape == FUZZ_ZEROSUM ) { fuzz_zerosum_gen(seed, n, o, h, l, c, v, oi); return; }
+    if( shape == FUZZ_DOMAIN_MAX ) { fuzz_domain_max_gen(seed, n, o, h, l, c, v, oi); return; }
     unsigned long long s =
         0x243F6A8885A308D3ULL
         ^ ((unsigned long long)(unsigned int)seed  * 0xD1B54A32D192ED03ULL)
@@ -632,11 +700,11 @@ static void fuzz_gen(int shape, int seed, int n,
 }
 
 /* ---- 64-bit output hash (FNV-1a over raw bytes + murmur finalizer). ---- */
-static unsigned long long fuzz_hash_init(void)
+static inline unsigned long long fuzz_hash_init(void)
 {
     return 1469598103934665603ULL; /* FNV-1a 64-bit offset basis */
 }
-static unsigned long long fuzz_hash_bytes(unsigned long long hsh,
+static inline unsigned long long fuzz_hash_bytes(unsigned long long hsh,
                                           const void *p, unsigned long len)
 {
     const unsigned char *b = (const unsigned char *)p;
@@ -648,7 +716,7 @@ static unsigned long long fuzz_hash_bytes(unsigned long long hsh,
     }
     return hsh;
 }
-static unsigned long long fuzz_hash_fin(unsigned long long hsh)
+static inline unsigned long long fuzz_hash_fin(unsigned long long hsh)
 {
     hsh ^= hsh >> 33;
     hsh *= 0xFF51AFD7ED558CCDULL;
@@ -656,6 +724,24 @@ static unsigned long long fuzz_hash_fin(unsigned long long hsh)
     hsh *= 0xC4CEB9FE1A85EC53ULL;
     hsh ^= hsh >> 33;
     return hsh;
+}
+
+/* ---- A value from a batch kernel against the same value from libm ----
+ * (TA_VMATH_KERNEL). Keep it this strict: a relative bound would
+ * pass a wrong value near zero, and an infinity against a finite value is a
+ * different overflow threshold, not a rounding. */
+#define FUZZ_VMATH_MAX_STEPS 8
+
+static inline int fuzz_vmath_near( double a, double b )
+{
+    unsigned long long ua, ub;
+    if( a != a || b != b ) return a != a && b != b;
+    if( a == b ) return 1;
+    if( isinf(a) || isinf(b) ) return 0;
+    memcpy(&ua, &a, sizeof(ua));
+    memcpy(&ub, &b, sizeof(ub));
+    if( (ua >> 63) != (ub >> 63) ) return 0;
+    return ( ua > ub ? ua - ub : ub - ua ) <= FUZZ_VMATH_MAX_STEPS;
 }
 
 #endif /* FUZZ_DATA_H */

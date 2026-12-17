@@ -59,8 +59,8 @@
  *     (1) External-oracle formula check on the standard 252-bar close series.
  *         The golden values are from an independent from-definition reference
  *         that is byte-for-byte the algorithm pandas-ta-classic uses for
- *         cmo(talib=False) (the rolling-sum, non-TA-Lib CMO that TradingView /
- *         QuantConnect also compute). This proves the RIGHT formula. The same
+ *         cmo(talib=False) (the rolling-sum, non-TA-Lib CMO that TradingView
+ *         also computes). This proves the RIGHT formula. The same
  *         call is verified bit-for-bit against every language server and in an
  *         in-place (outReal == inReal) buffer.
  *     (2) Deterministic edge windows: an all-up window (-> +100), an all-down
@@ -84,6 +84,8 @@
 #include "ta_utility.h"
 #include "server_verify.h"
 
+#define CMOU_FLOOR_CHECKS 18096
+
 /**** Local declarations. ****/
 #define OUT_CAP 300   /* > MAX_NB_TEST_ELEMENT and > nbBars */
 
@@ -99,7 +101,7 @@
  *      i.e. exactly CMOU (100*(Su-Sd)/(Su+Sd) over the period, no smoothing).
  *   2. pandas-ta-classic 0.6.52 `cmo(length=14, talib=False)` -- Python library
  *      (ta-lib-oracles/pandas_serve). This is the non-TA-Lib CMO that TradingView
- *      (ta.cmo) and QuantConnect also compute.
+ *      (ta.cmo) also computes.
  * The two oracles are BIT-IDENTICAL to each other, and TA_CMOU reproduces both
  * BIT-FOR-BIT across all 238 outputs (maxabs 0) on the reference platform --
  * CMOU scales-then-divides, (100*(Su-Sd))/(Su+Sd), the same order Tulip and
@@ -481,7 +483,13 @@ static ErrorNumber test_cmou_empty_window( void )
          }
       }
 
-   printf( "  CMOU empty window: %d bar(s) over 6 spike shapes x periods 2..30 report"
-           " 0.0 rather than accumulator residue (issue #253)\n", checks );
+   /* Literal floor, frozen at today's count -- see the note in test_mfi.c. */
+   if( checks < CMOU_FLOOR_CHECKS )
+   {
+      printf( "\nFail: CMOU empty-window gate checked %d bar(s) of the spike "
+              "corpus, written with %d -- the flat windows whose residue "
+              "it exists to catch are going unreached.\n", checks, CMOU_FLOOR_CHECKS );
+      return TA_CMOU_VACUOUS;
+   }
    return TA_TEST_PASS;
 }

@@ -67,19 +67,34 @@
  *                the fixed TA_IS_ZERO band beside the efficiency ratio, which
  *                forced the fastest adaptation on any instrument quoted small
  *                enough to fall under it.
+ *  090626 MF,CC  Fix #390. Clamp the efficiency ratio to 1. A drifted sumROC1
+ *                let it exceed its own mathematical maximum, and the squared
+ *                smoothing constant then amplified instead of averaging.
+ *  102326 MF,CC  #554 branch-free zero run, rare reset.
  */
 
-TA_LIB_API int TA_KAMA_Lookback( int optInTimePeriod )
+TA_NOINLINE TA_LIB_API int TA_KAMA_Lookback( int optInTimePeriod )
 {
+   int root;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
    else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
       return -1;
+   root = (int)sqrt((double)optInTimePeriod);
    if( optInTimePeriod == 1 )
    {
-      return TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_KAMA,Kama);
+      return TA_GLOBALS_UNSTABLE(TA_FUNC_UNST_KAMA,Kama,0,0);
    }
-   return optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_KAMA,Kama);
+   return optInTimePeriod + TA_GLOBALS_UNSTABLE(TA_FUNC_UNST_KAMA,Kama,25 * 4 * root,25 * 8 * root);
+}
+
+TA_LIB_API int TA_KAMA_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_KAMA_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_FMA_MULTIVERSION
@@ -104,11 +119,12 @@ TA_LIB_API TA_RetCode TA_KAMA( int    startIdx,
    int lookbackTotal;
    int trailingIdx;
    int nullRun;
+   int live;
    double trailingValue;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -133,7 +149,7 @@ TA_LIB_API TA_RetCode TA_KAMA( int    startIdx,
     */
    if( optInTimePeriod == 1 )
    {
-      lookbackTotal = TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_KAMA,Kama);
+      lookbackTotal = TA_KAMA_Lookback(optInTimePeriod);
       if( startIdx < lookbackTotal )
       {
          startIdx = lookbackTotal;
@@ -155,7 +171,7 @@ TA_LIB_API TA_RetCode TA_KAMA( int    startIdx,
    /* Identify the minimum number of price bar needed
     * to calculate at least one output.
     */
-   lookbackTotal = optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_KAMA,Kama);
+   lookbackTotal = TA_KAMA_Lookback(optInTimePeriod);
    /* Move up the start index if there is not
     * enough initial data.
     */
@@ -190,13 +206,8 @@ TA_LIB_API TA_RetCode TA_KAMA( int    startIdx,
       tempReal = inReal[today++];
       tempReal -= inReal[today];
       sumROC1 += fabs(tempReal);
-      if( tempReal == 0.0 )
-      {
-         nullRun += 1;
-      } else 
-      {
-         nullRun = 0;
-      }
+      live = (fabs(tempReal) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (live - 1);
    }
    /* At this point sumROC1 represent the
     * summation of the 1-day price difference
@@ -214,19 +225,25 @@ TA_LIB_API TA_RetCode TA_KAMA( int    startIdx,
    trailingValue = tempReal2;
    /* Calculate the efficiency ratio.
     *
-    * The only threshold is `sumROC1 <= periodROC`, and it is scale-consistent:
-    * both sides carry the quote unit. The fixed TA_IS_ZERO band that used to
-    * sit beside it was not -- it declared the window flat, and forced the
-    * fastest adaptation, for every window of an instrument quoted below it
-    * (issue #253). A genuinely flat window is now recognized by the exact bar
-    * count above instead.
+    * The ratio cannot exceed 1 in exact arithmetic, but sumROC1 drifts, so
+    * clamp it: past 1 the squared smoothing constant amplifies instead of
+    * averaging and the recurrence below stops being a convex combination.
+    *
+    * `sumROC1 <= 0.0` (#385) is now numerically redundant -- the clamp maps its
+    * +Inf onto the same 1.0 -- so a value test written against it would pass
+    * with it deleted. Keep it anyway: the divisor sweep requires a division to
+    * be dominated by a test of its own divisor against a literal zero.
     */
-   if( sumROC1 <= periodROC )
+   if( sumROC1 <= 0.0 || sumROC1 <= periodROC )
    {
       tempReal = 1.0;
    } else 
    {
       tempReal = fabs(periodROC / sumROC1);
+      if( tempReal > 1.0 )
+      {
+         tempReal = 1.0;
+      }
    }
    /* Calculate the smoothing constant */
    tempReal = fma(tempReal, constDiff, constMax);
@@ -253,35 +270,32 @@ TA_LIB_API TA_RetCode TA_KAMA( int    startIdx,
       sumROC1 -= fabs(trailingValue - tempReal2);
       sumROC1 += fabs(tempReal - inReal[today - 1]);
       /* Once a whole window of flat bars has gone by, every 1-day change it
-       * spans is exactly zero, so the sum is known to be exactly zero and the
-       * residue can be dropped. That is what lets the efficiency ratio be
-       * decided by `sumROC1 <= periodROC` alone: a window that flat has
-       * periodROC == 0 too, so the test is 0 <= 0 and the ratio is 1.
+       * spans is exactly zero, so the sum is known to be exactly zero, the
+       * residue can be dropped, and the efficiency ratio is 1.
        */
-      if( tempReal - inReal[today - 1] == 0.0 )
-      {
-         nullRun += 1;
-      } else 
-      {
-         nullRun = 0;
-      }
-      if( nullRun >= optInTimePeriod )
+      live = (fabs(tempReal - inReal[today - 1]) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (live - 1);
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
       {
          nullRun = optInTimePeriod;
          sumROC1 = 0.0;
-      }
-      /* Save the trailing value. Do this because inReal
-       * and outReal can be pointers to the same buffer.
-       */
-      trailingValue = tempReal2;
-      /* Calculate the efficiency ratio */
-      if( sumROC1 <= periodROC )
+         tempReal = 1.0;
+      } else if( sumROC1 <= 0.0 ||
+          sumROC1 <= periodROC ) /* Calculate the efficiency ratio */
       {
          tempReal = 1.0;
       } else 
       {
          tempReal = fabs(periodROC / sumROC1);
+         if( tempReal > 1.0 )
+         {
+            tempReal = 1.0;
+         }
       }
+      /* Save the trailing value. Do this because inReal
+       * and outReal can be pointers to the same buffer.
+       */
+      trailingValue = tempReal2;
       /* Calculate the smoothing constant */
       tempReal = fma(tempReal, constDiff, constMax);
       tempReal *= tempReal;
@@ -307,35 +321,32 @@ TA_LIB_API TA_RetCode TA_KAMA( int    startIdx,
       sumROC1 -= fabs(trailingValue - tempReal2);
       sumROC1 += fabs(tempReal - inReal[today - 1]);
       /* Once a whole window of flat bars has gone by, every 1-day change it
-       * spans is exactly zero, so the sum is known to be exactly zero and the
-       * residue can be dropped. That is what lets the efficiency ratio be
-       * decided by `sumROC1 <= periodROC` alone: a window that flat has
-       * periodROC == 0 too, so the test is 0 <= 0 and the ratio is 1.
+       * spans is exactly zero, so the sum is known to be exactly zero, the
+       * residue can be dropped, and the efficiency ratio is 1.
        */
-      if( tempReal - inReal[today - 1] == 0.0 )
-      {
-         nullRun += 1;
-      } else 
-      {
-         nullRun = 0;
-      }
-      if( nullRun >= optInTimePeriod )
+      live = (fabs(tempReal - inReal[today - 1]) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (live - 1);
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
       {
          nullRun = optInTimePeriod;
          sumROC1 = 0.0;
-      }
-      /* Save the trailing value. Do this because inReal
-       * and outReal can be pointers to the same buffer.
-       */
-      trailingValue = tempReal2;
-      /* Calculate the efficiency ratio */
-      if( sumROC1 <= periodROC )
+         tempReal = 1.0;
+      } else if( sumROC1 <= 0.0 ||
+          sumROC1 <= periodROC ) /* Calculate the efficiency ratio */
       {
          tempReal = 1.0;
       } else 
       {
          tempReal = fabs(periodROC / sumROC1);
+         if( tempReal > 1.0 )
+         {
+            tempReal = 1.0;
+         }
       }
+      /* Save the trailing value. Do this because inReal
+       * and outReal can be pointers to the same buffer.
+       */
+      trailingValue = tempReal2;
       /* Calculate the smoothing constant */
       tempReal = fma(tempReal, constDiff, constMax);
       tempReal *= tempReal;
@@ -371,11 +382,12 @@ TA_RetCode TA_S_KAMA( int    startIdx,
    int lookbackTotal;
    int trailingIdx;
    int nullRun;
+   int live;
    double trailingValue;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -395,7 +407,7 @@ TA_RetCode TA_S_KAMA( int    startIdx,
    *outNBElement= 0;
    if( optInTimePeriod == 1 )
    {
-      lookbackTotal = TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_KAMA,Kama);
+      lookbackTotal = TA_KAMA_Lookback(optInTimePeriod);
       if( startIdx < lookbackTotal )
       {
          startIdx = lookbackTotal;
@@ -414,7 +426,7 @@ TA_RetCode TA_S_KAMA( int    startIdx,
       *outNBElement= outIdx;
       return TA_SUCCESS;
    }
-   lookbackTotal = optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_KAMA,Kama);
+   lookbackTotal = TA_KAMA_Lookback(optInTimePeriod);
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -435,25 +447,24 @@ TA_RetCode TA_S_KAMA( int    startIdx,
       tempReal = (double)inReal[today++];
       tempReal -= (double)inReal[today];
       sumROC1 += fabs(tempReal);
-      if( tempReal == 0.0 )
-      {
-         nullRun += 1;
-      } else 
-      {
-         nullRun = 0;
-      }
+      live = (fabs(tempReal) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (live - 1);
    }
    prevKAMA = (double)inReal[today - 1];
    tempReal = (double)inReal[today];
    tempReal2 = (double)inReal[trailingIdx++];
    periodROC = tempReal - tempReal2;
    trailingValue = tempReal2;
-   if( sumROC1 <= periodROC )
+   if( sumROC1 <= 0.0 || sumROC1 <= periodROC )
    {
       tempReal = 1.0;
    } else 
    {
       tempReal = fabs(periodROC / sumROC1);
+      if( tempReal > 1.0 )
+      {
+         tempReal = 1.0;
+      }
    }
    tempReal = fma(tempReal, constDiff, constMax);
    tempReal *= tempReal;
@@ -465,26 +476,25 @@ TA_RetCode TA_S_KAMA( int    startIdx,
       periodROC = tempReal - tempReal2;
       sumROC1 -= fabs(trailingValue - tempReal2);
       sumROC1 += fabs(tempReal - (double)inReal[today - 1]);
-      if( tempReal - (double)inReal[today - 1] == 0.0 )
-      {
-         nullRun += 1;
-      } else 
-      {
-         nullRun = 0;
-      }
-      if( nullRun >= optInTimePeriod )
+      live = (fabs(tempReal - (double)inReal[today - 1]) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (live - 1);
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
       {
          nullRun = optInTimePeriod;
          sumROC1 = 0.0;
-      }
-      trailingValue = tempReal2;
-      if( sumROC1 <= periodROC )
+         tempReal = 1.0;
+      } else if( sumROC1 <= 0.0 || sumROC1 <= periodROC )
       {
          tempReal = 1.0;
       } else 
       {
          tempReal = fabs(periodROC / sumROC1);
+         if( tempReal > 1.0 )
+         {
+            tempReal = 1.0;
+         }
       }
+      trailingValue = tempReal2;
       tempReal = fma(tempReal, constDiff, constMax);
       tempReal *= tempReal;
       prevKAMA = fma((double)inReal[today++] - prevKAMA, tempReal, prevKAMA);
@@ -499,26 +509,25 @@ TA_RetCode TA_S_KAMA( int    startIdx,
       periodROC = tempReal - tempReal2;
       sumROC1 -= fabs(trailingValue - tempReal2);
       sumROC1 += fabs(tempReal - (double)inReal[today - 1]);
-      if( tempReal - (double)inReal[today - 1] == 0.0 )
-      {
-         nullRun += 1;
-      } else 
-      {
-         nullRun = 0;
-      }
-      if( nullRun >= optInTimePeriod )
+      live = (fabs(tempReal - (double)inReal[today - 1]) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (live - 1);
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
       {
          nullRun = optInTimePeriod;
          sumROC1 = 0.0;
-      }
-      trailingValue = tempReal2;
-      if( sumROC1 <= periodROC )
+         tempReal = 1.0;
+      } else if( sumROC1 <= 0.0 || sumROC1 <= periodROC )
       {
          tempReal = 1.0;
       } else 
       {
          tempReal = fabs(periodROC / sumROC1);
+         if( tempReal > 1.0 )
+         {
+            tempReal = 1.0;
+         }
       }
+      trailingValue = tempReal2;
       tempReal = fma(tempReal, constDiff, constMax);
       tempReal *= tempReal;
       prevKAMA = fma((double)inReal[today++] - prevKAMA, tempReal, prevKAMA);
@@ -531,13 +540,15 @@ TA_RetCode TA_S_KAMA( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_KAMA_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_KAMA_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_KAMA_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double constMax;
    double constDiff;
+   double pad_0;
    double sumROC1;
    double prevKAMA;
    int nullRun;
@@ -546,7 +557,6 @@ struct TA_KAMA_Stream {
    int ringPos_trailingIdx;
    int ringCap_trailingIdx;
    double *ring_trailingIdx_inReal;
-   double *ringMirror_trailingIdx_inReal;
 };
 
 /* Private function, not in public API. */
@@ -554,25 +564,24 @@ static void TA_KAMA_ReleaseImpl( struct TA_KAMA_Stream *sp )
 {
    if( !sp ) return;
    if( sp->ring_trailingIdx_inReal ) TA_Free( sp->ring_trailingIdx_inReal );
-   if( sp->ringMirror_trailingIdx_inReal ) TA_Free( sp->ringMirror_trailingIdx_inReal );
    TA_Free( sp );
 }
 
 /* Private function, not in public API. */
-static void TA_KAMA_StepImpl( struct TA_KAMA_Stream *sp, double inReal, double *outReal )
+static TA_FMA_STEP_INLINE void TA_KAMA_StepImpl( struct TA_KAMA_Stream *sp, double inReal, double *outReal )
 {
    double tempReal;
    double tempReal2;
    double periodROC;
+   int live;
+   int ringPosL_trailingIdx;
+   int ringCapL_trailingIdx;
 
    if( sp->optInTimePeriod == 1 )
    {
       *outReal= inReal;
+      sp->cur_outReal = *outReal;
       return;
-   }
-   if( sp->ringCap_trailingIdx == 0 )
-   {
-      sp->ring_trailingIdx_inReal[0] = inReal;
    }
    tempReal = inReal;
    tempReal2 = sp->ring_trailingIdx_inReal[sp->ringPos_trailingIdx];
@@ -584,35 +593,32 @@ static void TA_KAMA_StepImpl( struct TA_KAMA_Stream *sp, double inReal, double *
    sp->sumROC1 -= fabs(sp->trailingValue - tempReal2);
    sp->sumROC1 += fabs(tempReal - sp->lag1_inReal);
    /* Once a whole window of flat bars has gone by, every 1-day change it
-    * spans is exactly zero, so the sum is known to be exactly zero and the
-    * residue can be dropped. That is what lets the efficiency ratio be
-    * decided by `sumROC1 <= periodROC` alone: a window that flat has
-    * periodROC == 0 too, so the test is 0 <= 0 and the ratio is 1.
+    * spans is exactly zero, so the sum is known to be exactly zero, the
+    * residue can be dropped, and the efficiency ratio is 1.
     */
-   if( tempReal - sp->lag1_inReal == 0.0 )
-   {
-      sp->nullRun += 1;
-   } else 
-   {
-      sp->nullRun = 0;
-   }
-   if( sp->nullRun >= sp->optInTimePeriod )
+   live = (fabs(tempReal - sp->lag1_inReal) <= 0.0) ? 0 : 1;
+   sp->nullRun = (sp->nullRun + 1) & (live - 1);
+   if( TA_UNLIKELY(sp->nullRun >= sp->optInTimePeriod) )
    {
       sp->nullRun = sp->optInTimePeriod;
       sp->sumROC1 = 0.0;
-   }
-   /* Save the trailing value. Do this because inReal
-    * and outReal can be pointers to the same buffer.
-    */
-   sp->trailingValue = tempReal2;
-   /* Calculate the efficiency ratio */
-   if( sp->sumROC1 <= periodROC )
+      tempReal = 1.0;
+   } else if( sp->sumROC1 <= 0.0 ||
+       sp->sumROC1 <= periodROC ) /* Calculate the efficiency ratio */
    {
       tempReal = 1.0;
    } else 
    {
       tempReal = fabs(periodROC / sp->sumROC1);
+      if( tempReal > 1.0 )
+      {
+         tempReal = 1.0;
+      }
    }
+   /* Save the trailing value. Do this because inReal
+    * and outReal can be pointers to the same buffer.
+    */
+   sp->trailingValue = tempReal2;
    /* Calculate the smoothing constant */
    tempReal = fma(tempReal, sp->constDiff, sp->constMax);
    tempReal *= tempReal;
@@ -621,32 +627,33 @@ static void TA_KAMA_StepImpl( struct TA_KAMA_Stream *sp, double inReal, double *
     */
    sp->prevKAMA = fma(inReal - sp->prevKAMA, tempReal, sp->prevKAMA);
    *outReal= sp->prevKAMA;
+   sp->cur_outReal = *outReal;
    sp->lag1_inReal = inReal;
-   sp->ring_trailingIdx_inReal[sp->ringPos_trailingIdx] = inReal;
-   sp->ringPos_trailingIdx = sp->ringPos_trailingIdx + 1;
-   if( sp->ringPos_trailingIdx >= sp->ringCap_trailingIdx )
+   ringCapL_trailingIdx = sp->ringCap_trailingIdx;
+   ringPosL_trailingIdx = sp->ringPos_trailingIdx;
+   sp->ring_trailingIdx_inReal[ringPosL_trailingIdx] = inReal;
+   ringPosL_trailingIdx = ringPosL_trailingIdx + 1;
+   if( ringPosL_trailingIdx >= ringCapL_trailingIdx )
    {
-      sp->ringPos_trailingIdx = 0;
+      ringPosL_trailingIdx = 0;
    }
+   sp->ringPos_trailingIdx = ringPosL_trailingIdx;
 }
 
-static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_KAMA_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
    else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
       return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -654,15 +661,17 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    if( optInTimePeriod == 1 )
    {
       int fillLb = TA_KAMA_Lookback( optInTimePeriod );
       if( startIdx > fillLb ) fillLb = startIdx;
-      if( historyLen < fillLb + 1 ) return TA_INSUFFICIENT_HISTORY;
+      if( historyLen < fillLb + 1 )
+      {
+         *outBegIdx = 0;
+         *outNBElement = 0;
+         return TA_INSUFFICIENT_HISTORY;
+      }
       sp = (struct TA_KAMA_Stream *)TA_Malloc( sizeof(*sp) );
       if( !sp ) { return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
@@ -671,8 +680,6 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
       { size_t allocN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
         sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingIdx_inReal ) { TA_KAMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdx_inReal ) { TA_KAMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memset( sp->ring_trailingIdx_inReal, 0, sizeof(double) * allocN );
       }
       sp->ringPos_trailingIdx = 0;
@@ -694,6 +701,7 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -712,6 +720,7 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
       int lookbackTotal;
       int trailingIdx;
       int nullRun = 0;
+      int live;
       double trailingValue = 0.0;
       /* Default return values */
       *outBegIdx= 0;
@@ -719,7 +728,7 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
       /* Identify the minimum number of price bar needed
        * to calculate at least one output.
        */
-      lookbackTotal = optInTimePeriod + TA_GLOBALS_UNSTABLE_PERIOD(TA_FUNC_UNST_KAMA,Kama);
+      lookbackTotal = TA_KAMA_Lookback(optInTimePeriod);
       /* Move up the start index if there is not
        * enough initial data.
        */
@@ -754,13 +763,8 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
          tempReal = inReal[today++];
          tempReal -= inReal[today];
          sumROC1 += fabs(tempReal);
-         if( tempReal == 0.0 )
-         {
-            nullRun += 1;
-         } else 
-         {
-            nullRun = 0;
-         }
+         live = (fabs(tempReal) <= 0.0) ? 0 : 1;
+         nullRun = (nullRun + 1) & (live - 1);
       }
       /* At this point sumROC1 represent the
        * summation of the 1-day price difference
@@ -778,19 +782,25 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
       trailingValue = tempReal2;
       /* Calculate the efficiency ratio.
        *
-       * The only threshold is `sumROC1 <= periodROC`, and it is scale-consistent:
-       * both sides carry the quote unit. The fixed TA_IS_ZERO band that used to
-       * sit beside it was not -- it declared the window flat, and forced the
-       * fastest adaptation, for every window of an instrument quoted below it
-       * (issue #253). A genuinely flat window is now recognized by the exact bar
-       * count above instead.
+       * The ratio cannot exceed 1 in exact arithmetic, but sumROC1 drifts, so
+       * clamp it: past 1 the squared smoothing constant amplifies instead of
+       * averaging and the recurrence below stops being a convex combination.
+       *
+       * `sumROC1 <= 0.0` (#385) is now numerically redundant -- the clamp maps its
+       * +Inf onto the same 1.0 -- so a value test written against it would pass
+       * with it deleted. Keep it anyway: the divisor sweep requires a division to
+       * be dominated by a test of its own divisor against a literal zero.
        */
-      if( sumROC1 <= periodROC )
+      if( sumROC1 <= 0.0 || sumROC1 <= periodROC )
       {
          tempReal = 1.0;
       } else 
       {
          tempReal = fabs(periodROC / sumROC1);
+         if( tempReal > 1.0 )
+         {
+            tempReal = 1.0;
+         }
       }
       /* Calculate the smoothing constant */
       tempReal = fma(tempReal, constDiff, constMax);
@@ -817,35 +827,32 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
          sumROC1 -= fabs(trailingValue - tempReal2);
          sumROC1 += fabs(tempReal - inReal[today - 1]);
          /* Once a whole window of flat bars has gone by, every 1-day change it
-          * spans is exactly zero, so the sum is known to be exactly zero and the
-          * residue can be dropped. That is what lets the efficiency ratio be
-          * decided by `sumROC1 <= periodROC` alone: a window that flat has
-          * periodROC == 0 too, so the test is 0 <= 0 and the ratio is 1.
+          * spans is exactly zero, so the sum is known to be exactly zero, the
+          * residue can be dropped, and the efficiency ratio is 1.
           */
-         if( tempReal - inReal[today - 1] == 0.0 )
-         {
-            nullRun += 1;
-         } else 
-         {
-            nullRun = 0;
-         }
-         if( nullRun >= optInTimePeriod )
+         live = (fabs(tempReal - inReal[today - 1]) <= 0.0) ? 0 : 1;
+         nullRun = (nullRun + 1) & (live - 1);
+         if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
          {
             nullRun = optInTimePeriod;
             sumROC1 = 0.0;
-         }
-         /* Save the trailing value. Do this because inReal
-          * and outReal can be pointers to the same buffer.
-          */
-         trailingValue = tempReal2;
-         /* Calculate the efficiency ratio */
-         if( sumROC1 <= periodROC )
+            tempReal = 1.0;
+         } else if( sumROC1 <= 0.0 ||
+             sumROC1 <= periodROC ) /* Calculate the efficiency ratio */
          {
             tempReal = 1.0;
          } else 
          {
             tempReal = fabs(periodROC / sumROC1);
+            if( tempReal > 1.0 )
+            {
+               tempReal = 1.0;
+            }
          }
+         /* Save the trailing value. Do this because inReal
+          * and outReal can be pointers to the same buffer.
+          */
+         trailingValue = tempReal2;
          /* Calculate the smoothing constant */
          tempReal = fma(tempReal, constDiff, constMax);
          tempReal *= tempReal;
@@ -871,35 +878,32 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
          sumROC1 -= fabs(trailingValue - tempReal2);
          sumROC1 += fabs(tempReal - inReal[today - 1]);
          /* Once a whole window of flat bars has gone by, every 1-day change it
-          * spans is exactly zero, so the sum is known to be exactly zero and the
-          * residue can be dropped. That is what lets the efficiency ratio be
-          * decided by `sumROC1 <= periodROC` alone: a window that flat has
-          * periodROC == 0 too, so the test is 0 <= 0 and the ratio is 1.
+          * spans is exactly zero, so the sum is known to be exactly zero, the
+          * residue can be dropped, and the efficiency ratio is 1.
           */
-         if( tempReal - inReal[today - 1] == 0.0 )
-         {
-            nullRun += 1;
-         } else 
-         {
-            nullRun = 0;
-         }
-         if( nullRun >= optInTimePeriod )
+         live = (fabs(tempReal - inReal[today - 1]) <= 0.0) ? 0 : 1;
+         nullRun = (nullRun + 1) & (live - 1);
+         if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
          {
             nullRun = optInTimePeriod;
             sumROC1 = 0.0;
-         }
-         /* Save the trailing value. Do this because inReal
-          * and outReal can be pointers to the same buffer.
-          */
-         trailingValue = tempReal2;
-         /* Calculate the efficiency ratio */
-         if( sumROC1 <= periodROC )
+            tempReal = 1.0;
+         } else if( sumROC1 <= 0.0 ||
+             sumROC1 <= periodROC ) /* Calculate the efficiency ratio */
          {
             tempReal = 1.0;
          } else 
          {
             tempReal = fabs(periodROC / sumROC1);
+            if( tempReal > 1.0 )
+            {
+               tempReal = 1.0;
+            }
          }
+         /* Save the trailing value. Do this because inReal
+          * and outReal can be pointers to the same buffer.
+          */
+         trailingValue = tempReal2;
          /* Calculate the smoothing constant */
          tempReal = fma(tempReal, constDiff, constMax);
          tempReal *= tempReal;
@@ -923,25 +927,33 @@ static TA_RetCode TA_KAMA_OpenImpl( struct TA_KAMA_Stream **stream, const double
       sp->nullRun = nullRun;
       sp->trailingValue = trailingValue;
       sp->ringCap_trailingIdx = (int)(today - trailingIdx);
-      if( sp->ringCap_trailingIdx < 0 || sp->ringCap_trailingIdx > historyLen ) { TA_KAMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(338); }
+      if( sp->ringCap_trailingIdx < 1 || sp->ringCap_trailingIdx > historyLen ) { TA_KAMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(338); }
       { size_t allocN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
         sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingIdx_inReal ) { TA_KAMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdx_inReal ) { TA_KAMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingIdx_inReal, inReal + (historyLen - sp->ringCap_trailingIdx), sizeof(double) * (size_t)sp->ringCap_trailingIdx );
       }
       sp->ringPos_trailingIdx = 0;
       sp->lag1_inReal = inReal[historyLen - 1];
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_KAMA_OpenInternal( struct TA_KAMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_KAMA_OpenImplFma( struct TA_KAMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_KAMA_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_KAMA_OpenImplPlain( struct TA_KAMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_KAMA_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_KAMA_OpenSinkFma( struct TA_KAMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -955,22 +967,35 @@ TA_RetCode TA_KAMA_OpenInternal( struct TA_KAMA_Stream **stream, const double in
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_KAMA_OpenInternal( struct TA_KAMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outReal = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_KAMA_OpenImplFma( stream, inReal, startIdx, historyLen, optInTimePeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 ) : TA_KAMA_OpenImplPlain( stream, inReal, startIdx, historyLen, optInTimePeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_KAMA_Open( TA_KAMA_Stream **stream, const double inReal[], int historyLen, int optInTimePeriod, double *outReal )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
-   return TA_KAMA_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
+   return TA_FMA_AVAILABLE ? TA_KAMA_OpenSinkFma( stream, inReal, 0, historyLen, optInTimePeriod, outReal ) : TA_KAMA_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_KAMA_OpenAndFill( TA_KAMA_Stream **stream, const double inReal[], int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_KAMA_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -979,50 +1004,270 @@ TA_LIB_API TA_RetCode TA_KAMA_OpenAndFill( TA_KAMA_Stream **stream, const double
 /* Private function, not in public API. */
 TA_RetCode TA_KAMA_OpenAndFillInternal( struct TA_KAMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
-   return TA_KAMA_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+   return TA_FMA_AVAILABLE ? TA_KAMA_OpenImplFma( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 ) : TA_KAMA_OpenImplPlain( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_KAMA_Update( TA_KAMA_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_KAMA_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_KAMA_Peek( const TA_KAMA_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_KAMA_Stream scratch;
+   const struct TA_KAMA_Stream *sp = stream;
+   double tempReal;
+   double tempReal2;
+   double periodROC;
+   int live;
+   int nullRun;
+   double prevKAMA;
+   double sumROC1;
+   double trailingValue;
+   double *ring_trailingIdx_inReal;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.ring_trailingIdx_inReal = stream->ringMirror_trailingIdx_inReal;
-   memcpy( scratch.ring_trailingIdx_inReal, stream->ring_trailingIdx_inReal, sizeof(double) * (size_t)(stream->ringCap_trailingIdx > 0 ? stream->ringCap_trailingIdx : 1) );
-   TA_KAMA_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_KAMA_UpdateAndFill( TA_KAMA_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   nullRun = sp->nullRun;
+   prevKAMA = sp->prevKAMA;
+   sumROC1 = sp->sumROC1;
+   trailingValue = sp->trailingValue;
+   ring_trailingIdx_inReal = sp->ring_trailingIdx_inReal;
+   if( sp->optInTimePeriod == 1 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_KAMA_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      *outReal= inReal;
+      return TA_SUCCESS;
    }
+   tempReal = inReal;
+   tempReal2 = ring_trailingIdx_inReal[sp->ringPos_trailingIdx];
+   periodROC = tempReal - tempReal2;
+   /* Adjust sumROC1:
+    *  - Remove trailing ROC1
+    *  - Add new ROC1
+    */
+   sumROC1 -= fabs(trailingValue - tempReal2);
+   sumROC1 += fabs(tempReal - sp->lag1_inReal);
+   /* Once a whole window of flat bars has gone by, every 1-day change it
+    * spans is exactly zero, so the sum is known to be exactly zero, the
+    * residue can be dropped, and the efficiency ratio is 1.
+    */
+   live = (fabs(tempReal - sp->lag1_inReal) <= 0.0) ? 0 : 1;
+   nullRun = (nullRun + 1) & (live - 1);
+   if( nullRun >= sp->optInTimePeriod )
+   {
+      nullRun = sp->optInTimePeriod;
+      sumROC1 = 0.0;
+      tempReal = 1.0;
+   } else if( sumROC1 <= 0.0 ||
+       sumROC1 <= periodROC ) /* Calculate the efficiency ratio */
+   {
+      tempReal = 1.0;
+   } else 
+   {
+      tempReal = fabs(periodROC / sumROC1);
+      if( tempReal > 1.0 )
+      {
+         tempReal = 1.0;
+      }
+   }
+   /* Save the trailing value. Do this because inReal
+    * and outReal can be pointers to the same buffer.
+    */
+   trailingValue = tempReal2;
+   /* Calculate the smoothing constant */
+   tempReal = fma(tempReal, sp->constDiff, sp->constMax);
+   tempReal *= tempReal;
+   /* Calculate the KAMA like an EMA, using the
+    * smoothing constant as the adaptive factor.
+    */
+   prevKAMA = fma(inReal - prevKAMA, tempReal, prevKAMA);
+   *outReal= prevKAMA;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_KAMA_Close( TA_KAMA_Stream *stream )
 {
    TA_KAMA_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+/* Private function, not in public API. */
+void TA_KAMA_StepTape( struct TA_KAMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   double tempReal;
+   double tempReal2;
+   double periodROC;
+   int live;
+
+   tempReal = inReal;
+   tempReal2 = tape[(tapeBase - sp->ringCap_trailingIdx) & tapeMask];
+   periodROC = tempReal - tempReal2;
+   /* Adjust sumROC1:
+    *  - Remove trailing ROC1
+    *  - Add new ROC1
+    */
+   sp->sumROC1 -= fabs(sp->trailingValue - tempReal2);
+   sp->sumROC1 += fabs(tempReal - sp->lag1_inReal);
+   /* Once a whole window of flat bars has gone by, every 1-day change it
+    * spans is exactly zero, so the sum is known to be exactly zero, the
+    * residue can be dropped, and the efficiency ratio is 1.
+    */
+   live = (fabs(tempReal - sp->lag1_inReal) <= 0.0) ? 0 : 1;
+   sp->nullRun = (sp->nullRun + 1) & (live - 1);
+   if( TA_UNLIKELY(sp->nullRun >= sp->optInTimePeriod) )
+   {
+      sp->nullRun = sp->optInTimePeriod;
+      sp->sumROC1 = 0.0;
+      tempReal = 1.0;
+   } else if( sp->sumROC1 <= 0.0 ||
+       sp->sumROC1 <= periodROC ) /* Calculate the efficiency ratio */
+   {
+      tempReal = 1.0;
+   } else 
+   {
+      tempReal = fabs(periodROC / sp->sumROC1);
+      if( tempReal > 1.0 )
+      {
+         tempReal = 1.0;
+      }
+   }
+   /* Save the trailing value. Do this because inReal
+    * and outReal can be pointers to the same buffer.
+    */
+   sp->trailingValue = tempReal2;
+   /* Calculate the smoothing constant */
+   tempReal = fma(tempReal, sp->constDiff, sp->constMax);
+   tempReal *= tempReal;
+   /* Calculate the KAMA like an EMA, using the
+    * smoothing constant as the adaptive factor.
+    */
+   sp->prevKAMA = fma(inReal - sp->prevKAMA, tempReal, sp->prevKAMA);
+   *outReal= sp->prevKAMA;
+   sp->cur_outReal = *outReal;
+   sp->lag1_inReal = inReal;
+   sp->outRangeCount++;
+}
+
+/* Private function, not in public API. */
+void TA_KAMA_PeekTape( const struct TA_KAMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   double tempReal;
+   double tempReal2;
+   double periodROC;
+   int live;
+   int nullRun;
+   double prevKAMA;
+   double sumROC1;
+   double trailingValue;
+
+   nullRun = sp->nullRun;
+   prevKAMA = sp->prevKAMA;
+   sumROC1 = sp->sumROC1;
+   trailingValue = sp->trailingValue;
+   tempReal = inReal;
+   tempReal2 = tape[(tapeBase - sp->ringCap_trailingIdx) & tapeMask];
+   periodROC = tempReal - tempReal2;
+   /* Adjust sumROC1:
+    *  - Remove trailing ROC1
+    *  - Add new ROC1
+    */
+   sumROC1 -= fabs(trailingValue - tempReal2);
+   sumROC1 += fabs(tempReal - sp->lag1_inReal);
+   /* Once a whole window of flat bars has gone by, every 1-day change it
+    * spans is exactly zero, so the sum is known to be exactly zero, the
+    * residue can be dropped, and the efficiency ratio is 1.
+    */
+   live = (fabs(tempReal - sp->lag1_inReal) <= 0.0) ? 0 : 1;
+   nullRun = (nullRun + 1) & (live - 1);
+   if( nullRun >= sp->optInTimePeriod )
+   {
+      nullRun = sp->optInTimePeriod;
+      sumROC1 = 0.0;
+      tempReal = 1.0;
+   } else if( sumROC1 <= 0.0 ||
+       sumROC1 <= periodROC ) /* Calculate the efficiency ratio */
+   {
+      tempReal = 1.0;
+   } else 
+   {
+      tempReal = fabs(periodROC / sumROC1);
+      if( tempReal > 1.0 )
+      {
+         tempReal = 1.0;
+      }
+   }
+   /* Save the trailing value. Do this because inReal
+    * and outReal can be pointers to the same buffer.
+    */
+   trailingValue = tempReal2;
+   /* Calculate the smoothing constant */
+   tempReal = fma(tempReal, sp->constDiff, sp->constMax);
+   tempReal *= tempReal;
+   /* Calculate the KAMA like an EMA, using the
+    * smoothing constant as the adaptive factor.
+    */
+   prevKAMA = fma(inReal - prevKAMA, tempReal, prevKAMA);
+   *outReal= prevKAMA;
+}
+
+/* Private function, not in public API. */
+int TA_KAMA_TapeDetach( struct TA_KAMA_Stream *sp )
+{
+   int reach = 0;
+   if( sp->ring_trailingIdx_inReal ) { TA_Free( sp->ring_trailingIdx_inReal ); sp->ring_trailingIdx_inReal = NULL; }
+   if( sp->ringCap_trailingIdx > reach ) reach = sp->ringCap_trailingIdx;
+   return reach;
+}
+
+TA_LIB_API TA_RetCode TA_KAMA_Value( const TA_KAMA_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_KAMA_OutRange( const TA_KAMA_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_KAMA_Advance( TA_KAMA_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_KAMA_Clone( const TA_KAMA_Stream *stream, TA_KAMA_Stream **clone )
+{
+   struct TA_KAMA_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_KAMA_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->ring_trailingIdx_inReal = NULL;
+   if( stream->ring_trailingIdx_inReal )
+   { size_t copyN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
+     sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_trailingIdx_inReal ) { TA_KAMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_trailingIdx_inReal, stream->ring_trailingIdx_inReal, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

@@ -53,10 +53,11 @@
  *   literal 1.0, which any instrument reaches if it is quoted small enough
  *   (a low price, small volumes, or a BTC-quoted pair).
  *
- *   The lineage-bound gates cannot catch that class on their own: ta_ref_serve
- *   is our own frozen pre-cutover source and --fuzz-064 is our own last
- *   release, and BOTH carry the defect. They pin what we did, not what is
- *   correct. So the value legs here are EXTERNAL.
+ *   The lineage-bound gates cannot catch that class on their own: --codegen
+ *   and --xlang-hash compare against this library, and the frozen-release fuzz
+ *   (`ta_regtest --ref`) against our own releases, so a defect we shipped
+ *   passes all of them. They pin what we did, not what is correct. So the
+ *   value legs here are EXTERNAL.
  *
  *   Legs:
  *     1. EXTERNAL ORACLE, two independent implementations (Tulip Indicators in
@@ -77,6 +78,9 @@
  *     5. The empty-window ruling (0/0 -> 0.0), which NEITHER oracle covers:
  *        both divide unguarded and produce NaN there. It is ours by
  *        convention, so it is pinned here rather than borrowed.
+ *
+ *   SERVER_VERIFY: the scaled-volume sweep and the empty window; MFI's guard
+ *   is scale-sensitive and neither class is in the history test_per_hlcv.c routes.
  */
 
 /**** Headers ****/
@@ -87,6 +91,12 @@
 #include "ta_test_priv.h"
 #include "ta_test_func.h"
 #include "ta_utility.h"
+#include "server_verify.h"
+
+#define MFI_FLOOR_ORACLE 96
+#define MFI_FLOOR_SCALE  5680
+#define MFI_FLOOR_RANGE  13039
+#define MFI_FLOOR_EMPTY  48
 
 /**** Local declarations. ****/
 #define OUT_CAP 300          /* > nbBars */
@@ -288,8 +298,16 @@ static ErrorNumber test_mfi_oracle( const TA_History *history )
       }
    }
 
-   printf( "  MFI external oracles: %d comparison(s) vs Tulip 0.9.2 + pandas-ta-classic 0.6.52,"
-           " at natural volume and 2^-60 (issue #244)\n", checks );
+   /* Literal floors, frozen at what these legs produce today. A count derived
+    * from the tables and loop bounds below would shrink with them, which is the
+    * trap test_div_zero.c's DZ_FLOOR_* exists to avoid: it would keep passing
+    * over half a table. Moving one is a deliberate edit. */
+   if( checks < MFI_FLOOR_ORACLE )
+   {
+      printf( "\nFail: MFI external-oracle leg made %d comparison(s) against "
+              "Tulip / pandas-ta-classic, written with %d.\n", checks, MFI_FLOOR_ORACLE );
+      return TA_MFI_VACUOUS;
+   }
    return TA_TEST_PASS;
 }
 
@@ -337,6 +355,29 @@ static ErrorNumber test_mfi_scale( const TA_History *history )
             return TA_TESTUTIL_TFRR_BAD_BEGIDX;
          }
 
+         if( server_verify_active() )
+         {
+            double optIn[1];
+            ErrorNumber e;
+            int cmpBefore = server_verify_comparisons();
+
+            optIn[0] = (double)period;
+            e = server_verify( "MFI", 0, (int)history->nbBars - 1, (int)history->nbBars,
+                               retCode, begIdx, nbElement,
+                               (const TA_Real*[]){ history->high, history->low,
+                                                   history->close, vol, NULL },
+                               optIn, 1,
+                               (const TA_Real*[]){ out, NULL }, NULL );
+            if( e != TA_TEST_PASS )
+               return e;
+            if( server_verify_comparisons() == cmpBefore )
+            {
+               printf( "MFI scale leg (period %d, volume x 2^-%d): compared no "
+                       "server despite live pipes\n", period, mfiScaleExp[s] );
+               return TA_SV_ROUTED_VACUOUS;
+            }
+         }
+
          /* BIT-identical, not "close": scaling volume by a power of two is
           * exact, so every money flow, both sums and their ratio scale
           * exactly and the ratio's scale factor cancels. Any difference at
@@ -356,9 +397,13 @@ static ErrorNumber test_mfi_scale( const TA_History *history )
       }
    }
 
-   printf( "  MFI scale invariance: %d bit-exact comparison(s) over %d volume scales"
-           " spanning the retired 1.0 threshold (issue #244)\n",
-           compares, (int)NB_MFI_SCALE );
+   if( compares < MFI_FLOOR_SCALE )
+   {
+      printf( "\nFail: MFI scale-invariance leg made %d bit-exact comparison(s) "
+              "over the %d volume scales, written with %d.\n",
+              compares, (int)NB_MFI_SCALE, MFI_FLOOR_SCALE );
+      return TA_MFI_VACUOUS;
+   }
    return TA_TEST_PASS;
 }
 
@@ -392,7 +437,12 @@ static ErrorNumber test_mfi_range( const TA_History *history )
       }
    }
 
-   printf( "  MFI range: %d value(s) over periods 2..60, all within [0,100]\n", checked );
+   if( checked < MFI_FLOOR_RANGE )
+   {
+      printf( "\nFail: MFI range leg examined %d value(s) over periods 2..60, "
+              "written with %d.\n", checked, MFI_FLOOR_RANGE );
+      return TA_MFI_VACUOUS;
+   }
    return TA_TEST_PASS;
 }
 
@@ -458,6 +508,30 @@ static ErrorNumber test_mfi_empty( void )
          return TA_TESTUTIL_TFRR_BAD_RETCODE;
       }
 
+      /* One phase per shape: the phases differ only in the residue's sign,
+       * which is a C-side property rather than a cross-language one. */
+      if( ph == 0 && server_verify_active() )
+      {
+         double optIn[1];
+         ErrorNumber e;
+         int cmpBefore = server_verify_comparisons();
+
+         optIn[0] = (double)period;
+         e = server_verify( "MFI", 0, MFI_NB_BARS - 1, MFI_NB_BARS,
+                            retCode, begIdx, nbElement,
+                            (const TA_Real*[]){ h, l, c, v, NULL },
+                            optIn, 1,
+                            (const TA_Real*[]){ out, NULL }, NULL );
+         if( e != TA_TEST_PASS )
+            return e;
+         if( server_verify_comparisons() == cmpBefore )
+         {
+            printf( "MFI empty-window leg (shape %d): compared no server "
+                    "despite live pipes\n", shape );
+            return TA_SV_ROUTED_VACUOUS;
+         }
+      }
+
       /* The last bar's window is entirely inside the dead stretch. */
       k = nbElement - 1;
       if( out[k] != 0.0 )
@@ -472,7 +546,12 @@ static ErrorNumber test_mfi_empty( void )
       checked++;
    }
 
-   printf( "  MFI empty window: %d case(s) -- flat price and zero volume, each over 24"
-           " price phases -- report 0.0 rather than accumulator residue\n", checked );
+   if( checked < MFI_FLOOR_EMPTY )
+   {
+      printf( "\nFail: MFI empty-window leg reached %d flat-price zero-volume "
+              "case(s), written with %d -- the accumulator residue it exists "
+              "to catch is going unreached.\n", checked, MFI_FLOOR_EMPTY );
+      return TA_MFI_VACUOUS;
+   }
    return TA_TEST_PASS;
 }

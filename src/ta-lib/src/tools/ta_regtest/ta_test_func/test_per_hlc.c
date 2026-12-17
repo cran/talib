@@ -59,13 +59,15 @@
  *
  *     Test functions which have the following characteristic:
  *      - the input arrays are high, low and close.
- *      - the only parameter is a period, if any (WAD takes none).
+ *      - the only parameter is a period, if any
+ *        (WAD, TYPPRICE and WCLPRICE take none).
  *
  */
 
 /**** Headers ****/
 #include <stdio.h>
 #include <string.h>
+#include <math.h>
 
 #include "ta_test_priv.h"
 #include "ta_test_func.h"
@@ -89,7 +91,9 @@ TA_WILLR_TEST,
 TA_ULTOSC_TEST,
 TA_NATR_TEST,
 TA_ACCBANDS_TEST,
-TA_WAD_TEST
+TA_WAD_TEST,
+TA_TYPPRICE_TEST,
+TA_WCLPRICE_TEST
 } TA_TestId;
 
 typedef struct
@@ -171,6 +175,22 @@ static TA_Test tableTest[] =
    /*   CCI TEST  */
    /****************/
 
+   /* KNOWN AND DELIBERATELY UNCOVERED: none of the CCI rows below can see which
+    * KIND of zero guard cci.c uses. Degrading both TA_IS_ZERO_SCALED calls
+    * there to the fixed-band TA_IS_ZERO leaves `ta_regtest --function=CCI`
+    * entirely green -- measured, and the green was sabotage-proved (perturbing
+    * cci.c's own 0.015 to 0.0151 turns this same invocation red at index 0,
+    * 66.666 -> 66.225166, so the group does run CCI).
+    *
+    * No choice of test DATA closes it, for the reason test_kdj.c:211 records
+    * about its small-magnitude leg: TA_IS_ZERO_SCALED is a RELATIVE dead-zone,
+    * so the fired/not-fired ratio is invariant under rescaling and a fixed band
+    * is indistinguishable from it at every magnitude. Separating the two
+    * requires mutating the guard, which is a mutation test rather than a test
+    * case -- costed and declined on issue #381. Do not "fix" this by adding a
+    * differently-scaled series.
+    */
+
    /* The following two should always be identical. */
    { 0, TA_CCI_TEST, 186,187,  2, 0, 0, TA_SUCCESS,   1, 0.0, 186,  2 },
    { 0, TA_CCI_TEST, 187,187,  2, 0, 0, TA_SUCCESS,   0, 0.0, 187,  1 },
@@ -241,7 +261,39 @@ static TA_Test tableTest[] =
     * is the same shape offset by a constant, never the same values. */
    { 0, TA_WAD_TEST, 100, 251, 0, 0, 0, TA_SUCCESS,      0,    0.0,  100, 152 },
    { 0, TA_WAD_TEST, 100, 251, 0, 0, 0, TA_SUCCESS,      1,    0.0,  100, 152 }, /* bar 101 again, now at the range head */
-   { 0, TA_WAD_TEST, 251, 251, 0, 0, 0, TA_SUCCESS,      0,    0.0,  251, 1   }
+   { 0, TA_WAD_TEST, 251, 251, 0, 0, 0, TA_SUCCESS,      0,    0.0,  251, 1   },
+
+   /******************/
+   /* TYPPRICE TEST  */
+   /******************/
+   /* (H + L + C) / 3. No lookback, so outBegIdx is startIdx and out[k] is
+    * the bar at startIdx + k. Hand arithmetic on the daily reference bars
+    * in test_data.c (TA_SREF_{high,low,close}_daily_ref_0_PRIV), not read
+    * back from the implementation. The checker allows 0.01, so a repeating
+    * third is written to 4 decimals.
+    *   bar 0:   (93.25 + 90.75 + 91.5) / 3 = 275.5 / 3 = 91.8333...
+    *   bar 1:   (94.94 + 91.405 + 94.815) / 3 = 281.16 / 3 = 93.72
+    *   bar 100: (116.87 + 112.62 + 116) / 3 = 345.49 / 3 = 115.1633...
+    *   bar 251: (109.5 + 106.62 + 107.87) / 3 = 323.99 / 3 = 107.9966... */
+   { 1, TA_TYPPRICE_TEST,   0, 251, 0, 0, 0, TA_SUCCESS,   0,  91.8333,   0, 252 },
+   { 0, TA_TYPPRICE_TEST,   0, 251, 0, 0, 0, TA_SUCCESS,   1,  93.72,     0, 252 },
+   { 0, TA_TYPPRICE_TEST,   0, 251, 0, 0, 0, TA_SUCCESS, 100, 115.1633,   0, 252 },
+   { 0, TA_TYPPRICE_TEST,   0, 251, 0, 0, 0, TA_SUCCESS, 251, 107.9966,   0, 252 },
+   { 0, TA_TYPPRICE_TEST, 251, 251, 0, 0, 0, TA_SUCCESS,   0, 107.9966, 251,   1 },
+
+   /******************/
+   /* WCLPRICE TEST  */
+   /******************/
+   /* (H + L + 2*C) / 4, same range shape as TYPPRICE. Same bars:
+    *   bar 0:   (93.25 + 90.75 + 2*91.5) / 4 = 367 / 4 = 91.75
+    *   bar 1:   (94.94 + 91.405 + 2*94.815) / 4 = 375.975 / 4 = 93.99375
+    *   bar 100: (116.87 + 112.62 + 2*116) / 4 = 461.49 / 4 = 115.3725
+    *   bar 251: (109.5 + 106.62 + 2*107.87) / 4 = 431.86 / 4 = 107.965 */
+   { 1, TA_WCLPRICE_TEST,   0, 251, 0, 0, 0, TA_SUCCESS,   0,  91.75,     0, 252 },
+   { 0, TA_WCLPRICE_TEST,   0, 251, 0, 0, 0, TA_SUCCESS,   1,  93.99375,  0, 252 },
+   { 0, TA_WCLPRICE_TEST,   0, 251, 0, 0, 0, TA_SUCCESS, 100, 115.3725,   0, 252 },
+   { 0, TA_WCLPRICE_TEST,   0, 251, 0, 0, 0, TA_SUCCESS, 251, 107.965,    0, 252 },
+   { 0, TA_WCLPRICE_TEST, 251, 251, 0, 0, 0, TA_SUCCESS,   0, 107.965,  251,   1 }
 };
 
 #define NB_TEST (sizeof(tableTest)/sizeof(TA_Test))
@@ -249,24 +301,38 @@ static TA_Test tableTest[] =
 /* Issue #7 / SF bug 107: with identical prices over the period, CCI is 0/0.
  * Sub-epsilon FP residue used to slip past the exact "!= 0.0" guard and divide
  * into a spurious ~66.67; TA_IS_ZERO now returns 0.0. Cross-checks all backends
- * under --codegen. */
+ * under --codegen.
+ *
+ * The window average is a running sum (#560): a flat window must still answer
+ * 0.0 after a bar orders of magnitude larger has left it, through a spike or a
+ * level drop, in batch and through Update. */
 static ErrorNumber test_cci_uniform_zero( void )
 {
    static const int periods[] = { 5, 8, 14, 30 };
-   const int nbBars = 40;
-   TA_Real high[40], low[40], close[40], out[40];
+   enum { NB_BARS = 100, NB_SHAPES = 3 };
+   TA_Real high[NB_BARS], low[NB_BARS], close[NB_BARS], out[NB_BARS];
    TA_Integer outBegIdx, outNbElement;
    TA_RetCode retCode;
-   int k, i;
+   int k, i, shape, flatFrom;
 
-   for( i = 0; i < nbBars; i++ )
-      high[i] = low[i] = close[i] = 1.1;
-
+   for( shape = 0; shape < NB_SHAPES; shape++ )
    for( k = 0; k < (int)(sizeof(periods)/sizeof(periods[0])); k++ )
    {
       int period = periods[k];
 
-      retCode = TA_CCI( 0, nbBars-1, high, low, close, period,
+      /* 0: flat throughout. 1: one tick 1e5x the level. 2: a choppy stretch
+       * near 1000, then flat at 1.01. flatFrom is the first bar whose whole
+       * window is flat. */
+      for( i = 0; i < NB_BARS; i++ )
+      {
+         if( shape == 0 )      close[i] = 1.1;
+         else if( shape == 1 ) close[i] = (i == 14) ? 101.37*1e5 : 101.37;
+         else                  close[i] = (i < 42) ? 1000.0 + (double)((i*37)%101) : 1.01;
+         high[i] = low[i] = close[i];
+      }
+      flatFrom = (shape == 0) ? period-1 : (shape == 1) ? 14+period : 42+period-1;
+
+      retCode = TA_CCI( 0, NB_BARS-1, high, low, close, period,
                         &outBegIdx, &outNbElement, out );
       if( retCode != TA_SUCCESS )
       {
@@ -275,25 +341,344 @@ static ErrorNumber test_cci_uniform_zero( void )
          return TA_TESTUTIL_TFRR_BAD_RETCODE;
       }
 
-      for( i = 0; i < outNbElement; i++ )
+      for( i = flatFrom-outBegIdx; i < outNbElement; i++ )
       {
          if( out[i] != 0.0 )
          {
-            printf( "Fail: CCI uniform input period %d out[%d]=%.17g, expected 0.0 "
-                    "(issue #7 / SF bug #107)\n", period, i, out[i] );
+            printf( "Fail: CCI flat window shape %d period %d out[%d]=%.17g, expected 0.0 "
+                    "(issue #7 / SF bug #107)\n", shape, period, i, out[i] );
             return TA_TESTUTIL_TFRR_BAD_CALCULATION;
          }
       }
 
+      {
+         TA_CCI_Stream *stream;
+         TA_Real v;
+         retCode = TA_CCI_Open( &stream, high, low, close, period, period, &v );
+         if( retCode != TA_SUCCESS )
+         {
+            printf( "Fail: CCI_Open returned retCode=%d (period %d)\n", (int)retCode, period );
+            return TA_TESTUTIL_TFRR_BAD_RETCODE;
+         }
+         for( i = period; i < NB_BARS; i++ )
+         {
+            retCode = TA_CCI_Update( stream, high[i], low[i], close[i], &v );
+            if( retCode != TA_SUCCESS )
+            {
+               printf( "Fail: CCI_Update returned retCode=%d (period %d bar %d)\n",
+                       (int)retCode, period, i );
+               TA_CCI_Close( stream );
+               return TA_TESTUTIL_TFRR_BAD_RETCODE;
+            }
+            if( i >= flatFrom && v != 0.0 )
+            {
+               printf( "Fail: CCI_Update flat window shape %d period %d bar %d = %.17g, "
+                       "expected 0.0\n", shape, period, i, v );
+               TA_CCI_Close( stream );
+               return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+            }
+         }
+         TA_CCI_Close( stream );
+      }
+
       if( server_verify_active() )
       {
-         ErrorNumber errNb = server_verify( "CCI", 0, nbBars-1, nbBars,
+         ErrorNumber errNb = server_verify( "CCI", 0, NB_BARS-1, NB_BARS,
                                 retCode, outBegIdx, outNbElement,
                                 (const TA_Real*[]){ high, low, close, NULL },
                                 (double[]){ (double)period }, 1,
                                 (const TA_Real*[]){ out, NULL }, NULL );
          if( errNb != TA_TEST_PASS )
             return errNb;
+      }
+   }
+
+   return TA_TEST_PASS;
+}
+
+
+/* The running sum's two safeguards, each by a shape only it handles (#560).
+ * A drop too shallow to rebuild on the sum's peak, over a long period, leaves
+ * enough rounding that an identical-price window reads as a spread unless the
+ * sum is rebuilt once the window is flat. A spike far above the level leaves
+ * rounding that skews the ordinary windows after it unless the sum is rebuilt
+ * once it falls from its peak: there, a call started after the spike must
+ * agree. */
+static ErrorNumber test_cci_running_sum( void )
+{
+   enum { P_LONG = 1000, PRE = 1865, NB_LONG = PRE+P_LONG+20, NB_SPIKE = 200 };
+   static const int periods[] = { 5, 14, 30 };
+   static TA_Real price[NB_LONG], out[NB_LONG], out2[NB_LONG];
+   TA_Integer outBegIdx, outNbElement, outBegIdx2, outNbElement2;
+   TA_RetCode retCode;
+   int i, k;
+
+   for( i = 0; i < NB_LONG; i++ )
+      price[i] = (i < PRE) ? 1.25 + (double)((i*7)%17)*0.01 : 1.0;
+
+   retCode = TA_CCI( 0, NB_LONG-1, price, price, price, P_LONG,
+                     &outBegIdx, &outNbElement, out );
+   if( retCode != TA_SUCCESS )
+   {
+      printf( "Fail: CCI long period returned retCode=%d\n", (int)retCode );
+      return TA_TESTUTIL_TFRR_BAD_RETCODE;
+   }
+   for( i = PRE+P_LONG-1-outBegIdx; i < outNbElement; i++ )
+   {
+      if( out[i] != 0.0 )
+      {
+         printf( "Fail: CCI period %d flat window out[%d]=%.17g, expected 0.0\n",
+                 P_LONG, i, out[i] );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+   }
+
+   for( k = 0; k < (int)(sizeof(periods)/sizeof(periods[0])); k++ )
+   {
+      int period = periods[k];
+      int start = 20+period;
+
+      for( i = 0; i < NB_SPIKE; i++ )
+         price[i] = 100.0 + (double)((i*37)%101)*0.01;
+      price[20] *= 1e7;
+
+      retCode = TA_CCI( 0, NB_SPIKE-1, price, price, price, period,
+                        &outBegIdx, &outNbElement, out );
+      if( retCode == TA_SUCCESS )
+         retCode = TA_CCI( start, NB_SPIKE-1, price, price, price, period,
+                           &outBegIdx2, &outNbElement2, out2 );
+      if( retCode != TA_SUCCESS )
+      {
+         printf( "Fail: CCI spike returned retCode=%d (period %d)\n", (int)retCode, period );
+         return TA_TESTUTIL_TFRR_BAD_RETCODE;
+      }
+      for( i = 0; i < outNbElement2; i++ )
+      {
+         double a = out[outBegIdx2-outBegIdx+i];
+         if( fabs(a-out2[i]) > 1e-9 )
+         {
+            printf( "Fail: CCI period %d bar %d after a spike: %.17g from bar 0, "
+                    "%.17g from bar %d\n", period, outBegIdx2+i, a, out2[i], start );
+            return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+         }
+      }
+   }
+
+   return TA_TEST_PASS;
+}
+
+
+/* Issue #395: CCI divided by `0.015*meanDeviation` while its guard tested only
+ * the deviation. The guard's band is RELATIVE (TA_EPSILON*|average|) and the
+ * product's underflow is ABSOLUTE, so below |average| ~ 1.6e-308 the band admits
+ * a deviation whose scaled copy is exactly 0.0, and the division returned
+ * +/-Inf under TA_SUCCESS -- which `cci.yaml` does not declare and
+ * `checkExpectedValue` rejects outright.
+ *
+ * Testing the divisor makes such a window degenerate, so it takes the same 0.0
+ * arm an identical-price window does. That is the whole contract here: finite,
+ * and the documented flat answer.
+ *
+ * Keep all four fixture conditions -- period 2, H==L==C, even multiples of
+ * 2^-1074, consecutive bars distinct -- or the product stops underflowing and
+ * the leg silently stops discriminating. Pre-fix every bar came back +/-Inf. */
+static ErrorNumber test_cci_subnormal_finite( void )
+{
+   const int nbBars = 40;
+   TA_Real high[40], low[40], close[40], out[40];
+   TA_Integer outBegIdx, outNbElement;
+   TA_RetCode retCode;
+   double ulp, base;
+   int i;
+
+   ulp = ldexp( 1.0, -1074 );
+   if( !( ulp > 0.0 ) || !( ulp * 2.0 > 0.0 ) )
+   {
+      /* A host flushing subnormals to zero cannot construct the case at all.
+       * Say so rather than passing silently. */
+      printf( "Skipped: CCI subnormal test (this host flushes subnormals)\n" );
+      return TA_TEST_PASS;
+   }
+
+   base = 1000.0 * ulp;
+   for( i = 0; i < nbBars; i++ )
+      high[i] = low[i] = close[i] = (i & 1) ? base + 2.0*ulp : base;
+
+   retCode = TA_CCI( 0, nbBars-1, high, low, close, 2,
+                     &outBegIdx, &outNbElement, out );
+   if( retCode != TA_SUCCESS || outNbElement != nbBars-1 )
+   {
+      printf( "Fail: CCI subnormal input retCode=%d nbElement=%d\n",
+              (int)retCode, (int)outNbElement );
+      return TA_TESTUTIL_TFRR_BAD_RETCODE;
+   }
+
+   for( i = 0; i < outNbElement; i++ )
+   {
+      if( !isfinite( out[i] ) || out[i] != 0.0 )
+      {
+         printf( "Fail: CCI subnormal out[%d]=%.17g, expected 0 (#395)\n",
+                 i, out[i] );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+   }
+
+   return TA_TEST_PASS;
+}
+
+
+/* Issue #395: WILLR hoisted `(highest-lowest)/-100.0` and guarded that, so the
+ * guard tested a scaled copy of the divisor rather than the divisor, and the
+ * pre-scaling cost the endpoint exactness that keeps %R inside its documented
+ * range. Three independent consequences, one per group of legs below.
+ *
+ * Each leg names what reintroducing the defect does to it, because none of them
+ * is reachable from the reference corpus alone: legs 1-2 fail on the hoist,
+ * leg 3 on the hoist's underflow, leg 4 on removing the clamp, leg 5 on going
+ * back to an exact `!= 0.0` band. */
+static ErrorNumber test_willr_bound( const TA_History *history )
+{
+   TA_Real out[300], high[8], low[8], close[8];
+   TA_Integer outBegIdx, outNbElement;
+   TA_RetCode retCode;
+   double tiny;
+   int period, i;
+
+   /* 1: a close sitting on the window low is exactly -100, not one ulp past it.
+    * Bar 47 closes on its own low under bar 46's high, so period 2 puts it
+    * there. Pre-fix: -100.00000000000001. */
+   retCode = TA_WILLR( 0, 251, history->high, history->low, history->close, 2,
+                       &outBegIdx, &outNbElement, out );
+   if( retCode != TA_SUCCESS || outNbElement != 251 )
+   {
+      printf( "Fail: WILLR(2) retCode=%d nbElement=%d\n",
+              (int)retCode, (int)outNbElement );
+      return TA_TESTUTIL_TFRR_BAD_RETCODE;
+   }
+   if( out[46] != -100.0 )
+   {
+      printf( "Fail: WILLR close on the window low is %.17g, expected exactly "
+              "-100 (#395)\n", out[46] );
+      return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+   }
+
+   /* 2: and the whole output stays inside the documented range. */
+   for( period = 2; period <= 30; period++ )
+   {
+      retCode = TA_WILLR( 0, 251, history->high, history->low, history->close,
+                          period, &outBegIdx, &outNbElement, out );
+      if( retCode != TA_SUCCESS )
+      {
+         printf( "Fail: WILLR(%d) retCode=%d\n", period, (int)retCode );
+         return TA_TESTUTIL_TFRR_BAD_RETCODE;
+      }
+      for( i = 0; i < outNbElement; i++ )
+      {
+         if( !( out[i] >= -100.0 && out[i] <= 0.0 ) )
+         {
+            printf( "Fail: WILLR(%d) out[%d]=%.17g outside [-100,0] (#395)\n",
+                    period, i, out[i] );
+            return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+         }
+      }
+   }
+
+   /* 3: a denormal range. The pre-scaled divisor underflowed to -0.0, so the
+    * window read as flat and a close on the period LOW came back 0 -- the value
+    * that means the period HIGH, the opposite end of the scale. */
+   tiny = 1e-322;
+   if( tiny > 0.0 )
+   {
+      for( i = 0; i < 8; i++ ) { high[i] = tiny; low[i] = 0.0; close[i] = 0.0; }
+      retCode = TA_WILLR( 0, 7, high, low, close, 3,
+                          &outBegIdx, &outNbElement, out );
+      if( retCode != TA_SUCCESS )
+         return TA_TESTUTIL_TFRR_BAD_RETCODE;
+      for( i = 0; i < outNbElement; i++ )
+      {
+         if( out[i] != -100.0 )
+         {
+            printf( "Fail: WILLR denormal range out[%d]=%.17g, expected -100 "
+                    "(#395)\n", i, out[i] );
+            return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+         }
+      }
+   }
+   else
+      printf( "Skipped: WILLR denormal leg (this host flushes subnormals)\n" );
+
+   /* 4: the clamp's only reachable domain. A close outside its own bar is the
+    * one input the arithmetic cannot bound, and TA-Lib does not validate
+    * low <= close <= high -- so the clamp is what makes [-100,0] a guarantee
+    * rather than a property of well-formed input. Pre-fix: +/-10000. */
+   for( i = 0; i < 8; i++ ) { high[i] = 100.0; low[i] = 99.0; close[i] = 200.0; }
+   retCode = TA_WILLR( 0, 7, high, low, close, 3, &outBegIdx, &outNbElement, out );
+   if( retCode != TA_SUCCESS )
+      return TA_TESTUTIL_TFRR_BAD_RETCODE;
+   for( i = 0; i < outNbElement; i++ )
+   {
+      if( out[i] != 0.0 )
+      {
+         printf( "Fail: WILLR close above the window high out[%d]=%.17g, "
+                 "expected 0 (#395)\n", i, out[i] );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+   }
+   if( server_verify_active() )
+   {
+      ErrorNumber errNb = server_verify( "WILLR", 0, 7, 8,
+                             retCode, outBegIdx, outNbElement,
+                             (const TA_Real*[]){ high, low, close, NULL },
+                             (double[]){ 3.0 }, 1,
+                             (const TA_Real*[]){ out, NULL }, NULL );
+      if( errNb != TA_TEST_PASS )
+         return errNb;
+   }
+
+   for( i = 0; i < 8; i++ ) close[i] = 0.0;
+   retCode = TA_WILLR( 0, 7, high, low, close, 3, &outBegIdx, &outNbElement, out );
+   if( retCode != TA_SUCCESS )
+      return TA_TESTUTIL_TFRR_BAD_RETCODE;
+   for( i = 0; i < outNbElement; i++ )
+   {
+      if( out[i] != -100.0 )
+      {
+         printf( "Fail: WILLR close below the window low out[%d]=%.17g, "
+                 "expected -100 (#395)\n", i, out[i] );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+   }
+   if( server_verify_active() )
+   {
+      ErrorNumber errNb = server_verify( "WILLR", 0, 7, 8,
+                             retCode, outBegIdx, outNbElement,
+                             (const TA_Real*[]){ high, low, close, NULL },
+                             (double[]){ 3.0 }, 1,
+                             (const TA_Real*[]){ out, NULL }, NULL );
+      if( errNb != TA_TEST_PASS )
+         return errNb;
+   }
+
+   /* 5: one ulp of 100.0 is a flat window. 1.4210854715202004e-14 is 2^-46, so
+    * both operands and their difference are exact -- this is the relative band
+    * doing work an exact `!= 0.0` cannot, and the only leg that sees it
+    * (issue #107, and what STOCH/STOCHF have answered since #390). */
+   for( i = 0; i < 8; i++ )
+   {
+      high[i]  = 100.0;
+      low[i]   = 100.0 - 1.4210854715202004e-14;
+      close[i] = low[i];
+   }
+   retCode = TA_WILLR( 0, 7, high, low, close, 3, &outBegIdx, &outNbElement, out );
+   if( retCode != TA_SUCCESS )
+      return TA_TESTUTIL_TFRR_BAD_RETCODE;
+   for( i = 0; i < outNbElement; i++ )
+   {
+      if( out[i] != 0.0 )
+      {
+         printf( "Fail: WILLR machine-flat window out[%d]=%.17g, expected 0 "
+                 "(#395)\n", i, out[i] );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
       }
    }
 
@@ -412,6 +797,219 @@ static ErrorNumber test_wad_published_vectors( void )
 }
 
 /**** Global functions definitions.   ****/
+
+/* A 2e17 bar among ordinary ones leaves the running totals below zero once it
+ * retires, and a total that comes out negative must be rebuilt from the
+ * window: no output may be negative, every bar the spike has left must match
+ * fresh window totals, and the stream must agree with the batch bit for bit
+ * (#588). */
+static void cancel_bars( double spike, double closeFrac, TA_Real h[], TA_Real l[], TA_Real c[], int n )
+{
+   int i;
+   for( i = 0; i < n; i++ )
+   {
+      double b = 100.0 + (i % 5) * 1.37 + (i % 3) * 0.61;
+      h[i] = b + 1.1;
+      l[i] = b - 0.9;
+      c[i] = b + 0.3;
+   }
+   h[5] = spike;
+   l[5] = -spike;
+   c[5] = spike * closeFrac;
+}
+
+/* Every language server must reproduce the batch bit for bit on these bars,
+ * which the codegen sweep never sends, and so must the stream opened past the
+ * longest window. */
+static ErrorNumber ultosc_cross_check( const char *tag, const TA_Real h[],
+                                       const TA_Real l[], const TA_Real c[],
+                                       int n, const int periods[3],
+                                       const TA_Real out[], TA_Integer beg,
+                                       TA_Integer nb )
+{
+   TA_ULTOSC_Stream *stream;
+   TA_RetCode rc;
+   TA_Real v;
+   int i;
+
+   if( server_verify_active() )
+   {
+      int cmpBefore = server_verify_comparisons();
+      ErrorNumber e = server_verify( "ULTOSC", 0, n - 1, n, TA_SUCCESS, beg, nb,
+                                     (const TA_Real*[]){ h, l, c, NULL },
+                                     (double[]){ periods[0], periods[1], periods[2] }, 3,
+                                     (const TA_Real*[]){ out, NULL }, NULL );
+      if( e != TA_TEST_PASS )
+         return e;
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "ULTOSC %s: compared no server despite live pipes\n", tag );
+         return TA_SV_ROUTED_VACUOUS;
+      }
+   }
+
+   rc = TA_ULTOSC_Open( &stream, h, l, c, periods[2] + 1,
+                        periods[0], periods[1], periods[2], &v );
+   for( i = periods[2] + 1; rc == TA_SUCCESS && i < n; i++ )
+   {
+      rc = TA_ULTOSC_Update( stream, h[i], l[i], c[i], &v );
+      if( rc == TA_SUCCESS && memcmp( &v, &out[i-periods[2]], sizeof(TA_Real) ) != 0 )
+      {
+         printf( "ULTOSC Fail: %s bar %d: stream %.17g, batch %.17g\n",
+                 tag, i, v, out[i-periods[2]] );
+         TA_ULTOSC_Close( stream );
+         return TA_ULTOSC_CANCEL;
+      }
+   }
+   if( rc != TA_SUCCESS )
+   {
+      printf( "ULTOSC Fail: the %s stream returned %d\n", tag, (int)rc );
+      return TA_ULTOSC_CANCEL;
+   }
+   TA_ULTOSC_Close( stream );
+   return TA_TEST_PASS;
+}
+
+static ErrorNumber test_ultosc_cancel( void )
+{
+   static const int periods[3] = { 2, 3, 4 };
+   TA_Real h[24], l[24], c[24], out[24];
+   TA_Integer beg, nb;
+   int i, j, w;
+
+   cancel_bars( 2e17, -0.25, h, l, c, 24 );
+   if( TA_ULTOSC( 0, 23, h, l, c, periods[0], periods[1], periods[2],
+                  &beg, &nb, out ) != TA_SUCCESS )
+   {
+      printf( "ULTOSC Fail: the spike call failed\n" );
+      return TA_ULTOSC_CANCEL;
+   }
+   for( i = 0; i < nb; i++ )
+   {
+      int bar = beg + i;
+      double want = 0.0;
+      if( out[i] < 0.0 )
+      {
+         printf( "ULTOSC Fail: bar %d is %.17g after the 2e17 spike\n", bar, out[i] );
+         return TA_ULTOSC_CANCEL;
+      }
+      /* Bar 6's terms are the last to read the spike. */
+      if( bar - periods[2] + 1 <= 6 )
+         continue;
+      for( w = 0; w < 3; w++ )
+      {
+         double a = 0.0, b = 0.0;
+         for( j = bar - periods[w] + 1; j <= bar; j++ )
+         {
+            double trueLow  = l[j] < c[j-1] ? l[j] : c[j-1];
+            double trueHigh = h[j] > c[j-1] ? h[j] : c[j-1];
+            a += c[j] - trueLow;
+            b += trueHigh - trueLow;
+         }
+         if( b > 0.0 )
+            want += (w == 0 ? 4.0 : w == 1 ? 2.0 : 1.0) * (a / b);
+      }
+      want = 100.0 * (want / 7.0);
+      if( fabs( out[i] - want ) > 1e-9 )
+      {
+         printf( "ULTOSC Fail: bar %d is %.17g after the 2e17 spike, fresh totals "
+                 "give %.17g\n", bar, out[i], want );
+         return TA_ULTOSC_CANCEL;
+      }
+   }
+
+   return ultosc_cross_check( "spike", h, l, c, 24, periods, out, beg, nb );
+}
+
+/* A spike closing at its high, then bars held at that close: once a whole
+ * window is held, every total is exactly zero and so is the output, though
+ * the spike left residue in the totals when it retired. */
+static ErrorNumber test_ultosc_held_after_spike( void )
+{
+   static const int periods[3] = { 2, 3, 4 };
+   TA_Real h[24], l[24], c[24], out[24];
+   TA_Integer beg, nb;
+   int i, compared = 0;
+
+   cancel_bars( 0.0, 0.0, h, l, c, 24 );
+   h[5] = 5e9;
+   l[5] = l[4];
+   c[5] = 5e9;
+   for( i = 6; i < 24; i++ )
+      h[i] = l[i] = c[i] = 5e9;
+   if( TA_ULTOSC( 0, 23, h, l, c, periods[0], periods[1], periods[2],
+                  &beg, &nb, out ) != TA_SUCCESS )
+   {
+      printf( "ULTOSC Fail: the held-after-spike call failed\n" );
+      return TA_ULTOSC_CANCEL;
+   }
+   for( i = 0; i < nb; i++ )
+   {
+      int bar = beg + i;
+      if( bar - periods[2] + 1 <= 5 )
+         continue;
+      compared++;
+      if( out[i] != 0.0 )
+      {
+         printf( "ULTOSC Fail: bar %d is %.17g on a held window after a spike, "
+                 "expected 0.0\n", bar, out[i] );
+         return TA_ULTOSC_CANCEL;
+      }
+   }
+   if( compared == 0 )
+   {
+      printf( "ULTOSC Fail: the held-after-spike test compared no bar\n" );
+      return TA_ULTOSC_CANCEL;
+   }
+   return ultosc_cross_check( "held-after-spike", h, l, c, 24, periods, out, beg, nb );
+}
+
+/* A close far below its low cancels against the next bar's a-term, which reads
+ * it as its true low, and the cancellation leaves the shorter totals negative
+ * while the bad bar is still in the longest window, so no rebuild runs. Once
+ * that bar retires, no output may be negative. */
+static ErrorNumber test_ultosc_malformed_retires( void )
+{
+   static const int periods[3] = { 2, 3, 4 };
+   TA_Real h[24], l[24], c[24], out[24];
+   TA_Integer beg, nb;
+   int i, compared = 0;
+
+   for( i = 0; i < 24; i++ )
+   {
+      double b = 100.0 + ((i * 112) % 7) * 0.71 + ((i * 115) % 5) * 0.37;
+      h[i] = round( (b + 0.1 + ((i * 112) % 3) * 0.4) * 100.0 ) / 100.0;
+      l[i] = round( (b - 0.2 - ((i + 112) % 4) * 0.3) * 100.0 ) / 100.0;
+      c[i] = round( (l[i] + (h[i] - l[i]) * ((i * 112) % 5) / 4.0) * 100.0 ) / 100.0;
+   }
+   c[5] = l[5] - 2e16;
+   if( TA_ULTOSC( 0, 23, h, l, c, periods[0], periods[1], periods[2],
+                  &beg, &nb, out ) != TA_SUCCESS )
+   {
+      printf( "ULTOSC Fail: the malformed-close call failed\n" );
+      return TA_ULTOSC_CANCEL;
+   }
+   for( i = 0; i < nb; i++ )
+   {
+      int bar = beg + i;
+      if( bar - periods[2] + 1 <= 5 )
+         continue;
+      compared++;
+      if( out[i] < 0.0 )
+      {
+         printf( "ULTOSC Fail: bar %d is %.17g, its window holds no close "
+                 "below its low\n", bar, out[i] );
+         return TA_ULTOSC_CANCEL;
+      }
+   }
+   if( compared == 0 )
+   {
+      printf( "ULTOSC Fail: the malformed-close test compared no bar\n" );
+      return TA_ULTOSC_CANCEL;
+   }
+   return ultosc_cross_check( "malformed-close", h, l, c, 24, periods, out, beg, nb );
+}
+
 ErrorNumber test_func_per_hlc( TA_History *history )
 {
    unsigned int i;
@@ -425,6 +1023,50 @@ ErrorNumber test_func_per_hlc( TA_History *history )
    if( retValue != TA_TEST_PASS )
    {
       printf( "Failed CCI uniform-input test (Code=%d)\n", retValue );
+      return retValue;
+   }
+
+   retValue = test_ultosc_cancel();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "Failed ULTOSC spike test (Code=%d)\n", retValue );
+      return retValue;
+   }
+
+   retValue = test_ultosc_held_after_spike();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "Failed ULTOSC held-after-spike test (Code=%d)\n", retValue );
+      return retValue;
+   }
+
+   retValue = test_ultosc_malformed_retires();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "Failed ULTOSC malformed-close test (Code=%d)\n", retValue );
+      return retValue;
+   }
+
+   retValue = test_cci_running_sum();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "Failed CCI running-sum test (Code=%d)\n", retValue );
+      return retValue;
+   }
+
+   /* CCI on subnormal prices: finite, and exact (#395). */
+   retValue = test_cci_subnormal_finite();
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "Failed CCI subnormal test (Code=%d)\n", retValue );
+      return retValue;
+   }
+
+   /* WILLR's [-100,0] bound and its degenerate windows (#395). */
+   retValue = test_willr_bound( history );
+   if( retValue != TA_TEST_PASS )
+   {
+      printf( "Failed WILLR bound test (Code=%d)\n", retValue );
       return retValue;
    }
 
@@ -607,6 +1249,30 @@ static TA_RetCode rangeTestFunction( TA_Integer    startIdx,
       *lookback = TA_WAD_Lookback();
       break;
 
+   case TA_TYPPRICE_TEST:
+      retCode = TA_TYPPRICE( startIdx,
+                             endIdx,
+                             testParam->high,
+                             testParam->low,
+                             testParam->close,
+                             outBegIdx,
+                             outNbElement,
+                             outputBuffer );
+      *lookback = TA_TYPPRICE_Lookback();
+      break;
+
+   case TA_WCLPRICE_TEST:
+      retCode = TA_WCLPRICE( startIdx,
+                             endIdx,
+                             testParam->high,
+                             testParam->low,
+                             testParam->close,
+                             outBegIdx,
+                             outNbElement,
+                             outputBuffer );
+      *lookback = TA_WCLPRICE_Lookback();
+      break;
+
    default:
       retCode = TA_INTERNAL_ERROR(132);
    }
@@ -710,6 +1376,24 @@ static TA_RetCode do_call( const TA_Test *test,
                         output );
       break;
 
+   case TA_TYPPRICE_TEST:
+      retCode = TA_TYPPRICE( test->startIdx,
+                             test->endIdx,
+                             high, low, close,
+                             outBegIdx,
+                             outNbElement,
+                             output );
+      break;
+
+   case TA_WCLPRICE_TEST:
+      retCode = TA_WCLPRICE( test->startIdx,
+                             test->endIdx,
+                             high, low, close,
+                             outBegIdx,
+                             outNbElement,
+                             output );
+      break;
+
    default:
       retCode = TA_INTERNAL_ERROR(133);
    }
@@ -795,6 +1479,24 @@ static ErrorNumber do_test( const TA_History *history,
          break;
       case TA_WAD_TEST:
          funcName = "WAD";
+         errNb = server_verify(funcName, test->startIdx, test->endIdx, history->nbBars,
+                               retCode, outBegIdx, outNbElement,
+                               (const TA_Real*[]){ gBuffer[0].in, gBuffer[1].in,
+                                                   gBuffer[2].in, NULL },
+                               NULL, 0,
+                               (const TA_Real*[]){ gBuffer[0].out0, NULL }, NULL);
+         break;
+      case TA_TYPPRICE_TEST:
+         funcName = "TYPPRICE";
+         errNb = server_verify(funcName, test->startIdx, test->endIdx, history->nbBars,
+                               retCode, outBegIdx, outNbElement,
+                               (const TA_Real*[]){ gBuffer[0].in, gBuffer[1].in,
+                                                   gBuffer[2].in, NULL },
+                               NULL, 0,
+                               (const TA_Real*[]){ gBuffer[0].out0, NULL }, NULL);
+         break;
+      case TA_WCLPRICE_TEST:
+         funcName = "WCLPRICE";
          errNb = server_verify(funcName, test->startIdx, test->endIdx, history->nbBars,
                                retCode, outBegIdx, outNbElement,
                                (const TA_Real*[]){ gBuffer[0].in, gBuffer[1].in,

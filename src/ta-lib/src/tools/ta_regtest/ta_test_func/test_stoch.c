@@ -348,8 +348,8 @@ static ErrorNumber test_stoch_epsilon_issue107( void )
  * exact `diff != 0.0` divided the residue into 100. These golden FastK values are
  * the FIXED output — an A/B rebuild confirmed they differ from the pre-fix output
  * (reverting the guard flips several FastK entries from 0 back to 100). This pins
- * the new behaviour directly, without comparing against the wrong 0.6.4 oracle
- * (STOCHRSI is excluded from --fuzz-064 for exactly that reason). */
+ * the new behaviour directly: a release that predates the fix is the wrong
+ * oracle for it, so that release's ta_ref member excludes STOCHRSI. */
 static ErrorNumber test_stochrsi_epsilon_issue107( void )
 {
    static const double in[40] = {
@@ -724,11 +724,11 @@ static ErrorNumber do_test( const TA_History *history,
       /* Two implementations of one function: compared at a tolerance,
        * not bit-for-bit.
        */
-      errNb = checkSameContentApprox( gBuffer[1].out0, gBuffer[0].out0 );
+      errNb = checkSameOutputApprox( gBuffer[1].out0, gBuffer[0].out0 );
       if( errNb != TA_TEST_PASS )
          return errNb;
 
-      errNb = checkSameContentApprox( gBuffer[1].out1, gBuffer[0].out1 );
+      errNb = checkSameOutputApprox( gBuffer[1].out1, gBuffer[0].out1 );
       if( errNb != TA_TEST_PASS )
          return errNb;
    }

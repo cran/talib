@@ -7,6 +7,7 @@
 #ifndef WRAPPER_H
 #define WRAPPER_H
 
+#include "MAType.h"
 #include "NA-handling.h"
 #include "Rinternals.h"
 #include "attributes.h"
@@ -27,7 +28,9 @@
 // their R counterpart
 #define OPTIONAL_INTEGER(n) (int, Rf_asInteger, n, )
 #define OPTIONAL_DOUBLE(n) (double, Rf_asReal, n, )
-#define OPTIONAL_MATYPE(n) (int, Rf_asInteger, n, (TA_MAType))
+// NOTE: MATypes are passed from R as normalized codes and are
+//       mapped to their TA_MAType in MAType.h
+#define OPTIONAL_MATYPE(n) (TA_MAType, as_TA_MAType, n, )
 
 // output element type tag (TA_DOUBLE|TA_INTEGER) -> R type/accessor
 #define TA_SXP(RT) TA_CAT(TA_SXP_, RT)
@@ -87,6 +90,9 @@
 #define TA_LB_PARAMS_6(OPTS_) TA_JOIN(TA_LB_ARG, OPTS_)
 #define TA_LB_PARAMS_7(OPTS_) TA_JOIN(TA_LB_ARG, OPTS_)
 #define TA_LB_PARAMS_8(OPTS_) TA_JOIN(TA_LB_ARG, OPTS_)
+#define TA_LB_PARAMS_9(OPTS_) TA_JOIN(TA_LB_ARG, OPTS_)
+#define TA_LB_PARAMS_10(OPTS_) TA_JOIN(TA_LB_ARG, OPTS_)
+#define TA_LB_PARAMS_11(OPTS_) TA_JOIN(TA_LB_ARG, OPTS_)
 
 //
 #define TA_ALLOC(RT, OUTS_)                                                    \
@@ -99,6 +105,9 @@
 #define TA_OUT_PTRS_3(RT)                                                      \
   TA_ACC(RT)(out) + 0 * ta_n, TA_ACC(RT)(out) + 1 * ta_n,                      \
     TA_ACC(RT)(out) + 2 * ta_n
+#define TA_OUT_PTRS_4(RT)                                                      \
+  TA_ACC(RT)(out) + 0 * ta_n, TA_ACC(RT)(out) + 1 * ta_n,                      \
+    TA_ACC(RT)(out) + 2 * ta_n, TA_ACC(RT)(out) + 3 * ta_n
 
 // One shift per output column; column count is a compile-time literal. The
 // offset restores the stripped lead rows on top of TA-Lib's begIdx; with
@@ -132,6 +141,7 @@
 #define TA_OUT_COLNAMES_1(NAMES_) TA_OUT_COLNAMES_MANY(NAMES_)
 #define TA_OUT_COLNAMES_2(NAMES_) TA_OUT_COLNAMES_MANY(NAMES_)
 #define TA_OUT_COLNAMES_3(NAMES_) TA_OUT_COLNAMES_MANY(NAMES_)
+#define TA_OUT_COLNAMES_4(NAMES_) TA_OUT_COLNAMES_MANY(NAMES_)
 #define TA_OUT_COLNAMES_MANY(NAMES_)                                           \
   {                                                                            \
     static const char *ta_cn[] = {TA_APPLY(TA_OUT_COLNAME, NAMES_)};           \
@@ -140,15 +150,20 @@
 
 // candlestick normalization seam
 //   Only CANDLESTICK indicators carry the extra SEXP s_normalize control arg.
-//   TA_NORM_ARG appends it to the signature; TA_NORM_APPLY divides the dense
-//   computed region by 100 (before padding, so NA slots are never touched);
+//   TA_NORM_ARG appends it to the signature; TA_NORM_APPLY coerces the
+//   finished integer matrix to double and divides it by 100 (attributes are
+//   kept, NA stays NA), so the +/-80 weak signals survive as +/-0.8. Without
+//   normalization the output stays integer;
 //   TA_NORM_ARITY bumps the registered .Call arity. NOT_CANDLESTICK -> nothing.
 #define TA_NORM_ARG_CANDLESTICK , SEXP s_normalize
 #define TA_NORM_ARG_NOT_CANDLESTICK
 
 #define TA_NORM_APPLY_CANDLESTICK(RT)                                          \
-  if (Rf_asLogical(s_normalize) == TRUE)                                       \
-    normalize(TA_ACC(RT)(out), nbElement, 100, 0);
+  if (Rf_asLogical(s_normalize) == TRUE) {                                     \
+    out = PROTECT(Rf_coerceVector(out, REALSXP));                              \
+    protection_counter++;                                                      \
+    normalize(REAL(out), (int)ta_n, 100, 0);                                   \
+  }
 #define TA_NORM_APPLY_NOT_CANDLESTICK(RT)
 
 #define TA_NORM_ARITY_CANDLESTICK 1
@@ -234,8 +249,6 @@
       );                                                                        \
                                                                                 \
       ta_check(return_value, "TA_" #NAME);                                      \
-                                                                                \
-      TA_CAT(TA_NORM_APPLY_, KIND)(RT)                                          \
     }                                                                           \
     if (ta_bridge) {                                                            \
       TA_OUT_SCATTER(RT, OUTS_)                                                 \
@@ -263,6 +276,8 @@
     SET_STRING_ELT(TA_CLASS, 1, Rf_mkChar("matrix"));                           \
     SET_STRING_ELT(TA_CLASS, 2, Rf_mkChar("array"));                            \
     Rf_setAttrib(out, R_ClassSymbol, TA_CLASS);                                 \
+                                                                                \
+    TA_CAT(TA_NORM_APPLY_, KIND)(RT)                                            \
                                                                                 \
     UNPROTECT(protection_counter);                                              \
     return out;                                                                 \

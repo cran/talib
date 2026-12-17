@@ -8,18 +8,12 @@
 #' @templateVar .family Pattern Recognition
 #' @templateVar .formula ~open + high + low + close
 #'
-#' @returns
-#' An object of same [class] and [length] of `x`:
+#' @description
+#' \[DESCRIPTION OF THE INDICATOR\]
 #'
-#' \describe{
-#'  \item{CDLBELTHOLD}{[integer]}
-#' }
+#' @section Formula:
+#' \[DESCRIPTION OF THE FORMULA\]
 #'
-#' Pattern codes depend on `options(talib.normalize)`:
-#'
-#' * If `TRUE`: `1` = identified pattern; `-1` = identified bearish pattern.
-#' * If `FALSE`: `100` = identified pattern; `-100` = identified bearish pattern.
-#' * `0` = no pattern.
 #'
 #' @template description
 #' @template candlestick
@@ -101,7 +95,7 @@ belt_hold.default <- function(
 	)
 
 	## add column name
-	colnames(x) <- "CDLBELTHOLD"
+	colnames(x) <- "BeltHold"
 
 	## readd rownames
 	set_index(x, x_names)
@@ -183,121 +177,4 @@ CDLBELTHOLD_lookback <- beltHold_lookback <- belt_hold_lookback <- function(
 	.Call(
 		C_impl_ta_CDLBELTHOLD_lookback
 	)
-}
-
-#' @usage NULL
-#' @aliases belt_hold
-#'
-#' @export
-belt_hold.plotly <- function(
-	x,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check that input value
-	## 'x' is <plotly>-object
-	assert_plotly_object(x)
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {plotly}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~ open + high + low + close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- belt_hold(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		na.bridge = na.bridge
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {plotly}-object
-	state <- .chart_state()
-	plotly_object <- pattern_ly(
-		p = state[["main"]],
-		x = constructed_indicator,
-		high = constructed_series[[2]],
-		low = constructed_series[[3]],
-		pattern_name = "belt_hold",
-		agnostic = FALSE
-	)
-	state[["main"]] <- plotly_object
-
-	plotly_object
-}
-
-#' @usage NULL
-#' @aliases belt_hold
-#'
-#' @export
-belt_hold.ggplot <- function(
-	x,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check ggplot2 availability
-	assert_ggplot2()
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {ggplot}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~ open + high + low + close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- belt_hold(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		na.bridge = na.bridge
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {ggplot2}-object
-	state <- .chart_state()
-	ggplot_object <- pattern_gg(
-		p = state[["main"]],
-		x = constructed_indicator,
-		high = constructed_series[[2]],
-		low = constructed_series[[3]],
-		pattern_name = "belt_hold",
-		agnostic = FALSE
-	)
-	state[["main"]] <- ggplot_object
-
-	ggplot_object
 }

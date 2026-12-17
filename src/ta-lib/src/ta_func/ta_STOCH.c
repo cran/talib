@@ -65,6 +65,10 @@
  *               small enough to fall under it.
  *  082726 MF,CC Fix #269. Answer a rejected %D ma() before the copy, not after:
  *               the stale *outNBElement overran outSlowK by lookbackDSlow.
+ *  090626 MF,CC Fix #390. Divide by the range, scale after: the hoisted
+ *               `(highest-lowest)/100.0` underflowed to 0.0 on a denormal
+ *               range that the guard still called "not flat".
+ *  112726 MF,CC Seed on the first bar under TA_EMAVariation_FIRST_BAR_SEED (#622).
  */
 
 TA_LIB_API int TA_STOCH_Lookback( int optInFastK_Period, int optInSlowK_Period, TA_MAType optInSlowK_MAType, int optInSlowD_Period, TA_MAType optInSlowD_MAType )
@@ -76,7 +80,7 @@ TA_LIB_API int TA_STOCH_Lookback( int optInFastK_Period, int optInSlowK_Period, 
       return -1;
    if( (int)optInSlowK_Period == TA_INTEGER_DEFAULT )
       optInSlowK_Period = 3;
-   else if( (int)optInSlowK_Period < 1 || (int)optInSlowK_Period > 100000 )
+   else if( (int)optInSlowK_Period < 1 || (int)optInSlowK_Period > 10000 )
       return -1;
    if( (int)optInSlowK_MAType == TA_INTEGER_DEFAULT || optInSlowK_MAType == TA_MAType_DEFAULT )
       optInSlowK_MAType = 0;
@@ -84,7 +88,7 @@ TA_LIB_API int TA_STOCH_Lookback( int optInFastK_Period, int optInSlowK_Period, 
       return -1;
    if( (int)optInSlowD_Period == TA_INTEGER_DEFAULT )
       optInSlowD_Period = 3;
-   else if( (int)optInSlowD_Period < 1 || (int)optInSlowD_Period > 100000 )
+   else if( (int)optInSlowD_Period < 1 || (int)optInSlowD_Period > 10000 )
       return -1;
    if( (int)optInSlowD_MAType == TA_INTEGER_DEFAULT || optInSlowD_MAType == TA_MAType_DEFAULT )
       optInSlowD_MAType = 0;
@@ -97,6 +101,15 @@ TA_LIB_API int TA_STOCH_Lookback( int optInFastK_Period, int optInSlowK_Period, 
    /* Add the smoothing being done for %D slow. */
    retValue += TA_MA_Lookback(optInSlowD_Period,optInSlowD_MAType);
    return retValue;
+}
+
+TA_LIB_API int TA_STOCH_DisplayShift( int optInFastK_Period, int optInSlowK_Period, TA_MAType optInSlowK_MAType, int optInSlowD_Period, TA_MAType optInSlowD_MAType, int outputIdx )
+{
+   if( TA_STOCH_Lookback( optInFastK_Period, optInSlowK_Period, optInSlowK_MAType, optInSlowD_Period, optInSlowD_MAType ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 2 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
@@ -118,7 +131,6 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
    double lowest;
    double highest;
    double tmp;
-   double diff;
    double *tempBuffer;
    int outIdx;
    int lowestIdx;
@@ -130,11 +142,12 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
    int trailingIdx;
    int today;
    int i;
+   int slowKIdx;
    int bufferIsAllocated;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInFastK_Period == TA_INTEGER_DEFAULT )
@@ -143,7 +156,7 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
       return TA_BAD_PARAM;
    if( (int)optInSlowK_Period == TA_INTEGER_DEFAULT )
       optInSlowK_Period = 3;
-   else if( (int)optInSlowK_Period < 1 || (int)optInSlowK_Period > 100000 )
+   else if( (int)optInSlowK_Period < 1 || (int)optInSlowK_Period > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInSlowK_MAType == TA_INTEGER_DEFAULT || optInSlowK_MAType == TA_MAType_DEFAULT )
       optInSlowK_MAType = 0;
@@ -151,7 +164,7 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
       return TA_BAD_PARAM;
    if( (int)optInSlowD_Period == TA_INTEGER_DEFAULT )
       optInSlowD_Period = 3;
-   else if( (int)optInSlowD_Period < 1 || (int)optInSlowD_Period > 100000 )
+   else if( (int)optInSlowD_Period < 1 || (int)optInSlowD_Period > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInSlowD_MAType == TA_INTEGER_DEFAULT || optInSlowD_MAType == TA_MAType_DEFAULT )
       optInSlowD_MAType = 0;
@@ -172,6 +185,7 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
    if( outSlowK == outSlowD )
       return TA_BAD_PARAM;
 
+   i = 0;
    /* With stochastic, there is a total of 4 different lines that
     * are defined: FASTK, FASTD, SLOWK and SLOWD.
     *
@@ -240,13 +254,24 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
     * requested range. (The range of k must consider all
     * the lookback involve with the smoothing).
     */
-   trailingIdx = startIdx - lookbackTotal;
+   /* The first-bar seed: Fast-K starts on its first bar, so Slow-K seeds
+    * there; %D seeds on the first Slow-K the call uses, as by default. A type
+    * with no stage reads only its own window, so its values do not move.
+    */
+   if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+   {
+      trailingIdx = 0;
+      slowKIdx = startIdx - lookbackDSlow - lookbackK;
+   } else 
+   {
+      trailingIdx = startIdx - lookbackTotal;
+      slowKIdx = 0;
+   }
    today = trailingIdx + lookbackK;
-   highestIdx = 0 - 1;
+   highestIdx = -1;
    lowestIdx = highestIdx;
    lowest = 0.0;
    highest = lowest;
-   diff = highest;
    /* Allocate a temporary buffer large enough to
     * store the K.
     *
@@ -290,12 +315,10 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
                lowest = tmp;
             }
          }
-         diff = (highest - lowest) / 100.0;
       } else if( tmp <= lowest )
       {
          lowestIdx = today;
          lowest = tmp;
-         diff = (highest - lowest) / 100.0;
       }
       /* Set the highest high */
       tmp = inHigh[today];
@@ -313,24 +336,24 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
                highest = tmp;
             }
          }
-         diff = (highest - lowest) / 100.0;
       } else if( tmp >= highest )
       {
          highestIdx = today;
          highest = tmp;
-         diff = (highest - lowest) / 100.0;
       }
-      /* Calculate stochastic. The guard is not an exact `diff != 0.0`: a
-       * machine-flat window leaves a sub-epsilon residue that an exact check
-       * would divide into [0,100] noise (issue #107 / STOCHRSI). It is the
-       * range against ITS OWN two extremes, not against a fixed band: the range
-       * carries the quote unit, so a constant put against it answers "flat" for
-       * every window of an instrument quoted below it and zeroed the whole
-       * output (issue #253).
+      /* Divide by the range itself and scale after: the guard has to test the
+       * very expression the division uses, or a scaling step can carry a
+       * guarded-non-zero into a zero divisor.
+       *
+       * The band is the range against ITS OWN two extremes, not a fixed
+       * constant: the range carries the quote unit, so a constant answers
+       * "flat" for every window of an instrument quoted below it (issue #253).
+       * It absorbs the machine-flat window an exact test would divide into
+       * [0,100] noise (issue #107 / STOCHRSI).
        */
       if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
       {
-         tempBuffer[outIdx++] = (inClose[today] - lowest) / diff;
+         tempBuffer[outIdx++] = (inClose[today] - lowest) / (highest - lowest) * 100.0;
       } else 
       {
          tempBuffer[outIdx++] = 0.0;
@@ -343,8 +366,8 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
     * Some documentation will refer to the smoothed version as being
     * "K-Slow", but often this end up to be shorten to "K".
     */
-   retCode = TA_MA(0,outIdx - 1,tempBuffer,optInSlowK_Period,optInSlowK_MAType,outBegIdx,outNBElement,tempBuffer);
-   if( retCode != TA_SUCCESS || (int)*outNBElement == 0 )
+   retCode = TA_MA(slowKIdx,outIdx - 1,tempBuffer,optInSlowK_Period,optInSlowK_MAType,outBegIdx,outNBElement,tempBuffer);
+   if( retCode != TA_SUCCESS || *outNBElement == 0 )
    {
       if( bufferIsAllocated )
       {
@@ -358,7 +381,7 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
    /* Calculate the %D which is simply a moving average of
     * the already smoothed %K.
     */
-   retCode = TA_MA(0,(int)*outNBElement - 1,tempBuffer,optInSlowD_Period,optInSlowD_MAType,outBegIdx,outNBElement,outSlowD);
+   retCode = TA_MA(0,*outNBElement - 1,tempBuffer,optInSlowD_Period,optInSlowD_MAType,outBegIdx,outNBElement,outSlowD);
    if( retCode != TA_SUCCESS )
    {
       /* Something wrong happen while processing %D? */
@@ -378,7 +401,7 @@ TA_LIB_API TA_RetCode TA_STOCH( int    startIdx,
    /* memmove, not memcpy: tempBuffer aliases outSlowK when the caller buffer is
     * reused as scratch, so source and destination overlap (issue #94).
     */
-   memmove(outSlowK,&tempBuffer[lookbackDSlow],(int)*outNBElement * sizeof(double));
+   memmove(outSlowK,&tempBuffer[lookbackDSlow],*outNBElement * sizeof(double));
    if( bufferIsAllocated )
    {
       free(tempBuffer);
@@ -409,7 +432,6 @@ TA_RetCode TA_S_STOCH( int    startIdx,
    double lowest;
    double highest;
    double tmp;
-   double diff;
    double *tempBuffer;
    int outIdx;
    int lowestIdx;
@@ -421,11 +443,12 @@ TA_RetCode TA_S_STOCH( int    startIdx,
    int trailingIdx;
    int today;
    int i;
+   int slowKIdx;
    int bufferIsAllocated;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInFastK_Period == TA_INTEGER_DEFAULT )
@@ -434,7 +457,7 @@ TA_RetCode TA_S_STOCH( int    startIdx,
       return TA_BAD_PARAM;
    if( (int)optInSlowK_Period == TA_INTEGER_DEFAULT )
       optInSlowK_Period = 3;
-   else if( (int)optInSlowK_Period < 1 || (int)optInSlowK_Period > 100000 )
+   else if( (int)optInSlowK_Period < 1 || (int)optInSlowK_Period > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInSlowK_MAType == TA_INTEGER_DEFAULT || optInSlowK_MAType == TA_MAType_DEFAULT )
       optInSlowK_MAType = 0;
@@ -442,7 +465,7 @@ TA_RetCode TA_S_STOCH( int    startIdx,
       return TA_BAD_PARAM;
    if( (int)optInSlowD_Period == TA_INTEGER_DEFAULT )
       optInSlowD_Period = 3;
-   else if( (int)optInSlowD_Period < 1 || (int)optInSlowD_Period > 100000 )
+   else if( (int)optInSlowD_Period < 1 || (int)optInSlowD_Period > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInSlowD_MAType == TA_INTEGER_DEFAULT || optInSlowD_MAType == TA_MAType_DEFAULT )
       optInSlowD_MAType = 0;
@@ -463,6 +486,7 @@ TA_RetCode TA_S_STOCH( int    startIdx,
    if( outSlowK == outSlowD )
       return TA_BAD_PARAM;
 
+   i = 0;
    lookbackK = optInFastK_Period - 1;
    lookbackKSlow = TA_MA_Lookback(optInSlowK_Period,optInSlowK_MAType);
    lookbackDSlow = TA_MA_Lookback(optInSlowD_Period,optInSlowD_MAType);
@@ -478,13 +502,20 @@ TA_RetCode TA_S_STOCH( int    startIdx,
       return TA_SUCCESS;
    }
    outIdx = 0;
-   trailingIdx = startIdx - lookbackTotal;
+   if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+   {
+      trailingIdx = 0;
+      slowKIdx = startIdx - lookbackDSlow - lookbackK;
+   } else 
+   {
+      trailingIdx = startIdx - lookbackTotal;
+      slowKIdx = 0;
+   }
    today = trailingIdx + lookbackK;
-   highestIdx = 0 - 1;
+   highestIdx = -1;
    lowestIdx = highestIdx;
    lowest = 0.0;
    highest = lowest;
-   diff = highest;
    bufferIsAllocated = 0;
    if( 0 || 0 || 0 )
    {
@@ -517,12 +548,10 @@ TA_RetCode TA_S_STOCH( int    startIdx,
                lowest = tmp;
             }
          }
-         diff = (highest - lowest) / 100.0;
       } else if( tmp <= lowest )
       {
          lowestIdx = today;
          lowest = tmp;
-         diff = (highest - lowest) / 100.0;
       }
       tmp = (double)inHigh[today];
       if( highestIdx < trailingIdx )
@@ -539,16 +568,14 @@ TA_RetCode TA_S_STOCH( int    startIdx,
                highest = tmp;
             }
          }
-         diff = (highest - lowest) / 100.0;
       } else if( tmp >= highest )
       {
          highestIdx = today;
          highest = tmp;
-         diff = (highest - lowest) / 100.0;
       }
       if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
       {
-         tempBuffer[outIdx++] = ((double)inClose[today] - lowest) / diff;
+         tempBuffer[outIdx++] = ((double)inClose[today] - lowest) / (highest - lowest) * 100.0;
       } else 
       {
          tempBuffer[outIdx++] = 0.0;
@@ -556,8 +583,8 @@ TA_RetCode TA_S_STOCH( int    startIdx,
       trailingIdx += 1;
       today += 1;
    }
-   retCode = TA_MA(0,outIdx - 1,tempBuffer,optInSlowK_Period,optInSlowK_MAType,outBegIdx,outNBElement,tempBuffer);
-   if( retCode != TA_SUCCESS || (int)*outNBElement == 0 )
+   retCode = TA_MA(slowKIdx,outIdx - 1,tempBuffer,optInSlowK_Period,optInSlowK_MAType,outBegIdx,outNBElement,tempBuffer);
+   if( retCode != TA_SUCCESS || *outNBElement == 0 )
    {
       if( bufferIsAllocated )
       {
@@ -567,7 +594,7 @@ TA_RetCode TA_S_STOCH( int    startIdx,
       *outNBElement= 0;
       return retCode;
    }
-   retCode = TA_MA(0,(int)*outNBElement - 1,tempBuffer,optInSlowD_Period,optInSlowD_MAType,outBegIdx,outNBElement,outSlowD);
+   retCode = TA_MA(0,*outNBElement - 1,tempBuffer,optInSlowD_Period,optInSlowD_MAType,outBegIdx,outNBElement,outSlowD);
    if( retCode != TA_SUCCESS )
    {
       if( bufferIsAllocated )
@@ -578,7 +605,7 @@ TA_RetCode TA_S_STOCH( int    startIdx,
       *outNBElement= 0;
       return retCode;
    }
-   memmove(outSlowK,&tempBuffer[lookbackDSlow],(int)*outNBElement * sizeof(double));
+   memmove(outSlowK,&tempBuffer[lookbackDSlow],*outNBElement * sizeof(double));
    if( bufferIsAllocated )
    {
       free(tempBuffer);
@@ -590,10 +617,12 @@ TA_RetCode TA_S_STOCH( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_STOCH_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_STOCH_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_STOCH_Value). */
+   double cur_outSlowK;
+   double cur_outSlowD;
    int optInFastK_Period;
    int optInSlowK_Period;
    TA_MAType optInSlowK_MAType;
@@ -601,7 +630,6 @@ struct TA_STOCH_Stream {
    TA_MAType optInSlowD_MAType;
    double lowest;
    double highest;
-   double diff;
    int lowestIdx;
    int highestIdx;
    int trailingIdx;
@@ -611,15 +639,8 @@ struct TA_STOCH_Stream {
    int xPhys;
    int xMask;
    double *x_inHigh;
-   double *xMirror_inHigh;
    double *x_inLow;
-   double *xMirror_inLow;
    double *x_inClose;
-   double *xMirror_inClose;
-   /* Peek runs the SAME step body on a scratch copy; sub handles are
-    * heap pointers a struct copy cannot clone, so the copy carries this
-    * flag and the step calls sub-Peek instead of sub-Update. */
-   int peekMode;
    TA_MA_Stream *sub0;
    TA_MA_Stream *sub1;
 };
@@ -629,30 +650,18 @@ static void TA_STOCH_ReleaseImpl( struct TA_STOCH_Stream *sp )
 {
    if( !sp ) return;
    if( sp->x_inHigh ) TA_Free( sp->x_inHigh );
-   if( sp->xMirror_inHigh ) TA_Free( sp->xMirror_inHigh );
    if( sp->x_inLow ) TA_Free( sp->x_inLow );
-   if( sp->xMirror_inLow ) TA_Free( sp->xMirror_inLow );
    if( sp->x_inClose ) TA_Free( sp->x_inClose );
-   if( sp->xMirror_inClose ) TA_Free( sp->xMirror_inClose );
    TA_Free( sp );
 }
 
 /* Private function, not in public API. */
 static TA_RetCode TA_STOCH_StepImpl( struct TA_STOCH_Stream *sp, double inHigh, double inLow, double inClose, double *outSlowK, double *outSlowD )
 {
-   double tmp;
    double cur_tempBuffer = 0.0;
    double cur_outSlowD = 0.0;
+   double tmp;
 
-   if( sp->today >= 1073741824 )
-   {
-      int rebaseShift = sp->trailingIdx & ~sp->xMask;
-      sp->today -= rebaseShift;
-      sp->trailingIdx -= rebaseShift;
-      sp->highestIdx -= rebaseShift;
-      sp->i -= rebaseShift;
-      sp->lowestIdx -= rebaseShift;
-   }
    sp->x_inHigh[sp->today & sp->xMask] = inHigh;
    sp->x_inLow[sp->today & sp->xMask] = inLow;
    sp->x_inClose[sp->today & sp->xMask] = inClose;
@@ -672,12 +681,10 @@ static TA_RetCode TA_STOCH_StepImpl( struct TA_STOCH_Stream *sp, double inHigh, 
             sp->lowest = tmp;
          }
       }
-      sp->diff = (sp->highest - sp->lowest) / 100.0;
    } else if( tmp <= sp->lowest )
    {
       sp->lowestIdx = sp->today;
       sp->lowest = tmp;
-      sp->diff = (sp->highest - sp->lowest) / 100.0;
    }
    /* Set the highest high */
    tmp = sp->x_inHigh[sp->today & sp->xMask];
@@ -695,24 +702,24 @@ static TA_RetCode TA_STOCH_StepImpl( struct TA_STOCH_Stream *sp, double inHigh, 
             sp->highest = tmp;
          }
       }
-      sp->diff = (sp->highest - sp->lowest) / 100.0;
    } else if( tmp >= sp->highest )
    {
       sp->highestIdx = sp->today;
       sp->highest = tmp;
-      sp->diff = (sp->highest - sp->lowest) / 100.0;
    }
-   /* Calculate stochastic. The guard is not an exact `diff != 0.0`: a
-    * machine-flat window leaves a sub-epsilon residue that an exact check
-    * would divide into [0,100] noise (issue #107 / STOCHRSI). It is the
-    * range against ITS OWN two extremes, not against a fixed band: the range
-    * carries the quote unit, so a constant put against it answers "flat" for
-    * every window of an instrument quoted below it and zeroed the whole
-    * output (issue #253).
+   /* Divide by the range itself and scale after: the guard has to test the
+    * very expression the division uses, or a scaling step can carry a
+    * guarded-non-zero into a zero divisor.
+    *
+    * The band is the range against ITS OWN two extremes, not a fixed
+    * constant: the range carries the quote unit, so a constant answers
+    * "flat" for every window of an instrument quoted below it (issue #253).
+    * It absorbs the machine-flat window an exact test would divide into
+    * [0,100] noise (issue #107 / STOCHRSI).
     */
    if( !TA_IS_ZERO_SCALED(sp->highest - sp->lowest, fabs(sp->highest) + fabs(sp->lowest)) )
    {
-      cur_tempBuffer = (sp->x_inClose[sp->today & sp->xMask] - sp->lowest) / sp->diff;
+      cur_tempBuffer = (sp->x_inClose[sp->today & sp->xMask] - sp->lowest) / (sp->highest - sp->lowest) * 100.0;
    } else 
    {
       cur_tempBuffer = 0.0;
@@ -722,19 +729,11 @@ static TA_RetCode TA_STOCH_StepImpl( struct TA_STOCH_Stream *sp, double inHigh, 
 
    /* Pipeline the new bar through the sub-streams (batch tail order). */
    {
-      TA_RetCode subRc;
-      if( sp->peekMode )
-         subRc = TA_MA_Peek( (const TA_MA_Stream *)sp->sub0, cur_tempBuffer, &cur_tempBuffer );
-      else
-         subRc = TA_MA_Update( sp->sub0, cur_tempBuffer, &cur_tempBuffer );
+      TA_RetCode subRc = TA_MA_Update( sp->sub0, cur_tempBuffer, &cur_tempBuffer );
       if( subRc != TA_SUCCESS ) return subRc;
    }
    {
-      TA_RetCode subRc;
-      if( sp->peekMode )
-         subRc = TA_MA_Peek( (const TA_MA_Stream *)sp->sub1, cur_tempBuffer, &cur_outSlowD );
-      else
-         subRc = TA_MA_Update( sp->sub1, cur_tempBuffer, &cur_outSlowD );
+      TA_RetCode subRc = TA_MA_Update( sp->sub1, cur_tempBuffer, &cur_outSlowD );
       if( subRc != TA_SUCCESS ) return subRc;
    }
    *outSlowK = cur_tempBuffer;
@@ -742,7 +741,7 @@ static TA_RetCode TA_STOCH_StepImpl( struct TA_STOCH_Stream *sp, double inHigh, 
    return TA_SUCCESS;
 }
 
-static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInFastK_Period, int optInSlowK_Period, TA_MAType optInSlowK_MAType, int optInSlowD_Period, TA_MAType optInSlowD_MAType, int *outBegIdx, int *outNBElement, double outSlowK[], double outSlowD[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_STOCH_OpenBody( struct TA_STOCH_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInFastK_Period, int optInSlowK_Period, TA_MAType optInSlowK_MAType, int optInSlowD_Period, TA_MAType optInSlowD_MAType, int *outBegIdx, int *outNBElement, double outSlowK[], double outSlowD[], int outStride )
 {
    struct TA_STOCH_Stream *sp;
    int endIdx;
@@ -755,38 +754,6 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
    TA_MA_Stream *sub0;
    TA_MA_Stream *sub1;
 
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inHigh || !inLow || !inClose || !outSlowK || !outSlowD ) return TA_BAD_PARAM;
-   if( (int)optInFastK_Period == TA_INTEGER_DEFAULT )
-      optInFastK_Period = 5;
-   else if( (int)optInFastK_Period < 1 || (int)optInFastK_Period > 100000 )
-      return TA_BAD_PARAM;
-   if( (int)optInSlowK_Period == TA_INTEGER_DEFAULT )
-      optInSlowK_Period = 3;
-   else if( (int)optInSlowK_Period < 1 || (int)optInSlowK_Period > 100000 )
-      return TA_BAD_PARAM;
-   if( (int)optInSlowK_MAType == TA_INTEGER_DEFAULT || optInSlowK_MAType == TA_MAType_DEFAULT )
-      optInSlowK_MAType = 0;
-   else if( (int)optInSlowK_MAType < TA_MATYPE_MIN || (int)optInSlowK_MAType > TA_MATYPE_MAX )
-      return TA_BAD_PARAM;
-   if( (int)optInSlowD_Period == TA_INTEGER_DEFAULT )
-      optInSlowD_Period = 3;
-   else if( (int)optInSlowD_Period < 1 || (int)optInSlowD_Period > 100000 )
-      return TA_BAD_PARAM;
-   if( (int)optInSlowD_MAType == TA_INTEGER_DEFAULT || optInSlowD_MAType == TA_MAType_DEFAULT )
-      optInSlowD_MAType = 0;
-   else if( (int)optInSlowD_MAType < TA_MATYPE_MIN || (int)optInSlowD_MAType > TA_MATYPE_MAX )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
-
    endIdx = historyLen - 1;
    dummyBegIdx = 0;
    dummyNBElement = 0;
@@ -794,7 +761,6 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
    subOpenDummy = 0.0;
    sub0 = NULL;
    sub1 = NULL;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement; (void)subRc; (void)subOpenDummy;
    if( outStride ) sc_outSlowK = outSlowK;
    else
    {
@@ -813,7 +779,6 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       double lowest;
       double highest;
       double tmp;
-      double diff;
       double *tempBuffer;
       int outIdx;
       int lowestIdx;
@@ -824,7 +789,8 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       int lookbackDSlow;
       int trailingIdx;
       int today;
-      int i;
+      int i = 0;
+      int slowKIdx;
       int bufferIsAllocated;
       /* With stochastic, there is a total of 4 different lines that
        * are defined: FASTK, FASTD, SLOWK and SLOWD.
@@ -874,6 +840,7 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
          /* Succeed... but no data in the output. */
          dummyBegIdx = 0;
          dummyNBElement = 0;
+         *outBegIdx = 0; *outNBElement = 0;
          TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD );
          return TA_INSUFFICIENT_HISTORY;
       }
@@ -895,13 +862,24 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
        * requested range. (The range of k must consider all
        * the lookback involve with the smoothing).
        */
-      trailingIdx = startIdx - lookbackTotal;
+      /* The first-bar seed: Fast-K starts on its first bar, so Slow-K seeds
+       * there; %D seeds on the first Slow-K the call uses, as by default. A type
+       * with no stage reads only its own window, so its values do not move.
+       */
+      if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+      {
+         trailingIdx = 0;
+         slowKIdx = startIdx - lookbackDSlow - lookbackK;
+      } else 
+      {
+         trailingIdx = startIdx - lookbackTotal;
+         slowKIdx = 0;
+      }
       today = trailingIdx + lookbackK;
-      highestIdx = 0 - 1;
+      highestIdx = -1;
       lowestIdx = highestIdx;
       lowest = 0.0;
       highest = lowest;
-      diff = highest;
       /* Allocate a temporary buffer large enough to
        * store the K.
        *
@@ -944,12 +922,10 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
                   lowest = tmp;
                }
             }
-            diff = (highest - lowest) / 100.0;
          } else if( tmp <= lowest )
          {
             lowestIdx = today;
             lowest = tmp;
-            diff = (highest - lowest) / 100.0;
          }
          /* Set the highest high */
          tmp = inHigh[today];
@@ -967,24 +943,24 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
                   highest = tmp;
                }
             }
-            diff = (highest - lowest) / 100.0;
          } else if( tmp >= highest )
          {
             highestIdx = today;
             highest = tmp;
-            diff = (highest - lowest) / 100.0;
          }
-         /* Calculate stochastic. The guard is not an exact `diff != 0.0`: a
-          * machine-flat window leaves a sub-epsilon residue that an exact check
-          * would divide into [0,100] noise (issue #107 / STOCHRSI). It is the
-          * range against ITS OWN two extremes, not against a fixed band: the range
-          * carries the quote unit, so a constant put against it answers "flat" for
-          * every window of an instrument quoted below it and zeroed the whole
-          * output (issue #253).
+         /* Divide by the range itself and scale after: the guard has to test the
+          * very expression the division uses, or a scaling step can carry a
+          * guarded-non-zero into a zero divisor.
+          *
+          * The band is the range against ITS OWN two extremes, not a fixed
+          * constant: the range carries the quote unit, so a constant answers
+          * "flat" for every window of an instrument quoted below it (issue #253).
+          * It absorbs the machine-flat window an exact test would divide into
+          * [0,100] noise (issue #107 / STOCHRSI).
           */
          if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
          {
-            tempBuffer[outIdx++] = (inClose[today] - lowest) / diff;
+            tempBuffer[outIdx++] = (inClose[today] - lowest) / (highest - lowest) * 100.0;
          } else 
          {
             tempBuffer[outIdx++] = 0.0;
@@ -1000,8 +976,8 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       /* Sub-stream 0: ma over `tempBuffer`, warmed from bar 0 up to the
        * sub-call's own startIdx (the seeding point). */
       {
-         subRc = TA_MA_OpenInternal( &sub0, tempBuffer, (0), (outIdx - 1) + 1, optInSlowK_Period, optInSlowK_MAType, &subOpenDummy );
-         if( subRc != TA_SUCCESS )
+         subRc = TA_MA_OpenInternal( &sub0, tempBuffer, (slowKIdx), (outIdx - 1) + 1, optInSlowK_Period, optInSlowK_MAType, &subOpenDummy );
+         if( TA_UNLIKELY(subRc != TA_SUCCESS) )
          {
             if( bufferIsAllocated )
             {
@@ -1011,8 +987,8 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
             return subRc;
          }
       }
-      retCode = TA_MA(0,outIdx - 1,tempBuffer,optInSlowK_Period,optInSlowK_MAType,&dummyBegIdx,&dummyNBElement,tempBuffer);
-      if( retCode != TA_SUCCESS || (int)dummyNBElement == 0 )
+      retCode = TA_MA(slowKIdx,outIdx - 1,tempBuffer,optInSlowK_Period,optInSlowK_MAType,&dummyBegIdx,&dummyNBElement,tempBuffer);
+      if( retCode != TA_SUCCESS || dummyNBElement == 0 )
       {
          if( bufferIsAllocated )
          {
@@ -1030,8 +1006,8 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       /* Sub-stream 1: ma over `tempBuffer`, warmed from bar 0 up to the
        * sub-call's own startIdx (the seeding point). */
       {
-         subRc = TA_MA_OpenAndFillInternal( &sub1, tempBuffer, (0), ((int)dummyNBElement - 1) + 1, optInSlowD_Period, optInSlowD_MAType, &dummyBegIdx, &dummyNBElement, sc_outSlowD );
-         if( subRc != TA_SUCCESS )
+         subRc = TA_MA_OpenAndFillInternal( &sub1, tempBuffer, (0), (dummyNBElement - 1) + 1, optInSlowD_Period, optInSlowD_MAType, &dummyBegIdx, &dummyNBElement, sc_outSlowD );
+         if( TA_UNLIKELY(subRc != TA_SUCCESS) )
          {
             if( bufferIsAllocated )
             {
@@ -1062,7 +1038,7 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       /* memmove, not memcpy: tempBuffer aliases outSlowK when the caller buffer is
        * reused as scratch, so source and destination overlap (issue #94).
        */
-      memmove(sc_outSlowK,&tempBuffer[lookbackDSlow],(int)dummyNBElement * sizeof(double));
+      memmove(sc_outSlowK,&tempBuffer[lookbackDSlow],dummyNBElement * sizeof(double));
       if( bufferIsAllocated )
       {
          free(tempBuffer);
@@ -1073,7 +1049,7 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       dummyBegIdx = startIdx;
 
       /* Capture the live producer state + sub handles. */
-      if( dummyNBElement < 1 ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); return TA_INSUFFICIENT_HISTORY; }
+      if( dummyNBElement < 1 ) { *outBegIdx = 0; *outNBElement = 0; TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); return TA_INSUFFICIENT_HISTORY; }
       sp = (struct TA_STOCH_Stream *)TA_Malloc( sizeof(*sp) );
       if( !sp ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
@@ -1084,7 +1060,6 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       sp->optInSlowD_MAType = optInSlowD_MAType;
       sp->lowest = lowest;
       sp->highest = highest;
-      sp->diff = diff;
       sp->lowestIdx = lowestIdx;
       sp->highestIdx = highestIdx;
       sp->trailingIdx = trailingIdx;
@@ -1097,16 +1072,10 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       sp->xMask = sp->xPhys - 1;
       sp->x_inHigh = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inHigh ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); TA_STOCH_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inHigh = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inHigh ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); TA_STOCH_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       sp->x_inLow = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inLow ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); TA_STOCH_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inLow = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inLow ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); TA_STOCH_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       sp->x_inClose = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inClose ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); TA_STOCH_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inClose = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inClose ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outSlowK ); if( !outStride ) TA_Free( sc_outSlowD ); TA_STOCH_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       { int fillJ;
         for( fillJ = historyLen - sp->xCap; fillJ < historyLen; fillJ++ )
         {
@@ -1125,9 +1094,65 @@ static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const doub
       if( !outStride ) TA_Free( sc_outSlowD );
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outSlowK = outSlowK[(*outNBElement - 1) * outStride];
+      sp->cur_outSlowD = outSlowD[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_STOCH_OpenFillFrame( struct TA_STOCH_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInFastK_Period, int optInSlowK_Period, TA_MAType optInSlowK_MAType, int optInSlowD_Period, TA_MAType optInSlowD_MAType, int *outBegIdx, int *outNBElement, double outSlowK[], double outSlowD[] )
+{
+   return TA_STOCH_OpenBody( stream, inHigh, inLow, inClose, startIdx, historyLen, optInFastK_Period, optInSlowK_Period, optInSlowK_MAType, optInSlowD_Period, optInSlowD_MAType, outBegIdx, outNBElement, outSlowK, outSlowD, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_STOCH_OpenSinkFrame( struct TA_STOCH_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInFastK_Period, int optInSlowK_Period, TA_MAType optInSlowK_MAType, int optInSlowD_Period, TA_MAType optInSlowD_MAType, int *outBegIdx, int *outNBElement, double outSlowK[], double outSlowD[] )
+{
+   double sink_outSlowK = 0;
+   double sink_outSlowD = 0;
+   TA_RetCode retCode = TA_STOCH_OpenBody( stream, inHigh, inLow, inClose, startIdx, historyLen, optInFastK_Period, optInSlowK_Period, optInSlowK_MAType, optInSlowD_Period, optInSlowD_MAType, outBegIdx, outNBElement, &sink_outSlowK, &sink_outSlowD, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outSlowK ) *outSlowK = sink_outSlowK;
+      if( outSlowD ) *outSlowD = sink_outSlowD;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_STOCH_OpenImpl( struct TA_STOCH_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInFastK_Period, int optInSlowK_Period, TA_MAType optInSlowK_MAType, int optInSlowD_Period, TA_MAType optInSlowD_MAType, int *outBegIdx, int *outNBElement, double outSlowK[], double outSlowD[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inHigh || !inLow || !inClose || !outSlowK || !outSlowD ) return TA_BAD_PARAM;
+   if( (int)optInFastK_Period == TA_INTEGER_DEFAULT )
+      optInFastK_Period = 5;
+   else if( (int)optInFastK_Period < 1 || (int)optInFastK_Period > 100000 )
+      return TA_BAD_PARAM;
+   if( (int)optInSlowK_Period == TA_INTEGER_DEFAULT )
+      optInSlowK_Period = 3;
+   else if( (int)optInSlowK_Period < 1 || (int)optInSlowK_Period > 10000 )
+      return TA_BAD_PARAM;
+   if( (int)optInSlowK_MAType == TA_INTEGER_DEFAULT || optInSlowK_MAType == TA_MAType_DEFAULT )
+      optInSlowK_MAType = 0;
+   else if( (int)optInSlowK_MAType < TA_MATYPE_MIN || (int)optInSlowK_MAType > TA_MATYPE_MAX )
+      return TA_BAD_PARAM;
+   if( (int)optInSlowD_Period == TA_INTEGER_DEFAULT )
+      optInSlowD_Period = 3;
+   else if( (int)optInSlowD_Period < 1 || (int)optInSlowD_Period > 10000 )
+      return TA_BAD_PARAM;
+   if( (int)optInSlowD_MAType == TA_INTEGER_DEFAULT || optInSlowD_MAType == TA_MAType_DEFAULT )
+      optInSlowD_MAType = 0;
+   else if( (int)optInSlowD_MAType < TA_MATYPE_MIN || (int)optInSlowD_MAType > TA_MATYPE_MAX )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_STOCH_OpenFillFrame( stream, inHigh, inLow, inClose, startIdx, historyLen, optInFastK_Period, optInSlowK_Period, optInSlowK_MAType, optInSlowD_Period, optInSlowD_MAType, outBegIdx, outNBElement, outSlowK, outSlowD ) : TA_STOCH_OpenSinkFrame( stream, inHigh, inLow, inClose, startIdx, historyLen, optInFastK_Period, optInSlowK_Period, optInSlowK_MAType, optInSlowD_Period, optInSlowD_MAType, outBegIdx, outNBElement, outSlowK, outSlowD );
 }
 
 /* Private function, not in public API. */
@@ -1151,8 +1176,7 @@ TA_LIB_API TA_RetCode TA_STOCH_Open( TA_STOCH_Stream **stream, const double inHi
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !outSlowK || !outSlowD ) return TA_BAD_PARAM;
    return TA_STOCH_OpenInternal( stream, inHigh, inLow, inClose, 0, historyLen, optInFastK_Period, optInSlowK_Period, optInSlowK_MAType, optInSlowD_Period, optInSlowD_MAType, outSlowK, outSlowD );
 }
@@ -1161,8 +1185,7 @@ TA_LIB_API TA_RetCode TA_STOCH_OpenAndFill( TA_STOCH_Stream **stream, const doub
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !outBegIdx || !outNBElement || !outSlowK || !outSlowD ) return TA_BAD_PARAM;
    if( (const void *)outSlowK == (const void *)inHigh || (const void *)outSlowK == (const void *)inLow || (const void *)outSlowK == (const void *)inClose || (const void *)outSlowD == (const void *)inHigh || (const void *)outSlowD == (const void *)inLow || (const void *)outSlowD == (const void *)inClose || (const void *)outSlowK == (const void *)outSlowD ) return TA_BAD_PARAM;
    return TA_STOCH_OpenAndFillInternal( stream, inHigh, inLow, inClose, 0, historyLen, optInFastK_Period, optInSlowK_Period, optInSlowK_MAType, optInSlowD_Period, optInSlowD_MAType, outBegIdx, outNBElement, outSlowK, outSlowD );
@@ -1178,46 +1201,123 @@ TA_LIB_API TA_RetCode TA_STOCH_Update( TA_STOCH_Stream *stream, double inHigh, d
 {
    TA_RetCode retCode;
 
-   if( !stream || !outSlowK || !outSlowD ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outSlowK || !outSlowD ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
    retCode = TA_STOCH_StepImpl( stream, inHigh, inLow, inClose, outSlowK, outSlowD );
    if( retCode != TA_SUCCESS ) return retCode;
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->cur_outSlowK = *outSlowK;
+   stream->cur_outSlowD = *outSlowD;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_STOCH_Peek( const TA_STOCH_Stream *stream, double inHigh, double inLow, double inClose, double *outSlowK, double *outSlowD )
 {
-   struct TA_STOCH_Stream scratch;
+   const struct TA_STOCH_Stream *sp = stream;
+   double cur_tempBuffer = 0.0;
+   double cur_outSlowD = 0.0;
+   double tmp;
+   double highest;
+   int highestIdx;
+   int i;
+   double lowest;
+   int lowestIdx;
+   double *x_inClose;
+   double *x_inHigh;
+   double *x_inLow;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
+   double pkVal1 = 0.0;
+   double pkVal2 = 0.0;
 
    if( !stream || !outSlowK || !outSlowD ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.x_inHigh = stream->xMirror_inHigh;
-   memcpy( scratch.x_inHigh, stream->x_inHigh, sizeof(double) * (size_t)stream->xPhys );
-   scratch.x_inLow = stream->xMirror_inLow;
-   memcpy( scratch.x_inLow, stream->x_inLow, sizeof(double) * (size_t)stream->xPhys );
-   scratch.x_inClose = stream->xMirror_inClose;
-   memcpy( scratch.x_inClose, stream->x_inClose, sizeof(double) * (size_t)stream->xPhys );
-   scratch.peekMode = 1;
-   return TA_STOCH_StepImpl( &scratch, inHigh, inLow, inClose, outSlowK, outSlowD );
-}
-
-TA_LIB_API TA_RetCode TA_STOCH_UpdateAndFill( TA_STOCH_Stream *stream, const double inHigh[], const double inLow[], const double inClose[], int barCount, double outSlowK[], double outSlowD[] )
-{
-   int i;
-   TA_RetCode retCode;
-
-   if( !stream || !inHigh || !inLow || !inClose || !outSlowK || !outSlowD ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outSlowK == (const void *)inHigh || (const void *)outSlowK == (const void *)inLow || (const void *)outSlowK == (const void *)inClose || (const void *)outSlowD == (const void *)inHigh || (const void *)outSlowD == (const void *)inLow || (const void *)outSlowD == (const void *)inClose || (const void *)outSlowK == (const void *)outSlowD ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   highest = sp->highest;
+   highestIdx = sp->highestIdx;
+   i = sp->i;
+   lowest = sp->lowest;
+   lowestIdx = sp->lowestIdx;
+   x_inClose = sp->x_inClose;
+   x_inHigh = sp->x_inHigh;
+   x_inLow = sp->x_inLow;
+   pkSlot0 = sp->today & sp->xMask;
+   pkVal0 = inHigh;
+   pkVal1 = inLow;
+   pkVal2 = inClose;
+   /* Set the lowest low */
+   tmp = ((sp->today & sp->xMask) != pkSlot0) ? x_inLow[sp->today & sp->xMask] : pkVal1;
+   if( lowestIdx < sp->trailingIdx )
    {
-      if( !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inClose[i] ) ) return TA_BAD_PARAM;
-      retCode = TA_STOCH_StepImpl( stream, inHigh[i], inLow[i], inClose[i], &outSlowK[i], &outSlowD[i] );
-      if( retCode != TA_SUCCESS ) return retCode;
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      lowestIdx = sp->trailingIdx;
+      lowest = ((lowestIdx & sp->xMask) != pkSlot0) ? x_inLow[lowestIdx & sp->xMask] : pkVal1;
+      i = lowestIdx;
+      while( ++i <= sp->today )
+      {
+         tmp = ((i & sp->xMask) != pkSlot0) ? x_inLow[i & sp->xMask] : pkVal1;
+         if( tmp < lowest )
+         {
+            lowestIdx = i;
+            lowest = tmp;
+         }
+      }
+   } else if( tmp <= lowest )
+   {
+      lowestIdx = sp->today;
+      lowest = tmp;
    }
+   /* Set the highest high */
+   tmp = ((sp->today & sp->xMask) != pkSlot0) ? x_inHigh[sp->today & sp->xMask] : pkVal0;
+   if( highestIdx < sp->trailingIdx )
+   {
+      highestIdx = sp->trailingIdx;
+      highest = ((highestIdx & sp->xMask) != pkSlot0) ? x_inHigh[highestIdx & sp->xMask] : pkVal0;
+      i = highestIdx;
+      while( ++i <= sp->today )
+      {
+         tmp = ((i & sp->xMask) != pkSlot0) ? x_inHigh[i & sp->xMask] : pkVal0;
+         if( tmp > highest )
+         {
+            highestIdx = i;
+            highest = tmp;
+         }
+      }
+   } else if( tmp >= highest )
+   {
+      highestIdx = sp->today;
+      highest = tmp;
+   }
+   /* Divide by the range itself and scale after: the guard has to test the
+    * very expression the division uses, or a scaling step can carry a
+    * guarded-non-zero into a zero divisor.
+    *
+    * The band is the range against ITS OWN two extremes, not a fixed
+    * constant: the range carries the quote unit, so a constant answers
+    * "flat" for every window of an instrument quoted below it (issue #253).
+    * It absorbs the machine-flat window an exact test would divide into
+    * [0,100] noise (issue #107 / STOCHRSI).
+    */
+   if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
+   {
+      cur_tempBuffer = ((((sp->today & sp->xMask) != pkSlot0) ? x_inClose[sp->today & sp->xMask] : pkVal2) - lowest) / (highest - lowest) * 100.0;
+   } else 
+   {
+      cur_tempBuffer = 0.0;
+   }
+
+   /* Pipeline the new bar through the sub-streams (batch tail order). */
+   {
+      TA_RetCode subRc = TA_MA_Peek( (const TA_MA_Stream *)sp->sub0, cur_tempBuffer, &cur_tempBuffer );
+      if( subRc != TA_SUCCESS ) return subRc;
+   }
+   {
+      TA_RetCode subRc = TA_MA_Peek( (const TA_MA_Stream *)sp->sub1, cur_tempBuffer, &cur_outSlowD );
+      if( subRc != TA_SUCCESS ) return subRc;
+   }
+   *outSlowK = cur_tempBuffer;
+   *outSlowD = cur_outSlowD;
    return TA_SUCCESS;
 }
 
@@ -1227,6 +1327,71 @@ TA_LIB_API TA_RetCode TA_STOCH_Close( TA_STOCH_Stream *stream )
    TA_MA_Close( stream->sub0 );
    TA_MA_Close( stream->sub1 );
    TA_STOCH_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_STOCH_Value( const TA_STOCH_Stream *stream, double *outSlowK, double *outSlowD )
+{
+   if( !stream || !outSlowK || !outSlowD ) return TA_BAD_PARAM;
+   *outSlowK = stream->cur_outSlowK;
+   *outSlowD = stream->cur_outSlowD;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_STOCH_OutRange( const TA_STOCH_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_STOCH_Advance( TA_STOCH_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_STOCH_Clone( const TA_STOCH_Stream *stream, TA_STOCH_Stream **clone )
+{
+   struct TA_STOCH_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_STOCH_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->x_inHigh = NULL;
+   sp->x_inLow = NULL;
+   sp->x_inClose = NULL;
+   sp->sub0 = NULL;
+   sp->sub1 = NULL;
+   if( stream->x_inHigh )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inHigh = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inHigh ) { TA_STOCH_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inHigh, stream->x_inHigh, sizeof(double) * copyN ); }
+   if( stream->x_inLow )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inLow = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inLow ) { TA_STOCH_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inLow, stream->x_inLow, sizeof(double) * copyN ); }
+   if( stream->x_inClose )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inClose = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inClose ) { TA_STOCH_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inClose, stream->x_inClose, sizeof(double) * copyN ); }
+   if( stream->sub0 )
+   { TA_RetCode subRc = TA_MA_Clone( stream->sub0, &sp->sub0 );
+     if( subRc != TA_SUCCESS ) { TA_STOCH_Close( sp ); return subRc; } }
+   if( stream->sub1 )
+   { TA_RetCode subRc = TA_MA_Clone( stream->sub1, &sp->sub1 );
+     if( subRc != TA_SUCCESS ) { TA_STOCH_Close( sp ); return subRc; } }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

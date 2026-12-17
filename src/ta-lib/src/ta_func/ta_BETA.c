@@ -76,6 +76,15 @@ TA_LIB_API int TA_BETA_Lookback( int optInTimePeriod )
    return optInTimePeriod;
 }
 
+TA_LIB_API int TA_BETA_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_BETA_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
+}
+
 TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
                                int    endIdx,
                                const double inReal0[],
@@ -114,9 +123,9 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
    int trailingIdx;
    int nbInitialElementNeeded;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -244,7 +253,7 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
          x = (tmp_real - last_price_x) / last_price_x - shift_x;
       } else 
       {
-         x = 0 - shift_x;
+         x = -shift_x;
       }
       last_price_x = tmp_real;
       tmp_real = inReal1[i++];
@@ -253,7 +262,7 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
          y = (tmp_real - last_price_y) / last_price_y - shift_y;
       } else 
       {
-         y = 0 - shift_y;
+         y = -shift_y;
       }
       last_price_y = tmp_real;
       S_xx += x * x;
@@ -274,7 +283,7 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
          x = (tmp_real - last_price_x) / last_price_x - shift_x;
       } else 
       {
-         x = 0 - shift_x;
+         x = -shift_x;
       }
       last_price_x = tmp_real;
       tmp_real = inReal1[i++];
@@ -283,7 +292,7 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
          y = (tmp_real - last_price_y) / last_price_y - shift_y;
       } else 
       {
-         y = 0 - shift_y;
+         y = -shift_y;
       }
       last_price_y = tmp_real;
       S_xx += x * x;
@@ -293,8 +302,8 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
       S_y += y;
       denom_scale = n * S_xx;
       denom = denom_scale - S_x * S_x;
-      /* Re-anchor and rebuild when the shift has gone stale. The same three
-       * triggers as TA_VAR: the denominator has shrunk below 1e-6 of the scale
+      /* Re-anchor and rebuild when the shift has gone stale. Three triggers:
+       * the denominator has shrunk below 1e-6 of the scale
        * it is extracted from; OR the return that just left sat so far from the
        * shift that its squared term dwarfs what remains; OR at least every 32
        * windows.
@@ -327,10 +336,10 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
        * both from the start; this brings BETA level. S_yy exists only to scale
        * this test -- nothing else reads it.
        *
-       * The threshold is 1e3 where TA_VAR uses 1e6, because a return amplifies:
-       * a tick multiplying the price by k puts k-1 into the return and (k-1)^2
-       * into S_xx, so the ratio when that term leaves lands an order or two
-       * below the value-scale case var.c was tuned on. At 1e6 a 1e5 tick slips
+       * The threshold is 1e3, not the 1e6 a price-scale series takes, because a
+       * return amplifies: a tick multiplying the price by k puts k-1 into the
+       * return and (k-1)^2 into S_xx, so the ratio when that term leaves lands
+       * an order or two below the value-scale case. At 1e6 a 1e5 tick slips
        * through and leaves a flat 2.5e-5 relative error on 285 of 386 bars.
        * Pinned by test_beta_outlier_transit.
        *
@@ -383,7 +392,7 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
                x = (inReal0[j] - prev_x) / prev_x - shift_x;
             } else 
             {
-               x = 0 - shift_x;
+               x = -shift_x;
             }
             prev_x = inReal0[j];
             if( prev_y != 0.0 )
@@ -391,7 +400,7 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
                y = (inReal1[j] - prev_y) / prev_y - shift_y;
             } else 
             {
-               y = 0 - shift_y;
+               y = -shift_y;
             }
             prev_y = inReal1[j];
             S_xx += x * x;
@@ -424,7 +433,7 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
          x = (tmp_real - trailing_last_price_x) / trailing_last_price_x - shift_x;
       } else 
       {
-         x = 0 - shift_x;
+         x = -shift_x;
       }
       trailing_last_price_x = tmp_real;
       tmp_real = inReal1[trailingIdx];
@@ -434,7 +443,7 @@ TA_LIB_API TA_RetCode TA_BETA( int    startIdx,
          y = (tmp_real - trailing_last_price_y) / trailing_last_price_y - shift_y;
       } else 
       {
-         y = 0 - shift_y;
+         y = -shift_y;
       }
       trailing_last_price_y = tmp_real;
       /* Write the output.
@@ -505,9 +514,9 @@ TA_RetCode TA_S_BETA( int    startIdx,
    int trailingIdx;
    int nbInitialElementNeeded;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -575,7 +584,7 @@ TA_RetCode TA_S_BETA( int    startIdx,
          x = (tmp_real - last_price_x) / last_price_x - shift_x;
       } else 
       {
-         x = 0 - shift_x;
+         x = -shift_x;
       }
       last_price_x = tmp_real;
       tmp_real = (double)inReal1[i++];
@@ -584,7 +593,7 @@ TA_RetCode TA_S_BETA( int    startIdx,
          y = (tmp_real - last_price_y) / last_price_y - shift_y;
       } else 
       {
-         y = 0 - shift_y;
+         y = -shift_y;
       }
       last_price_y = tmp_real;
       S_xx += x * x;
@@ -604,7 +613,7 @@ TA_RetCode TA_S_BETA( int    startIdx,
          x = (tmp_real - last_price_x) / last_price_x - shift_x;
       } else 
       {
-         x = 0 - shift_x;
+         x = -shift_x;
       }
       last_price_x = tmp_real;
       tmp_real = (double)inReal1[i++];
@@ -613,7 +622,7 @@ TA_RetCode TA_S_BETA( int    startIdx,
          y = (tmp_real - last_price_y) / last_price_y - shift_y;
       } else 
       {
-         y = 0 - shift_y;
+         y = -shift_y;
       }
       last_price_y = tmp_real;
       S_xx += x * x;
@@ -661,7 +670,7 @@ TA_RetCode TA_S_BETA( int    startIdx,
                x = ((double)inReal0[j] - prev_x) / prev_x - shift_x;
             } else 
             {
-               x = 0 - shift_x;
+               x = -shift_x;
             }
             prev_x = (double)inReal0[j];
             if( prev_y != 0.0 )
@@ -669,7 +678,7 @@ TA_RetCode TA_S_BETA( int    startIdx,
                y = ((double)inReal1[j] - prev_y) / prev_y - shift_y;
             } else 
             {
-               y = 0 - shift_y;
+               y = -shift_y;
             }
             prev_y = (double)inReal1[j];
             S_xx += x * x;
@@ -691,7 +700,7 @@ TA_RetCode TA_S_BETA( int    startIdx,
          x = (tmp_real - trailing_last_price_x) / trailing_last_price_x - shift_x;
       } else 
       {
-         x = 0 - shift_x;
+         x = -shift_x;
       }
       trailing_last_price_x = tmp_real;
       tmp_real = (double)inReal1[trailingIdx];
@@ -701,7 +710,7 @@ TA_RetCode TA_S_BETA( int    startIdx,
          y = (tmp_real - trailing_last_price_y) / trailing_last_price_y - shift_y;
       } else 
       {
-         y = 0 - shift_y;
+         y = -shift_y;
       }
       trailing_last_price_y = tmp_real;
       if( denom > 0.00000000000001 * denom_scale )
@@ -727,10 +736,11 @@ TA_RetCode TA_S_BETA( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_BETA_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_BETA_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_BETA_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double S_xx;
    double S_xy;
@@ -754,9 +764,7 @@ struct TA_BETA_Stream {
    int xPhys;
    int xMask;
    double *x_inReal0;
-   double *xMirror_inReal0;
    double *x_inReal1;
-   double *xMirror_inReal1;
 };
 
 /* Private function, not in public API. */
@@ -764,9 +772,7 @@ static void TA_BETA_ReleaseImpl( struct TA_BETA_Stream *sp )
 {
    if( !sp ) return;
    if( sp->x_inReal0 ) TA_Free( sp->x_inReal0 );
-   if( sp->xMirror_inReal0 ) TA_Free( sp->xMirror_inReal0 );
    if( sp->x_inReal1 ) TA_Free( sp->x_inReal1 );
-   if( sp->xMirror_inReal1 ) TA_Free( sp->xMirror_inReal1 );
    TA_Free( sp );
 }
 
@@ -781,19 +787,17 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
    int windowStart;
    double x;
    double y;
-   double S_xx = sp->S_xx;
-   double S_xy = sp->S_xy;
-   double S_x = sp->S_x;
-   double S_y = sp->S_y;
-   double S_yy = sp->S_yy;
+   double S_xx;
+   double S_xy;
+   double S_x;
+   double S_y;
+   double S_yy;
 
-   if( sp->i >= 1073741824 )
-   {
-      int rebaseShift = sp->trailingIdx & ~sp->xMask;
-      sp->i -= rebaseShift;
-      sp->trailingIdx -= rebaseShift;
-      sp->j -= rebaseShift;
-   }
+   S_xx = sp->S_xx;
+   S_xy = sp->S_xy;
+   S_x = sp->S_x;
+   S_y = sp->S_y;
+   S_yy = sp->S_yy;
    sp->x_inReal0[sp->i & sp->xMask] = inReal0;
    sp->x_inReal1[sp->i & sp->xMask] = inReal1;
    tmp_real = sp->x_inReal0[sp->i & sp->xMask];
@@ -802,7 +806,7 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
       x = (tmp_real - sp->last_price_x) / sp->last_price_x - sp->shift_x;
    } else 
    {
-      x = 0 - sp->shift_x;
+      x = -sp->shift_x;
    }
    sp->last_price_x = tmp_real;
    tmp_real = sp->x_inReal1[sp->i++ & sp->xMask];
@@ -811,7 +815,7 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
       y = (tmp_real - sp->last_price_y) / sp->last_price_y - sp->shift_y;
    } else 
    {
-      y = 0 - sp->shift_y;
+      y = -sp->shift_y;
    }
    sp->last_price_y = tmp_real;
    S_xx += x * x;
@@ -821,8 +825,8 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
    S_y += y;
    denom_scale = sp->n * S_xx;
    denom = denom_scale - S_x * S_x;
-   /* Re-anchor and rebuild when the shift has gone stale. The same three
-    * triggers as TA_VAR: the denominator has shrunk below 1e-6 of the scale
+   /* Re-anchor and rebuild when the shift has gone stale. Three triggers:
+    * the denominator has shrunk below 1e-6 of the scale
     * it is extracted from; OR the return that just left sat so far from the
     * shift that its squared term dwarfs what remains; OR at least every 32
     * windows.
@@ -855,10 +859,10 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
     * both from the start; this brings BETA level. S_yy exists only to scale
     * this test -- nothing else reads it.
     *
-    * The threshold is 1e3 where TA_VAR uses 1e6, because a return amplifies:
-    * a tick multiplying the price by k puts k-1 into the return and (k-1)^2
-    * into S_xx, so the ratio when that term leaves lands an order or two
-    * below the value-scale case var.c was tuned on. At 1e6 a 1e5 tick slips
+    * The threshold is 1e3, not the 1e6 a price-scale series takes, because a
+    * return amplifies: a tick multiplying the price by k puts k-1 into the
+    * return and (k-1)^2 into S_xx, so the ratio when that term leaves lands
+    * an order or two below the value-scale case. At 1e6 a 1e5 tick slips
     * through and leaves a flat 2.5e-5 relative error on 285 of 386 bars.
     * Pinned by test_beta_outlier_transit.
     *
@@ -911,7 +915,7 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
             x = (sp->x_inReal0[sp->j & sp->xMask] - prev_x) / prev_x - sp->shift_x;
          } else 
          {
-            x = 0 - sp->shift_x;
+            x = -sp->shift_x;
          }
          prev_x = sp->x_inReal0[sp->j & sp->xMask];
          if( prev_y != 0.0 )
@@ -919,7 +923,7 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
             y = (sp->x_inReal1[sp->j & sp->xMask] - prev_y) / prev_y - sp->shift_y;
          } else 
          {
-            y = 0 - sp->shift_y;
+            y = -sp->shift_y;
          }
          prev_y = sp->x_inReal1[sp->j & sp->xMask];
          S_xx += x * x;
@@ -952,7 +956,7 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
       x = (tmp_real - sp->trailing_last_price_x) / sp->trailing_last_price_x - sp->shift_x;
    } else 
    {
-      x = 0 - sp->shift_x;
+      x = -sp->shift_x;
    }
    sp->trailing_last_price_x = tmp_real;
    tmp_real = sp->x_inReal1[sp->trailingIdx & sp->xMask];
@@ -962,7 +966,7 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
       y = (tmp_real - sp->trailing_last_price_y) / sp->trailing_last_price_y - sp->shift_y;
    } else 
    {
-      y = 0 - sp->shift_y;
+      y = -sp->shift_y;
    }
    sp->trailing_last_price_y = tmp_real;
    /* Write the output.
@@ -988,6 +992,7 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
    S_xy -= x * y;
    S_x -= x;
    S_y -= y;
+   sp->cur_outReal = *outReal;
    sp->S_xx = S_xx;
    sp->S_xy = S_xy;
    sp->S_x = S_x;
@@ -995,33 +1000,12 @@ static void TA_BETA_StepImpl( struct TA_BETA_Stream *sp, double inReal0, double 
    sp->S_yy = S_yy;
 }
 
-static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_BETA_OpenBody( struct TA_BETA_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_BETA_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal0 || !inReal1 || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 5;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       double S_xx = 0.0;
@@ -1145,7 +1129,7 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
             x = (tmp_real - last_price_x) / last_price_x - shift_x;
          } else 
          {
-            x = 0 - shift_x;
+            x = -shift_x;
          }
          last_price_x = tmp_real;
          tmp_real = inReal1[i++];
@@ -1154,7 +1138,7 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
             y = (tmp_real - last_price_y) / last_price_y - shift_y;
          } else 
          {
-            y = 0 - shift_y;
+            y = -shift_y;
          }
          last_price_y = tmp_real;
          S_xx += x * x;
@@ -1175,7 +1159,7 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
             x = (tmp_real - last_price_x) / last_price_x - shift_x;
          } else 
          {
-            x = 0 - shift_x;
+            x = -shift_x;
          }
          last_price_x = tmp_real;
          tmp_real = inReal1[i++];
@@ -1184,7 +1168,7 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
             y = (tmp_real - last_price_y) / last_price_y - shift_y;
          } else 
          {
-            y = 0 - shift_y;
+            y = -shift_y;
          }
          last_price_y = tmp_real;
          S_xx += x * x;
@@ -1194,8 +1178,8 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
          S_y += y;
          denom_scale = n * S_xx;
          denom = denom_scale - S_x * S_x;
-         /* Re-anchor and rebuild when the shift has gone stale. The same three
-          * triggers as TA_VAR: the denominator has shrunk below 1e-6 of the scale
+         /* Re-anchor and rebuild when the shift has gone stale. Three triggers:
+          * the denominator has shrunk below 1e-6 of the scale
           * it is extracted from; OR the return that just left sat so far from the
           * shift that its squared term dwarfs what remains; OR at least every 32
           * windows.
@@ -1228,10 +1212,10 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
           * both from the start; this brings BETA level. S_yy exists only to scale
           * this test -- nothing else reads it.
           *
-          * The threshold is 1e3 where TA_VAR uses 1e6, because a return amplifies:
-          * a tick multiplying the price by k puts k-1 into the return and (k-1)^2
-          * into S_xx, so the ratio when that term leaves lands an order or two
-          * below the value-scale case var.c was tuned on. At 1e6 a 1e5 tick slips
+          * The threshold is 1e3, not the 1e6 a price-scale series takes, because a
+          * return amplifies: a tick multiplying the price by k puts k-1 into the
+          * return and (k-1)^2 into S_xx, so the ratio when that term leaves lands
+          * an order or two below the value-scale case. At 1e6 a 1e5 tick slips
           * through and leaves a flat 2.5e-5 relative error on 285 of 386 bars.
           * Pinned by test_beta_outlier_transit.
           *
@@ -1284,7 +1268,7 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
                   x = (inReal0[j] - prev_x) / prev_x - shift_x;
                } else 
                {
-                  x = 0 - shift_x;
+                  x = -shift_x;
                }
                prev_x = inReal0[j];
                if( prev_y != 0.0 )
@@ -1292,7 +1276,7 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
                   y = (inReal1[j] - prev_y) / prev_y - shift_y;
                } else 
                {
-                  y = 0 - shift_y;
+                  y = -shift_y;
                }
                prev_y = inReal1[j];
                S_xx += x * x;
@@ -1325,7 +1309,7 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
             x = (tmp_real - trailing_last_price_x) / trailing_last_price_x - shift_x;
          } else 
          {
-            x = 0 - shift_x;
+            x = -shift_x;
          }
          trailing_last_price_x = tmp_real;
          tmp_real = inReal1[trailingIdx];
@@ -1335,7 +1319,7 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
             y = (tmp_real - trailing_last_price_y) / trailing_last_price_y - shift_y;
          } else 
          {
-            y = 0 - shift_y;
+            y = -shift_y;
          }
          trailing_last_price_y = tmp_real;
          /* Write the output.
@@ -1396,12 +1380,8 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
       sp->xMask = sp->xPhys - 1;
       sp->x_inReal0 = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inReal0 ) { TA_BETA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inReal0 = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inReal0 ) { TA_BETA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       sp->x_inReal1 = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inReal1 ) { TA_BETA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inReal1 = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inReal1 ) { TA_BETA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       { int fillJ;
         for( fillJ = historyLen - sp->xCap; fillJ < historyLen; fillJ++ )
         {
@@ -1411,9 +1391,46 @@ static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_BETA_OpenFillFrame( struct TA_BETA_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_BETA_OpenBody( stream, inReal0, inReal1, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_BETA_OpenSinkFrame( struct TA_BETA_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_BETA_OpenBody( stream, inReal0, inReal1, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_BETA_OpenImpl( struct TA_BETA_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal0 || !inReal1 || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 5;
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_BETA_OpenFillFrame( stream, inReal0, inReal1, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_BETA_OpenSinkFrame( stream, inReal0, inReal1, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -1435,8 +1452,7 @@ TA_LIB_API TA_RetCode TA_BETA_Open( TA_BETA_Stream **stream, const double inReal
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal0 || !inReal1 || !outReal ) return TA_BAD_PARAM;
    return TA_BETA_OpenInternal( stream, inReal0, inReal1, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -1445,8 +1461,7 @@ TA_LIB_API TA_RetCode TA_BETA_OpenAndFill( TA_BETA_Stream **stream, const double
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal0 || !inReal1 || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal0 || (const void *)outReal == (const void *)inReal1 ) return TA_BAD_PARAM;
    return TA_BETA_OpenAndFillInternal( stream, inReal0, inReal1, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -1460,40 +1475,255 @@ TA_RetCode TA_BETA_OpenAndFillInternal( struct TA_BETA_Stream **stream, const do
 
 TA_LIB_API TA_RetCode TA_BETA_Update( TA_BETA_Stream *stream, double inReal0, double inReal1, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal0 ) || !TA_IS_FINITE( inReal1 ) ) return TA_BAD_PARAM;
    TA_BETA_StepImpl( stream, inReal0, inReal1, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_BETA_Peek( const TA_BETA_Stream *stream, double inReal0, double inReal1, double *outReal )
 {
-   struct TA_BETA_Stream scratch;
+   const struct TA_BETA_Stream *sp = stream;
+   double tmp_real;
+   double denom;
+   double denom_scale;
+   double prev_x;
+   double prev_y;
+   int windowStart;
+   double x;
+   double y;
+   double S_x;
+   double S_xx;
+   double S_xy;
+   double S_y;
+   double S_yy;
+   int barsSinceReseed;
+   int i;
+   int j;
+   double last_price_x;
+   double last_price_y;
+   double shift_x;
+   double shift_y;
+   int trailingIdx;
+   double trailing_last_price_x;
+   double trailing_last_price_y;
+   double *x_inReal0;
+   double *x_inReal1;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
+   double pkVal1 = 0.0;
+   int pkIdx0 = 0;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal0 ) || !TA_IS_FINITE( inReal1 ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.x_inReal0 = stream->xMirror_inReal0;
-   memcpy( scratch.x_inReal0, stream->x_inReal0, sizeof(double) * (size_t)stream->xPhys );
-   scratch.x_inReal1 = stream->xMirror_inReal1;
-   memcpy( scratch.x_inReal1, stream->x_inReal1, sizeof(double) * (size_t)stream->xPhys );
-   TA_BETA_StepImpl( &scratch, inReal0, inReal1, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_BETA_UpdateAndFill( TA_BETA_Stream *stream, const double inReal0[], const double inReal1[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal0 || !inReal1 || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal0 || (const void *)outReal == (const void *)inReal1 ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   S_x = sp->S_x;
+   S_xx = sp->S_xx;
+   S_xy = sp->S_xy;
+   S_y = sp->S_y;
+   S_yy = sp->S_yy;
+   barsSinceReseed = sp->barsSinceReseed;
+   i = sp->i;
+   j = sp->j;
+   last_price_x = sp->last_price_x;
+   last_price_y = sp->last_price_y;
+   shift_x = sp->shift_x;
+   shift_y = sp->shift_y;
+   trailingIdx = sp->trailingIdx;
+   trailing_last_price_x = sp->trailing_last_price_x;
+   trailing_last_price_y = sp->trailing_last_price_y;
+   x_inReal0 = sp->x_inReal0;
+   x_inReal1 = sp->x_inReal1;
+   pkSlot0 = i & sp->xMask;
+   pkVal0 = inReal0;
+   pkVal1 = inReal1;
+   tmp_real = ((i & sp->xMask) != pkSlot0) ? x_inReal0[i & sp->xMask] : pkVal0;
+   if( last_price_x != 0.0 )
    {
-      if( !TA_IS_FINITE( inReal0[i] ) || !TA_IS_FINITE( inReal1[i] ) ) return TA_BAD_PARAM;
-      TA_BETA_StepImpl( stream, inReal0[i], inReal1[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      x = (tmp_real - last_price_x) / last_price_x - shift_x;
+   } else 
+   {
+      x = -shift_x;
+   }
+   last_price_x = tmp_real;
+   pkIdx0 = i++ & sp->xMask;
+   tmp_real = (pkIdx0 != pkSlot0) ? x_inReal1[pkIdx0] : pkVal1;
+   if( last_price_y != 0.0 )
+   {
+      y = (tmp_real - last_price_y) / last_price_y - shift_y;
+   } else 
+   {
+      y = -shift_y;
+   }
+   last_price_y = tmp_real;
+   S_xx += x * x;
+   S_yy += y * y;
+   S_xy += x * y;
+   S_x += x;
+   S_y += y;
+   denom_scale = sp->n * S_xx;
+   denom = denom_scale - S_x * S_x;
+   /* Re-anchor and rebuild when the shift has gone stale. Three triggers:
+    * the denominator has shrunk below 1e-6 of the scale
+    * it is extracted from; OR the return that just left sat so far from the
+    * shift that its squared term dwarfs what remains; OR at least every 32
+    * windows.
+    *
+    * The outlier trigger earns its multiply and compare here, contrary to
+    * what "returns are stationary" suggests: a bad tick makes one return
+    * enormous, the ordinary ones fall below its ulp and are never really
+    * added, and when it leaves the subtraction takes back a term they were
+    * never part of. The residue is a consistent OFFSET, so the cancellation
+    * trigger above cannot see it -- denom/denom_scale stays ~1 -- and only
+    * the periodic re-anchor recovers, up to 32*period bars later. Measured
+    * without it: a 1e8 tick left 286 of 386 bars wrong, the worst by 0.36
+    * ABSOLUTE. Cost is ~3% and mostly unmeasurable on the bench corpus
+    * (randwalk/GBM/trend-chop), where it fires on 0.00% of bars -- but that
+    * is a corpus figure, not a bound. Isolated against the same body without
+    * the disjunct it is +16-20% on a stale-quote/illiquid series (1.5% fire
+    * rate) and +54-64% on constructed near-flat or gapped shapes (5.1%).
+    * The cost is the reseed it triggers, so it tracks the fire rate; on data
+    * that never triggers it, the compare is free.
+    *
+    * BOTH axes are watched, and the y one is not redundant. The denominator
+    * is x-only, so it is tempting to conclude -- as an earlier draft of this
+    * did -- that a y trigger catches nothing. It catches plenty: the OUTPUT
+    * also reads S_xy and S_y, which a y-side outlier corrupts with nothing on
+    * the x side able to see it. Measured on test_beta_outlier_transit's own
+    * ladder with the spike moved from px to py: 12 of 24 rungs fail without
+    * the second disjunct, worst 156x relative; 0 of 24 with it. The earlier
+    * experiment that found it inert was run on an x-only corpus, where it is
+    * inert by construction. TA_CORREL, fixed by the same #242 work, watches
+    * both from the start; this brings BETA level. S_yy exists only to scale
+    * this test -- nothing else reads it.
+    *
+    * The threshold is 1e3, not the 1e6 a price-scale series takes, because a
+    * return amplifies: a tick multiplying the price by k puts k-1 into the
+    * return and (k-1)^2 into S_xx, so the ratio when that term leaves lands
+    * an order or two below the value-scale case. At 1e6 a 1e5 tick slips
+    * through and leaves a flat 2.5e-5 relative error on 285 of 386 bars.
+    * Pinned by test_beta_outlier_transit.
+    *
+    * Reading the window here is safe when outReal aliases an input: the
+    * outputs written so far occupy [0, outIdx-1] while windowStart-1 is
+    * startIdx-optInTimePeriod+outIdx, which is >= outIdx.
+    */
+   barsSinceReseed -= 1;
+   if( denom < 0.000001 * denom_scale || sp->leaving_xx > 1000.0 * S_xx || sp->leaving_yy > 1000.0 * S_yy || barsSinceReseed <= 0 )
+   {
+      barsSinceReseed = 32 * sp->optInTimePeriod;
+      windowStart = trailingIdx;
+      /* Walk the window forward from the price the trailing cursor already
+       * carries. A return needs its predecessor, and reading inReal[j-1]
+       * would reach one slot BEFORE the window -- which the batch can do and
+       * a streaming ring sized for the window cannot. trailing_last_price_*
+       * IS that predecessor, so carrying it forward keeps every read inside
+       * [trailingIdx, i-1] and the two paths stay identical.
+       */
+      prev_x = trailing_last_price_x;
+      prev_y = trailing_last_price_y;
+      tmp_real = 0.0;
+      shift_y = 0.0;
+      for( j = windowStart; j < i; j += 1 )
+      {
+         if( prev_x != 0.0 )
+         {
+            tmp_real += ((((j & sp->xMask) != pkSlot0) ? x_inReal0[j & sp->xMask] : pkVal0) - prev_x) / prev_x;
+         }
+         prev_x = ((j & sp->xMask) != pkSlot0) ? x_inReal0[j & sp->xMask] : pkVal0;
+         if( prev_y != 0.0 )
+         {
+            shift_y += ((((j & sp->xMask) != pkSlot0) ? x_inReal1[j & sp->xMask] : pkVal1) - prev_y) / prev_y;
+         }
+         prev_y = ((j & sp->xMask) != pkSlot0) ? x_inReal1[j & sp->xMask] : pkVal1;
+      }
+      shift_x = tmp_real / sp->n;
+      shift_y = shift_y / sp->n;
+      prev_x = trailing_last_price_x;
+      prev_y = trailing_last_price_y;
+      S_xx = 0.0;
+      S_yy = 0.0;
+      S_xy = 0.0;
+      S_x = 0.0;
+      S_y = 0.0;
+      for( j = windowStart; j < i; j += 1 )
+      {
+         if( prev_x != 0.0 )
+         {
+            x = ((((j & sp->xMask) != pkSlot0) ? x_inReal0[j & sp->xMask] : pkVal0) - prev_x) / prev_x - shift_x;
+         } else 
+         {
+            x = -shift_x;
+         }
+         prev_x = ((j & sp->xMask) != pkSlot0) ? x_inReal0[j & sp->xMask] : pkVal0;
+         if( prev_y != 0.0 )
+         {
+            y = ((((j & sp->xMask) != pkSlot0) ? x_inReal1[j & sp->xMask] : pkVal1) - prev_y) / prev_y - shift_y;
+         } else 
+         {
+            y = -shift_y;
+         }
+         prev_y = ((j & sp->xMask) != pkSlot0) ? x_inReal1[j & sp->xMask] : pkVal1;
+         S_xx += x * x;
+         S_yy += y * y;
+         S_xy += x * y;
+         S_x += x;
+         S_y += y;
+      }
+      denom_scale = sp->n * S_xx;
+      denom = denom_scale - S_x * S_x;
+      /* n*S_xx - S_x*S_x is non-negative by Cauchy-Schwarz, but it is
+       * extracted as a difference, so its SIGN is not guaranteed on a window
+       * whose returns are all the same value. Enforce the invariant HERE and
+       * not at the divide: a negative denom always reseeds on the same bar
+       * (it makes the first trigger true whenever denom_scale is positive,
+       * and denom_scale == 0 reduces that trigger to `denom < 0`), so the
+       * divide below can rely on it being >= 0.
+       */
+      if( denom < 0.0 )
+      {
+         denom = 0.0;
+      }
+   }
+   /* Always read the trailing before writing the output because the input and output
+    * buffer can be the same.
+    */
+   tmp_real = ((trailingIdx & sp->xMask) != pkSlot0) ? x_inReal0[trailingIdx & sp->xMask] : pkVal0;
+   if( trailing_last_price_x != 0.0 )
+   {
+      x = (tmp_real - trailing_last_price_x) / trailing_last_price_x - shift_x;
+   } else 
+   {
+      x = -shift_x;
+   }
+   trailing_last_price_x = tmp_real;
+   tmp_real = ((trailingIdx & sp->xMask) != pkSlot0) ? x_inReal1[trailingIdx & sp->xMask] : pkVal1;
+   trailingIdx += 1;
+   if( trailing_last_price_y != 0.0 )
+   {
+      y = (tmp_real - trailing_last_price_y) / trailing_last_price_y - shift_y;
+   } else 
+   {
+      y = -shift_y;
+   }
+   trailing_last_price_y = tmp_real;
+   /* Write the output.
+    *
+    * The denominator is tested against ITS OWN scale, not a fixed band: it
+    * is quadratic in the return volatility, so an absolute 1e-14 threshold
+    * stops meaning "the regressor does not vary" and starts meaning "the
+    * returns are small". The literal is TA_EPSILON, and the plain `>` also
+    * rejects a negative denominator rather than dividing by it.
+    */
+   if( denom > 0.00000000000001 * denom_scale )
+   {
+      *outReal= (sp->n * S_xy - S_x * S_y) / denom;
+   } else 
+   {
+      *outReal= 0.0;
    }
    return TA_SUCCESS;
 }
@@ -1501,6 +1731,56 @@ TA_LIB_API TA_RetCode TA_BETA_UpdateAndFill( TA_BETA_Stream *stream, const doubl
 TA_LIB_API TA_RetCode TA_BETA_Close( TA_BETA_Stream *stream )
 {
    TA_BETA_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_BETA_Value( const TA_BETA_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_BETA_OutRange( const TA_BETA_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_BETA_Advance( TA_BETA_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_BETA_Clone( const TA_BETA_Stream *stream, TA_BETA_Stream **clone )
+{
+   struct TA_BETA_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_BETA_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->x_inReal0 = NULL;
+   sp->x_inReal1 = NULL;
+   if( stream->x_inReal0 )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inReal0 = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inReal0 ) { TA_BETA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inReal0, stream->x_inReal0, sizeof(double) * copyN ); }
+   if( stream->x_inReal1 )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inReal1 = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inReal1 ) { TA_BETA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inReal1, stream->x_inReal1, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

@@ -47,6 +47,8 @@
  *  Initial  Name/description
  *  -------------------------------------------------------------------
  *  MF       Mario Fortier
+ *  YV       Yvictor (@Yvictor)
+ *  CC       Claude Code (AI assistant)
  *
  * Change history:
  *
@@ -60,17 +62,21 @@
  *  072726 MF,CC  #145. Index the bucket table relative to the smallest period
  *                used, and bound it so an off-contract period cannot overflow.
  *  080326 MF,CC  Split the size temp from the cast-fed period temp (#160).
+ *  092526 MF,CC  #442. Allocate the multi-period buffers on that path only.
+ *  100226 MF,CC  #497. An inverted window is refused with the range untouched.
+ *  103026 YV,CC  Equal bounds skip the period clamp scan (PR #563).
+ *  120226 MF,CC  Period clamp as selects, floor at 1 hoisted onto the bounds.
  */
 
 TA_LIB_API int TA_MAVP_Lookback( int optInMinPeriod, int optInMaxPeriod, TA_MAType optInMAType )
 {
    if( (int)optInMinPeriod == TA_INTEGER_DEFAULT )
       optInMinPeriod = 2;
-   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 100000 )
+   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 10000 )
       return -1;
    if( (int)optInMaxPeriod == TA_INTEGER_DEFAULT )
       optInMaxPeriod = 30;
-   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 100000 )
+   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 10000 )
       return -1;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -82,9 +88,18 @@ TA_LIB_API int TA_MAVP_Lookback( int optInMinPeriod, int optInMaxPeriod, TA_MATy
     */
    if( optInMinPeriod > optInMaxPeriod )
    {
-      return 0 - 1;
+      return -1;
    }
    return TA_MA_Lookback(optInMaxPeriod,optInMAType);
+}
+
+TA_LIB_API int TA_MAVP_DisplayShift( int optInMinPeriod, int optInMaxPeriod, TA_MAType optInMAType, int outputIdx )
+{
+   if( TA_MAVP_Lookback( optInMinPeriod, optInMaxPeriod, optInMAType ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
@@ -123,18 +138,18 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
    int localNbElement;
    TA_RetCode retCode;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInMinPeriod == TA_INTEGER_DEFAULT )
       optInMinPeriod = 2;
-   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 100000 )
+   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMaxPeriod == TA_INTEGER_DEFAULT )
       optInMaxPeriod = 30;
-   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 100000 )
+   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -156,8 +171,6 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
     */
    if( optInMinPeriod > optInMaxPeriod )
    {
-      *outBegIdx= 0;
-      *outNBElement= 0;
       return TA_BAD_PARAM;
    }
    /* Identify the minimum number of price bar needed
@@ -197,16 +210,9 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
       return TA_SUCCESS;
    }
    outputSize = endIdx - firstOut + 1;
-   /* Allocate intermediate local buffer. */
-   localOutputArray = malloc(outputSize * sizeof(double));
    localPeriodArray = malloc(outputSize * sizeof(int));
-   /* Output indices grouped by clamped period (counting sort below). */
-   sortedIdx = malloc(outputSize * sizeof(int));
-   if( localOutputArray == NULL || localPeriodArray == NULL || sortedIdx == NULL )
+   if( localPeriodArray == NULL )
    {
-      free(localOutputArray);
-      free(localPeriodArray);
-      free(sortedIdx);
       *outBegIdx= 0;
       *outNBElement= 0;
       return TA_ALLOC_ERR;
@@ -223,9 +229,7 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
       localFinalArray = malloc(outputSize * sizeof(double));
       if( localFinalArray == NULL )
       {
-         free(localOutputArray);
          free(localPeriodArray);
-         free(sortedIdx);
          *outBegIdx= 0;
          *outNBElement= 0;
          return TA_ALLOC_ERR;
@@ -236,12 +240,13 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
    }
    /* Read the caller array of period, truncate to min/max, and track the
     * range of periods actually used so all later work is sized by the data,
-    * not by optInMaxPeriod. The floor at 1 (and on minUsed's start value)
-    * keeps a period below 1 from indexing the occurrence tables out of range.
-    * mavp.yaml caps both periods at [1, 100000], so it is inert through the
-    * API; it is kept because this file is the source of truth for four
-    * backends and it makes the shared source safe by construction rather than
-    * by trusting each backend's prologue to be identical.
+    * not by optInMaxPeriod. The floor at 1 on both real bounds (and on
+    * minUsed's start value) keeps a period below 1 from indexing the
+    * occurrence tables out of range.
+    * mavp.yaml's period range starts at 1, so it is inert through the API;
+    * it is kept because this file is the source of truth for every backend
+    * and it makes the shared source safe by construction rather than by
+    * trusting each backend's prologue to be identical.
     */
    minUsed = optInMaxPeriod;
    if( minUsed < 1 )
@@ -254,46 +259,43 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
     */
    minPeriodReal = optInMinPeriod;
    maxPeriodReal = optInMaxPeriod;
-   for( i = 0; i < outputSize; i += 1 )
+   if( minPeriodReal < 1.0 )
    {
-      /* Clamp in the real domain, then narrow -- the order matters in the C
-       * backend, and only there. C leaves an out-of-range narrowing undefined
-       * and x86 lands EVERY such value on INT_MIN, so clamping afterwards pulls
-       * a huge POSITIVE period down to the minimum. Java, C# and Rust saturate
-       * to their maximum instead, so they were already right and this form
-       * simply keeps them so.
-       * `!(x >= min)` rather than `x < min`: both plain comparisons are false
-       * for NaN, so only the inverted spelling catches it.
-       */
-      tempPeriod = inPeriods[startIdx + i];
-      if( !(tempPeriod >= minPeriodReal) )
+      minPeriodReal = 1.0;
+   }
+   if( maxPeriodReal < 1.0 )
+   {
+      maxPeriodReal = 1.0;
+   }
+   /* Equal bounds clamp every period to the same value, so the period array
+    * is left unwritten: only the multi-period path may read it.
+    */
+   if( optInMinPeriod == optInMaxPeriod )
+   {
+      maxUsed = minUsed;
+   } else 
+   {
+      for( i = 0; i < outputSize; i += 1 )
       {
-         tempInt = optInMinPeriod;
-      } else if( tempPeriod > maxPeriodReal )
-      {
-         tempInt = optInMaxPeriod;
-      } else 
-      {
+         /* Clamp in the real domain, then narrow: C leaves an out-of-range
+          * narrowing undefined. Each select keeps the input on the side where
+          * its comparison is true, so a NaN takes the minimum.
+          * Keep every statement a select: in Rust an if here keeps every
+          * bounds check and mispredicts on a varying period series.
+          */
+         tempPeriod = inPeriods[startIdx + i];
+         tempPeriod = (tempPeriod > minPeriodReal) ? tempPeriod : minPeriodReal;
+         tempPeriod = (tempPeriod < maxPeriodReal) ? tempPeriod : maxPeriodReal;
          tempInt = (int)tempPeriod;
-      }
-      if( tempInt < 1 )
-      {
-         tempInt = 1;
-      }
-      localPeriodArray[i] = tempInt;
-      if( tempInt < minUsed )
-      {
-         minUsed = tempInt;
-      }
-      if( tempInt > maxUsed )
-      {
-         maxUsed = tempInt;
+         localPeriodArray[i] = tempInt;
+         minUsed = (tempInt < minUsed) ? tempInt : minUsed;
+         maxUsed = (tempInt > maxUsed) ? tempInt : maxUsed;
       }
    }
    /* Bound the bucket table before sizing it.
     *
-    * Unreachable through the API: mavp.yaml caps both periods at 100000, so
-    * the widest spread expressible is 99999. It is kept because it protects a
+    * Unreachable through the API: mavp.yaml's period range keeps the spread
+    * below this bound. It is kept because it protects a
     * memory-safety property and this file is the source of truth for four
     * backends — without it the size expression below can overflow (signed
     * overflow in C, a wrapped negative in Java, a usize underflow panic in
@@ -311,36 +313,12 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
     */
    if( maxUsed < minUsed || maxUsed - minUsed > 100000 )
    {
-      free(localOutputArray);
       free(localPeriodArray);
-      free(sortedIdx);
       if( finalIsAllocated )
       {
          free(localFinalArray);
       }
-      *outBegIdx= 0;
-      *outNBElement= 0;
       return TA_BAD_PARAM;
-   }
-   /* Per-period bucket cursor for the counting sort. Indexed RELATIVE to
-    * minUsed: only [minUsed, maxUsed+1] is ever touched, so sizing from the
-    * largest period used allocated up to 400KB for a band of periods that
-    * may be a handful wide — and allocated it even on the single-period
-    * fast path below.
-    */
-   bucketOfs = malloc((maxUsed - minUsed + 2) * sizeof(int));
-   if( bucketOfs == NULL )
-   {
-      free(localOutputArray);
-      free(localPeriodArray);
-      free(sortedIdx);
-      if( finalIsAllocated )
-      {
-         free(localFinalArray);
-      }
-      *outBegIdx= 0;
-      *outNBElement= 0;
-      return TA_ALLOC_ERR;
    }
    if( minUsed == maxUsed )
    {
@@ -350,10 +328,7 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
       retCode = TA_MA(startIdx,endIdx,inReal,minUsed,optInMAType,&localBegIdx,&localNbElement,localFinalArray);
       if( retCode != TA_SUCCESS )
       {
-         free(localOutputArray);
          free(localPeriodArray);
-         free(sortedIdx);
-         free(bucketOfs);
          if( finalIsAllocated )
          {
             free(localFinalArray);
@@ -364,6 +339,23 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
       }
    } else 
    {
+      localOutputArray = malloc(outputSize * sizeof(double));
+      sortedIdx = malloc(outputSize * sizeof(int));
+      bucketOfs = malloc((maxUsed - minUsed + 2) * sizeof(int));
+      if( localOutputArray == NULL || sortedIdx == NULL || bucketOfs == NULL )
+      {
+         free(localOutputArray);
+         free(sortedIdx);
+         free(bucketOfs);
+         free(localPeriodArray);
+         if( finalIsAllocated )
+         {
+            free(localFinalArray);
+         }
+         *outBegIdx= 0;
+         *outNBElement= 0;
+         return TA_ALLOC_ERR;
+      }
       /* Counting sort: sortedIdx ends up holding the output indices ordered
        * by period, one contiguous ascending slice per distinct period, with
        * bucketOfs[p] the end of period p's slice.
@@ -443,19 +435,15 @@ TA_LIB_API TA_RetCode TA_MAVP( int    startIdx,
          }
          bucketStart = bucketEnd;
       }
+      free(localOutputArray);
+      free(sortedIdx);
+      free(bucketOfs);
    }
-   /* Pointer-inequality guard, not finalIsAllocated: in backends where the
-    * scratch election materializes as a copy (Rust), the copy-back must
-    * always run; in C/Java the non-aliased self-copy is skipped.
-    */
    if( localFinalArray != outReal )
    {
       memcpy(outReal,localFinalArray,outputSize * sizeof(double));
    }
-   free(localOutputArray);
    free(localPeriodArray);
-   free(sortedIdx);
-   free(bucketOfs);
    if( finalIsAllocated )
    {
       free(localFinalArray);
@@ -502,18 +490,18 @@ TA_RetCode TA_S_MAVP( int    startIdx,
    int localNbElement;
    TA_RetCode retCode;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInMinPeriod == TA_INTEGER_DEFAULT )
       optInMinPeriod = 2;
-   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 100000 )
+   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMaxPeriod == TA_INTEGER_DEFAULT )
       optInMaxPeriod = 30;
-   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 100000 )
+   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -530,8 +518,6 @@ TA_RetCode TA_S_MAVP( int    startIdx,
 
    if( optInMinPeriod > optInMaxPeriod )
    {
-      *outBegIdx= 0;
-      *outNBElement= 0;
       return TA_BAD_PARAM;
    }
    lookbackTotal = TA_MA_Lookback(optInMaxPeriod,optInMAType);
@@ -559,14 +545,9 @@ TA_RetCode TA_S_MAVP( int    startIdx,
       return TA_SUCCESS;
    }
    outputSize = endIdx - firstOut + 1;
-   localOutputArray = malloc(outputSize * sizeof(double));
    localPeriodArray = malloc(outputSize * sizeof(int));
-   sortedIdx = malloc(outputSize * sizeof(int));
-   if( localOutputArray == NULL || localPeriodArray == NULL || sortedIdx == NULL )
+   if( localPeriodArray == NULL )
    {
-      free(localOutputArray);
-      free(localPeriodArray);
-      free(sortedIdx);
       *outBegIdx= 0;
       *outNBElement= 0;
       return TA_ALLOC_ERR;
@@ -578,9 +559,7 @@ TA_RetCode TA_S_MAVP( int    startIdx,
       localFinalArray = malloc(outputSize * sizeof(double));
       if( localFinalArray == NULL )
       {
-         free(localOutputArray);
          free(localPeriodArray);
-         free(sortedIdx);
          *outBegIdx= 0;
          *outNBElement= 0;
          return TA_ALLOC_ERR;
@@ -597,69 +576,45 @@ TA_RetCode TA_S_MAVP( int    startIdx,
    maxUsed = 1;
    minPeriodReal = optInMinPeriod;
    maxPeriodReal = optInMaxPeriod;
-   for( i = 0; i < outputSize; i += 1 )
+   if( minPeriodReal < 1.0 )
    {
-      tempPeriod = (double)inPeriods[startIdx + i];
-      if( !(tempPeriod >= minPeriodReal) )
+      minPeriodReal = 1.0;
+   }
+   if( maxPeriodReal < 1.0 )
+   {
+      maxPeriodReal = 1.0;
+   }
+   if( optInMinPeriod == optInMaxPeriod )
+   {
+      maxUsed = minUsed;
+   } else 
+   {
+      for( i = 0; i < outputSize; i += 1 )
       {
-         tempInt = optInMinPeriod;
-      } else if( tempPeriod > maxPeriodReal )
-      {
-         tempInt = optInMaxPeriod;
-      } else 
-      {
+         tempPeriod = (double)inPeriods[startIdx + i];
+         tempPeriod = (tempPeriod > minPeriodReal) ? tempPeriod : minPeriodReal;
+         tempPeriod = (tempPeriod < maxPeriodReal) ? tempPeriod : maxPeriodReal;
          tempInt = (int)tempPeriod;
-      }
-      if( tempInt < 1 )
-      {
-         tempInt = 1;
-      }
-      localPeriodArray[i] = tempInt;
-      if( tempInt < minUsed )
-      {
-         minUsed = tempInt;
-      }
-      if( tempInt > maxUsed )
-      {
-         maxUsed = tempInt;
+         localPeriodArray[i] = tempInt;
+         minUsed = (tempInt < minUsed) ? tempInt : minUsed;
+         maxUsed = (tempInt > maxUsed) ? tempInt : maxUsed;
       }
    }
    if( maxUsed < minUsed || maxUsed - minUsed > 100000 )
    {
-      free(localOutputArray);
       free(localPeriodArray);
-      free(sortedIdx);
       if( finalIsAllocated )
       {
          free(localFinalArray);
       }
-      *outBegIdx= 0;
-      *outNBElement= 0;
       return TA_BAD_PARAM;
-   }
-   bucketOfs = malloc((maxUsed - minUsed + 2) * sizeof(int));
-   if( bucketOfs == NULL )
-   {
-      free(localOutputArray);
-      free(localPeriodArray);
-      free(sortedIdx);
-      if( finalIsAllocated )
-      {
-         free(localFinalArray);
-      }
-      *outBegIdx= 0;
-      *outNBElement= 0;
-      return TA_ALLOC_ERR;
    }
    if( minUsed == maxUsed )
    {
       retCode = TA_S_MA(startIdx,endIdx,inReal,minUsed,optInMAType,&localBegIdx,&localNbElement,localFinalArray);
       if( retCode != TA_SUCCESS )
       {
-         free(localOutputArray);
          free(localPeriodArray);
-         free(sortedIdx);
-         free(bucketOfs);
          if( finalIsAllocated )
          {
             free(localFinalArray);
@@ -670,6 +625,23 @@ TA_RetCode TA_S_MAVP( int    startIdx,
       }
    } else 
    {
+      localOutputArray = malloc(outputSize * sizeof(double));
+      sortedIdx = malloc(outputSize * sizeof(int));
+      bucketOfs = malloc((maxUsed - minUsed + 2) * sizeof(int));
+      if( localOutputArray == NULL || sortedIdx == NULL || bucketOfs == NULL )
+      {
+         free(localOutputArray);
+         free(sortedIdx);
+         free(bucketOfs);
+         free(localPeriodArray);
+         if( finalIsAllocated )
+         {
+            free(localFinalArray);
+         }
+         *outBegIdx= 0;
+         *outNBElement= 0;
+         return TA_ALLOC_ERR;
+      }
       for( curPeriod = minUsed; curPeriod <= maxUsed + 1; curPeriod += 1 )
       {
          bucketOfs[curPeriod - minUsed] = 0;
@@ -726,15 +698,15 @@ TA_RetCode TA_S_MAVP( int    startIdx,
          }
          bucketStart = bucketEnd;
       }
+      free(localOutputArray);
+      free(sortedIdx);
+      free(bucketOfs);
    }
    if( localFinalArray != outReal )
    {
       memcpy(outReal,localFinalArray,outputSize * sizeof(double));
    }
-   free(localOutputArray);
    free(localPeriodArray);
-   free(sortedIdx);
-   free(bucketOfs);
    if( finalIsAllocated )
    {
       free(localFinalArray);
@@ -747,38 +719,115 @@ TA_RetCode TA_S_MAVP( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_MAVP_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_MAVP_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_MAVP_Value). */
+   double cur_outReal;
    int optInMinPeriod;
    int optInMaxPeriod;
    TA_MAType optInMAType;
    int nBank;
    struct TA_MA_Stream **bank;
    double *scratch;
+   int tapeMask;
+   int tapePos;
+   double *tape;
 };
+
+/* Private function, not in public API. */
+static TA_RetCode TA_MAVP_TapeOpen( struct TA_MAVP_Stream *sp, const double inReal[], int historyLen, int reach )
+{
+   int size, b;
+
+   size = 1;
+   while( size <= reach ) size <<= 1;
+   sp->tape = (double *)TA_Malloc( sizeof(double) * (size_t)size );
+   if( !sp->tape ) return TA_ALLOC_ERR;
+   memset( sp->tape, 0, sizeof(double) * (size_t)size );
+   sp->tapeMask = size - 1;
+   for( b = historyLen > size ? historyLen - size : 0; b < historyLen; b++ )
+      sp->tape[b & sp->tapeMask] = inReal[b];
+   sp->tapePos = (historyLen - 1) & sp->tapeMask;
+   return TA_SUCCESS;
+}
+
+/* Private function, not in public API. */
+static int TA_MAVP_WindowMode( int maType )
+{
+   switch( maType )
+   {
+   case TA_MAType_ALMA:
+   case TA_MAType_DISABLED:
+      return 1;
+   default:
+      return 0;
+   }
+}
+
+/* Private function, not in public API. */
+static TA_RetCode TA_MAVP_EvalWindow( const struct TA_MAVP_Stream *sp, double inReal, int cp, double *outReal )
+{
+   double localWin[32];
+   double *win = localWin;
+   int lb, i, wBeg, wNb;
+   TA_RetCode retCode;
+
+   lb = TA_MA_Lookback( cp, sp->optInMAType );
+   if( lb + 1 > 32 )
+   {
+      win = (double *)TA_Malloc( sizeof(double) * (size_t)(lb + 1) );
+      if( !win ) return TA_ALLOC_ERR;
+   }
+   for( i = 0; i < lb; i++ )
+      win[i] = sp->tape[(sp->tapePos + sp->tapeMask + 2 - lb + i) & sp->tapeMask];
+   win[lb] = inReal;
+   retCode = TA_MA( lb, lb, win, cp, sp->optInMAType, &wBeg, &wNb, outReal );
+   if( win != localWin ) TA_Free( win );
+   return retCode;
+}
+
+/* Private function, not in public API. */
+static TA_RetCode TA_MAVP_UpdateWindow( struct TA_MAVP_Stream *stream, double inReal, double inPeriods, double *outReal )
+{
+   int cp;
+   double cpReal, v;
+   TA_RetCode retCode;
+
+   cpReal = inPeriods;
+   if( !(cpReal >= stream->optInMinPeriod) ) cp = stream->optInMinPeriod;
+   else if( cpReal > stream->optInMaxPeriod ) cp = stream->optInMaxPeriod;
+   else cp = (int)cpReal;
+   retCode = TA_MAVP_EvalWindow( stream, inReal, cp, &v );
+   if( retCode != TA_SUCCESS ) return retCode;
+   stream->tapePos = (stream->tapePos + 1) & stream->tapeMask;
+   stream->tape[stream->tapePos] = inReal;
+   *outReal = v;
+   stream->cur_outReal = *outReal;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
 
 /* Private function, not in public API. */
 TA_RetCode TA_MAVP_OpenInternal( struct TA_MAVP_Stream **stream, const double inReal[], const double inPeriods[], int startIdx, int historyLen, int optInMinPeriod, int optInMaxPeriod, TA_MAType optInMAType, double *outReal )
 {
    struct TA_MAVP_Stream *sp;
-   int k, cp, lookbackTotal, subStart;
+   int k, cp, lookbackTotal, subStart, reach, slotReach;
+   int window, wBeg, wNb;
    double cpReal;
    TA_RetCode retCode;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !inPeriods || !outReal ) return TA_BAD_PARAM;
    if( (int)optInMinPeriod == TA_INTEGER_DEFAULT )
       optInMinPeriod = 2;
-   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 100000 )
+   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMaxPeriod == TA_INTEGER_DEFAULT )
       optInMaxPeriod = 30;
-   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 100000 )
+   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -796,32 +845,51 @@ TA_RetCode TA_MAVP_OpenInternal( struct TA_MAVP_Stream **stream, const double in
    sp->optInMaxPeriod = optInMaxPeriod;
    sp->optInMAType = optInMAType;
    sp->nBank = optInMaxPeriod - optInMinPeriod + 1;
+   window = TA_MAVP_WindowMode( optInMAType );
+   if( optInMaxPeriod - optInMinPeriod + 1 < 12 ) window = 0;
+   if( window )
+      for( k = 0; k < optInMaxPeriod - optInMinPeriod + 1; k++ )
+         if( TA_MA_Lookback( optInMinPeriod + k, optInMAType ) > lookbackTotal ) { window = 0; break; }
+   if( window )
+   {
+      retCode = TA_MAVP_TapeOpen( sp, inReal, historyLen, lookbackTotal );
+      if( retCode != TA_SUCCESS ) { TA_MAVP_Close( sp ); return retCode; }
+      cpReal = inPeriods[historyLen - 1];
+      if( !(cpReal >= optInMinPeriod) ) cp = optInMinPeriod;
+      else if( cpReal > optInMaxPeriod ) cp = optInMaxPeriod;
+      else cp = (int)cpReal;
+      retCode = TA_MA( historyLen - 1, historyLen - 1, inReal, cp, optInMAType, &wBeg, &wNb, outReal );
+      if( retCode != TA_SUCCESS ) { TA_MAVP_Close( sp ); return retCode; }
+   }
+   else
+   {
    sp->bank = (struct TA_MA_Stream **)TA_Malloc( sizeof(struct TA_MA_Stream *) * (size_t)sp->nBank );
    if( !sp->bank ) { TA_Free( sp ); return TA_ALLOC_ERR; }
    memset( sp->bank, 0, sizeof(struct TA_MA_Stream *) * (size_t)sp->nBank );
    sp->scratch = (double *)TA_Malloc( sizeof(double) * (size_t)sp->nBank );
-   if( !sp->scratch ) { TA_Free( sp->bank ); TA_Free( sp ); return TA_ALLOC_ERR; }
+   if( !sp->scratch ) { TA_MAVP_Close( sp ); return TA_ALLOC_ERR; }
 
+   reach = 0;
    for( k = 0; k < sp->nBank; k++ )
    {
       retCode = TA_MA_OpenInternal( &sp->bank[k], inReal, subStart, historyLen, optInMinPeriod + k, optInMAType, &sp->scratch[k] );
-      if( retCode != TA_SUCCESS )
-      {
-         int j;
-         for( j = 0; j < k; j++ ) TA_MA_Close( sp->bank[j] );
-         TA_Free( sp->scratch ); TA_Free( sp->bank ); TA_Free( sp );
-         return retCode;
-      }
+      if( retCode != TA_SUCCESS ) { TA_MAVP_Close( sp ); return retCode; }
+      slotReach = TA_MA_TapeDetach( sp->bank[k] );
+      if( slotReach > reach ) reach = slotReach;
    }
+   retCode = TA_MAVP_TapeOpen( sp, inReal, historyLen, reach );
+   if( retCode != TA_SUCCESS ) { TA_MAVP_Close( sp ); return retCode; }
 
    cpReal = inPeriods[historyLen - 1];
    if( !(cpReal >= optInMinPeriod) ) cp = optInMinPeriod;
    else if( cpReal > optInMaxPeriod ) cp = optInMaxPeriod;
    else cp = (int)cpReal;
    *outReal = sp->scratch[cp - optInMinPeriod];
+   }
 
    sp->outRangeBegIdx = subStart;
    sp->outRangeCount = historyLen - subStart;
+   sp->cur_outReal = *outReal;
 
    *stream = sp;
    return TA_SUCCESS;
@@ -831,32 +899,32 @@ TA_LIB_API TA_RetCode TA_MAVP_Open( TA_MAVP_Stream **stream, const double inReal
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !inPeriods || !outReal ) return TA_BAD_PARAM;
+   if( TA_MAVP_Lookback( optInMinPeriod, optInMaxPeriod, optInMAType ) < 0 ) return TA_BAD_PARAM;
    return TA_MAVP_OpenInternal( stream, inReal, inPeriods, 0, historyLen, optInMinPeriod, optInMaxPeriod, optInMAType, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_MAVP_OpenAndFill( TA_MAVP_Stream **stream, const double inReal[], const double inPeriods[], int historyLen, int optInMinPeriod, int optInMaxPeriod, TA_MAType optInMAType, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    struct TA_MAVP_Stream *sp;
-   int k, cp, lookbackTotal, t;
+   int k, cp, lookbackTotal, t, reach, slotReach, tapeBase;
+   int window, t1, cp2, wBeg, wNb;
    double cpReal;
    TA_RetCode retCode;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !inPeriods || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal || (const void *)outReal == (const void *)inPeriods ) return TA_BAD_PARAM;
    if( (int)optInMinPeriod == TA_INTEGER_DEFAULT )
       optInMinPeriod = 2;
-   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 100000 )
+   else if( (int)optInMinPeriod < 1 || (int)optInMinPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMaxPeriod == TA_INTEGER_DEFAULT )
       optInMaxPeriod = 30;
-   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 100000 )
+   else if( (int)optInMaxPeriod < 1 || (int)optInMaxPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -864,7 +932,12 @@ TA_LIB_API TA_RetCode TA_MAVP_OpenAndFill( TA_MAVP_Stream **stream, const double
       return TA_BAD_PARAM;
    if( optInMinPeriod > optInMaxPeriod ) return TA_BAD_PARAM;
    lookbackTotal = TA_MA_Lookback( optInMaxPeriod, optInMAType );
-   if( historyLen < lookbackTotal + 1 ) return TA_INSUFFICIENT_HISTORY;
+   if( historyLen < lookbackTotal + 1 )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
 
    sp = (struct TA_MAVP_Stream *)TA_Malloc( sizeof(*sp) );
    if( !sp ) return TA_ALLOC_ERR;
@@ -873,23 +946,52 @@ TA_LIB_API TA_RetCode TA_MAVP_OpenAndFill( TA_MAVP_Stream **stream, const double
    sp->optInMaxPeriod = optInMaxPeriod;
    sp->optInMAType = optInMAType;
    sp->nBank = optInMaxPeriod - optInMinPeriod + 1;
+   window = TA_MAVP_WindowMode( optInMAType );
+   if( optInMaxPeriod - optInMinPeriod + 1 < 12 ) window = 0;
+   if( window )
+      for( k = 0; k < optInMaxPeriod - optInMinPeriod + 1; k++ )
+         if( TA_MA_Lookback( optInMinPeriod + k, optInMAType ) > lookbackTotal ) { window = 0; break; }
+   if( window )
+   {
+      for( t = lookbackTotal; t < historyLen; t = t1 + 1 )
+      {
+         cpReal = inPeriods[t];
+         if( !(cpReal >= optInMinPeriod) ) cp = optInMinPeriod;
+         else if( cpReal > optInMaxPeriod ) cp = optInMaxPeriod;
+         else cp = (int)cpReal;
+         for( t1 = t; t1 + 1 < historyLen; t1++ )
+         {
+            cp2 = cp;
+            cpReal = inPeriods[t1 + 1];
+            if( !(cpReal >= optInMinPeriod) ) cp = optInMinPeriod;
+            else if( cpReal > optInMaxPeriod ) cp = optInMaxPeriod;
+            else cp = (int)cpReal;
+            if( cp != cp2 ) { cp = cp2; break; }
+         }
+         retCode = TA_MA( t, t1, inReal, cp, optInMAType, &wBeg, &wNb, &outReal[t - lookbackTotal] );
+         if( retCode != TA_SUCCESS ) { TA_MAVP_Close( sp ); return retCode; }
+      }
+      retCode = TA_MAVP_TapeOpen( sp, inReal, historyLen, lookbackTotal );
+      if( retCode != TA_SUCCESS ) { TA_MAVP_Close( sp ); return retCode; }
+   }
+   else
+   {
    sp->bank = (struct TA_MA_Stream **)TA_Malloc( sizeof(struct TA_MA_Stream *) * (size_t)sp->nBank );
    if( !sp->bank ) { TA_Free( sp ); return TA_ALLOC_ERR; }
    memset( sp->bank, 0, sizeof(struct TA_MA_Stream *) * (size_t)sp->nBank );
    sp->scratch = (double *)TA_Malloc( sizeof(double) * (size_t)sp->nBank );
-   if( !sp->scratch ) { TA_Free( sp->bank ); TA_Free( sp ); return TA_ALLOC_ERR; }
+   if( !sp->scratch ) { TA_MAVP_Close( sp ); return TA_ALLOC_ERR; }
 
+   reach = 0;
    for( k = 0; k < sp->nBank; k++ )
    {
       retCode = TA_MA_OpenInternal( &sp->bank[k], inReal, lookbackTotal, lookbackTotal + 1, optInMinPeriod + k, optInMAType, &sp->scratch[k] );
-      if( retCode != TA_SUCCESS )
-      {
-         int j;
-         for( j = 0; j < k; j++ ) TA_MA_Close( sp->bank[j] );
-         TA_Free( sp->scratch ); TA_Free( sp->bank ); TA_Free( sp );
-         return retCode;
-      }
+      if( retCode != TA_SUCCESS ) { TA_MAVP_Close( sp ); return retCode; }
+      slotReach = TA_MA_TapeDetach( sp->bank[k] );
+      if( slotReach > reach ) reach = slotReach;
    }
+   retCode = TA_MAVP_TapeOpen( sp, inReal, lookbackTotal + 1, reach );
+   if( retCode != TA_SUCCESS ) { TA_MAVP_Close( sp ); return retCode; }
 
    cpReal = inPeriods[lookbackTotal];
    if( !(cpReal >= optInMinPeriod) ) cp = optInMinPeriod;
@@ -899,37 +1001,50 @@ TA_LIB_API TA_RetCode TA_MAVP_OpenAndFill( TA_MAVP_Stream **stream, const double
 
    for( t = lookbackTotal + 1; t < historyLen; t++ )
    {
+      sp->tapePos = (sp->tapePos + 1) & sp->tapeMask;
+      sp->tape[sp->tapePos] = inReal[t];
+      tapeBase = sp->tapePos + sp->tapeMask + 1;
       for( k = 0; k < sp->nBank; k++ )
-         TA_MA_Update( sp->bank[k], inReal[t], &sp->scratch[k] );
+         TA_MA_StepTape( sp->bank[k], sp->tape, tapeBase, sp->tapeMask, inReal[t], &sp->scratch[k] );
       cpReal = inPeriods[t];
       if( !(cpReal >= optInMinPeriod) ) cp = optInMinPeriod;
       else if( cpReal > optInMaxPeriod ) cp = optInMaxPeriod;
       else cp = (int)cpReal;
       outReal[t - lookbackTotal] = sp->scratch[cp - optInMinPeriod];
    }
+   }
 
    *outBegIdx = lookbackTotal;
    *outNBElement = historyLen - lookbackTotal;
    sp->outRangeBegIdx = *outBegIdx;
    sp->outRangeCount = *outNBElement;
+   sp->cur_outReal = outReal[*outNBElement - 1];
    *stream = sp;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_MAVP_Update( TA_MAVP_Stream *stream, double inReal, double inPeriods, double *outReal )
 {
-   int k, cp;
+   int k, cp, tapeBase;
    double cpReal;
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) || !TA_IS_FINITE( inPeriods ) ) return TA_BAD_PARAM;
+   if( !stream->bank ) return TA_MAVP_UpdateWindow( stream, inReal, inPeriods, outReal );
+   stream->tapePos = (stream->tapePos + 1) & stream->tapeMask;
+   stream->tape[stream->tapePos] = inReal;
+   tapeBase = stream->tapePos + stream->tapeMask + 1;
    for( k = 0; k < stream->nBank; k++ )
-      TA_MA_Update( stream->bank[k], inReal, &stream->scratch[k] );
+      TA_MA_StepTape( stream->bank[k], stream->tape, tapeBase, stream->tapeMask, inReal, &stream->scratch[k] );
    cpReal = inPeriods;
    if( !(cpReal >= stream->optInMinPeriod) ) cp = stream->optInMinPeriod;
    else if( cpReal > stream->optInMaxPeriod ) cp = stream->optInMaxPeriod;
    else cp = (int)cpReal;
    *outReal = stream->scratch[cp - stream->optInMinPeriod];
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->cur_outReal = *outReal;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
@@ -943,30 +1058,8 @@ TA_LIB_API TA_RetCode TA_MAVP_Peek( const TA_MAVP_Stream *stream, double inReal,
    if( !(cpReal >= stream->optInMinPeriod) ) cp = stream->optInMinPeriod;
    else if( cpReal > stream->optInMaxPeriod ) cp = stream->optInMaxPeriod;
    else cp = (int)cpReal;
-   TA_MA_Peek( stream->bank[cp - stream->optInMinPeriod], inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_MAVP_UpdateAndFill( TA_MAVP_Stream *stream, const double inReal[], const double inPeriods[], int barCount, double outReal[] )
-{
-   int i, k, cp;
-   double cpReal;
-
-   if( !stream || !inReal || !inPeriods || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal || (const void *)outReal == (const void *)inPeriods ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
-   {
-      if( !TA_IS_FINITE( inReal[i] ) || !TA_IS_FINITE( inPeriods[i] ) ) return TA_BAD_PARAM;
-      for( k = 0; k < stream->nBank; k++ )
-         TA_MA_Update( stream->bank[k], inReal[i], &stream->scratch[k] );
-      cpReal = inPeriods[i];
-      if( !(cpReal >= stream->optInMinPeriod) ) cp = stream->optInMinPeriod;
-      else if( cpReal > stream->optInMaxPeriod ) cp = stream->optInMaxPeriod;
-      else cp = (int)cpReal;
-      outReal[i] = stream->scratch[cp - stream->optInMinPeriod];
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
-   }
+   if( !stream->bank ) return TA_MAVP_EvalWindow( stream, inReal, cp, outReal );
+   TA_MA_PeekTape( stream->bank[cp - stream->optInMinPeriod], stream->tape, ((stream->tapePos + 1) & stream->tapeMask) + stream->tapeMask + 1, stream->tapeMask, inReal, outReal );
    return TA_SUCCESS;
 }
 
@@ -982,8 +1075,71 @@ TA_LIB_API TA_RetCode TA_MAVP_Close( TA_MAVP_Stream *stream )
          TA_Free( stream->bank );
       }
       if( stream->scratch ) TA_Free( stream->scratch );
+      if( stream->tape ) TA_Free( stream->tape );
       TA_Free( stream );
    }
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MAVP_Value( const TA_MAVP_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MAVP_OutRange( const TA_MAVP_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MAVP_Advance( TA_MAVP_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MAVP_Clone( const TA_MAVP_Stream *stream, TA_MAVP_Stream **clone )
+{
+   struct TA_MAVP_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_MAVP_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->bank = NULL;
+   sp->scratch = NULL;
+   sp->tape = NULL;
+   if( stream->bank )
+   { int k;
+     sp->bank = (struct TA_MA_Stream **)TA_Malloc( sizeof(struct TA_MA_Stream *) * (size_t)sp->nBank );
+     if( !sp->bank ) { TA_MAVP_Close( sp ); return TA_ALLOC_ERR; }
+     for( k = 0; k < sp->nBank; k++ ) sp->bank[k] = NULL;
+     for( k = 0; k < sp->nBank; k++ )
+     {
+        if( !stream->bank[k] ) continue;
+        TA_RetCode subRc = TA_MA_Clone( stream->bank[k], &sp->bank[k] );
+        if( subRc != TA_SUCCESS ) { TA_MAVP_Close( sp ); return subRc; }
+     } }
+   if( stream->scratch )
+   { size_t copyN = (size_t)sp->nBank;
+     sp->scratch = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->scratch ) { TA_MAVP_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->scratch, stream->scratch, sizeof(double) * copyN ); }
+   if( stream->tape )
+   { size_t copyN = (size_t)sp->tapeMask + 1;
+     sp->tape = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->tape ) { TA_MAVP_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->tape, stream->tape, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

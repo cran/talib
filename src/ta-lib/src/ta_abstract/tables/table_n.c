@@ -39,15 +39,21 @@
 #include "ta_def_ui.h"
 
 /* NATR BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_NATR_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE };
+
+static const TA_InputParameterInfo TA_NATR_Input0 =
+                               { TA_Input_Price, "inPriceHLC", TA_IN_PRICE_HIGH | TA_IN_PRICE_LOW | TA_IN_PRICE_CLOSE | TA_IN_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_NATR_Inputs[]    =
 {
-  &TA_DEF_UI_Input_Price_HLC,
+  &TA_NATR_Input0,
   NULL
 };
 
 static const TA_OutputParameterInfo   *TA_NATR_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_NATR_Default,
   NULL
 };
 
@@ -59,20 +65,26 @@ static const TA_OptInputParameterInfo *TA_NATR_OptInputs[] =
 DEF_FUNCTION( NATR,
               TA_GroupId_VolatilityIndicators,
               "Normalized Average True Range",
-              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_POSITIVE_INPUT
              );
 /* NATR END */
 
 /* NVI BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_NVI_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE };
+
+static const TA_InputParameterInfo TA_NVI_Input0 =
+                               { TA_Input_Price, "inPriceCV", TA_IN_PRICE_CLOSE | TA_IN_PRICE_VOLUME | TA_IN_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_NVI_Inputs[]    =
 {
-  &TA_DEF_UI_Input_Price_CV,
+  &TA_NVI_Input0,
   NULL
 };
 
 static const TA_OutputParameterInfo   *TA_NVI_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_NVI_Default,
   NULL
 };
 
@@ -82,7 +94,7 @@ static const TA_OptInputParameterInfo *TA_NVI_OptInputs[] =
 DEF_FUNCTION( NVI,
               TA_GroupId_VolumeIndicators,
               "Negative Volume Index",
-              TA_FUNC_FLG_STREAM | TA_FUNC_FLG_PATH_DEP
+              TA_FUNC_FLG_STREAM | TA_FUNC_FLG_PATH_DEP | TA_FUNC_FLG_POSITIVE_INPUT
              );
 /* NVI END */
 

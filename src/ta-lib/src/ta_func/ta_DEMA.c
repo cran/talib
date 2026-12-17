@@ -58,6 +58,7 @@
  *  070526 MF,CC  Speed optimization: compute both EMA in a single
  *                lockstep pass (bit-exact, no temporary buffers).
  *  080926 MF,CC  Explicit no-smoothing copy at a period of 1.
+ *  112726 MF,CC  Seed on the first bar under TA_EMAVariation_FIRST_BAR_SEED (#622).
  */
 
 TA_LIB_API int TA_DEMA_Lookback( int optInTimePeriod )
@@ -70,6 +71,15 @@ TA_LIB_API int TA_DEMA_Lookback( int optInTimePeriod )
     * Multiply by two (because double smoothing).
     */
    return TA_EMA_Lookback(optInTimePeriod) * 2;
+}
+
+TA_LIB_API int TA_DEMA_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_DEMA_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_FMA_MULTIVERSION
@@ -85,15 +95,16 @@ TA_LIB_API TA_RetCode TA_DEMA( int    startIdx,
    double prevEMA2;
    double tempReal;
    double optInK_1;
+   double emaBeta;
    int i;
    int today;
    int outIdx;
    int lookbackEMA;
    int lookbackTotal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -148,12 +159,11 @@ TA_LIB_API TA_RetCode TA_DEMA( int    startIdx,
    /* No smoothing at period of 1: the output is a copy of the input
     * (same convention as TA_MA for every MAType). Explicit and separate
     * from TA_EMA's own copy because the two EMA below are inlined here,
-    * not delegated -- at period 1 they reduce to (x-prev)+prev, which
-    * loses the input as soon as consecutive values differ by more than a
-    * factor of two, and 2*e1 - e2 then propagates the residue rather
-    * than cancelling it. The unstable period still delays the first
-    * output, and at twice EMA's rate: TA_MA reports lookback 0 at period
-    * 1, so the two disagree on alignment when it is non-zero.
+    * not delegated -- at period 1 they run at a k of 1.0 and a beta of
+    * 0.0, which does not keep the sign of a -0.0 input. The unstable
+    * period still delays the first output, and at twice EMA's rate: TA_MA
+    * reports lookback 0 at period 1, so the two disagree on alignment when
+    * it is non-zero.
     */
    if( optInTimePeriod == 1 )
    {
@@ -173,21 +183,33 @@ TA_LIB_API TA_RetCode TA_DEMA( int    startIdx,
     *
     * The arithmetic order below is the bit-exactness contract
     * (do not reorder or fuse operations):
-    *  - EMA recursion: ((x-prev)*k)+prev.
-    *  - Default compatibility: each EMA is seeded with the sum
-    *    of its first 'period' inputs, accumulated from 0.0 in
-    *    input order (0.0+x is not x for x=-0.0), divided by
-    *    the period.
-    *  - Metastock compatibility: EMA1 is seeded from inReal[0],
-    *    EMA2 from the first EMA1 value.
-    * Output alignment is identical for all compatibility modes;
-    * only the seed values differ.
+    *  - EMA recursion: k*x + beta*prev, with ema.c's k and beta.
+    *  - Each EMA's default seed is the sum of its first 'period'
+    *    inputs, accumulated from 0.0 in input order (0.0+x is
+    *    not x for x=-0.0), divided by the period.
     *
     * In-place (inReal == outReal) is supported: outReal[outIdx]
     * is written only after inReal[startIdx+outIdx] was read.
     */
-   optInK_1 = 2.0 / (double)(optInTimePeriod + 1);
-   if( TA_GLOBALS_COMPATIBILITY == TA_COMPATIBILITY_DEFAULT )
+   emaBeta = (double)(optInTimePeriod - 1) / (double)(optInTimePeriod + 1);
+   optInK_1 = 1.0 - emaBeta;
+   if( emaBeta < 0.5 )
+   {
+      emaBeta = 1.0 - optInK_1;
+   }
+   /* The first-bar seed does not move with startIdx: EMA1 starts on
+    * inReal[0], EMA2 on the first EMA1 value of the call.
+    */
+   if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+   {
+      prevEMA1 = inReal[0];
+      today = 1;
+      while( today <= startIdx - lookbackEMA )
+      {
+         prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
+      }
+      prevEMA2 = prevEMA1;
+   } else 
    {
       /* Seed EMA1 with a simple average of the first
        * 'period' price bars.
@@ -205,7 +227,7 @@ TA_LIB_API TA_RetCode TA_DEMA( int    startIdx,
        */
       while( today <= startIdx - lookbackEMA )
       {
-         prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
+         prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
       }
       /* Seed EMA2 with a simple average of the first 'period'
        * EMA1 values, accumulated as EMA1 produces them.
@@ -215,31 +237,18 @@ TA_LIB_API TA_RetCode TA_DEMA( int    startIdx,
       i = optInTimePeriod - 1;
       while( i-- > 0 )
       {
-         prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
+         prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
          tempReal += prevEMA1;
       }
       prevEMA2 = tempReal / optInTimePeriod;
-   } else 
-   {
-      /* Metastock/Tradestation: seed each EMA with its first
-       * input value: EMA1 from inReal[0], EMA2 from the first
-       * EMA1 value.
-       */
-      prevEMA1 = inReal[0];
-      today = 1;
-      while( today <= startIdx - lookbackEMA )
-      {
-         prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-      }
-      prevEMA2 = prevEMA1;
    }
    /* Advance both EMA in lockstep through the unstable period
     * of EMA2, up to the first output bar.
     */
    while( today <= startIdx )
    {
-      prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-      prevEMA2 = fma(prevEMA1 - prevEMA2, optInK_1, prevEMA2);
+      prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
+      prevEMA2 = fma(emaBeta, prevEMA2, optInK_1 * prevEMA1);
    }
    /* Stable zone: keep advancing both EMA in lockstep and
     * write the DEMA into the output.
@@ -248,8 +257,8 @@ TA_LIB_API TA_RetCode TA_DEMA( int    startIdx,
    outIdx = 1;
    while( today <= endIdx )
    {
-      prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-      prevEMA2 = fma(prevEMA1 - prevEMA2, optInK_1, prevEMA2);
+      prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
+      prevEMA2 = fma(emaBeta, prevEMA2, optInK_1 * prevEMA1);
       outReal[outIdx++] = 2.0 * prevEMA1 - prevEMA2;
    }
    /* Succeed. Indicate where the output starts relative to
@@ -273,15 +282,16 @@ TA_RetCode TA_S_DEMA( int    startIdx,
    double prevEMA2;
    double tempReal;
    double optInK_1;
+   double emaBeta;
    int i;
    int today;
    int outIdx;
    int lookbackEMA;
    int lookbackTotal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -319,8 +329,22 @@ TA_RetCode TA_S_DEMA( int    startIdx,
       *outNBElement= outIdx;
       return TA_SUCCESS;
    }
-   optInK_1 = 2.0 / (double)(optInTimePeriod + 1);
-   if( TA_GLOBALS_COMPATIBILITY == TA_COMPATIBILITY_DEFAULT )
+   emaBeta = (double)(optInTimePeriod - 1) / (double)(optInTimePeriod + 1);
+   optInK_1 = 1.0 - emaBeta;
+   if( emaBeta < 0.5 )
+   {
+      emaBeta = 1.0 - optInK_1;
+   }
+   if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+   {
+      prevEMA1 = (double)inReal[0];
+      today = 1;
+      while( today <= startIdx - lookbackEMA )
+      {
+         prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * (double)inReal[today++]);
+      }
+      prevEMA2 = prevEMA1;
+   } else 
    {
       today = startIdx - lookbackTotal;
       i = optInTimePeriod;
@@ -332,38 +356,29 @@ TA_RetCode TA_S_DEMA( int    startIdx,
       prevEMA1 = tempReal / optInTimePeriod;
       while( today <= startIdx - lookbackEMA )
       {
-         prevEMA1 = fma((double)inReal[today++] - prevEMA1, optInK_1, prevEMA1);
+         prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * (double)inReal[today++]);
       }
       tempReal = 0.0;
       tempReal += prevEMA1;
       i = optInTimePeriod - 1;
       while( i-- > 0 )
       {
-         prevEMA1 = fma((double)inReal[today++] - prevEMA1, optInK_1, prevEMA1);
+         prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * (double)inReal[today++]);
          tempReal += prevEMA1;
       }
       prevEMA2 = tempReal / optInTimePeriod;
-   } else 
-   {
-      prevEMA1 = (double)inReal[0];
-      today = 1;
-      while( today <= startIdx - lookbackEMA )
-      {
-         prevEMA1 = fma((double)inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-      }
-      prevEMA2 = prevEMA1;
    }
    while( today <= startIdx )
    {
-      prevEMA1 = fma((double)inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-      prevEMA2 = fma(prevEMA1 - prevEMA2, optInK_1, prevEMA2);
+      prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * (double)inReal[today++]);
+      prevEMA2 = fma(emaBeta, prevEMA2, optInK_1 * prevEMA1);
    }
    outReal[0] = 2.0 * prevEMA1 - prevEMA2;
    outIdx = 1;
    while( today <= endIdx )
    {
-      prevEMA1 = fma((double)inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-      prevEMA2 = fma(prevEMA1 - prevEMA2, optInK_1, prevEMA2);
+      prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * (double)inReal[today++]);
+      prevEMA2 = fma(emaBeta, prevEMA2, optInK_1 * prevEMA1);
       outReal[outIdx++] = 2.0 * prevEMA1 - prevEMA2;
    }
    *outBegIdx= startIdx;
@@ -374,46 +389,48 @@ TA_RetCode TA_S_DEMA( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_DEMA_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_DEMA_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_DEMA_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double prevEMA1;
    double prevEMA2;
+   double pad_0;
    double optInK_1;
+   double emaBeta;
 };
 
 /* Private function, not in public API. */
-static void TA_DEMA_StepImpl( struct TA_DEMA_Stream *sp, double inReal, double *outReal )
+static TA_FMA_STEP_INLINE void TA_DEMA_StepImpl( struct TA_DEMA_Stream *sp, double inReal, double *outReal )
 {
    if( sp->optInTimePeriod == 1 )
    {
       *outReal= inReal;
+      sp->cur_outReal = *outReal;
       return;
    }
-   sp->prevEMA1 = fma(inReal - sp->prevEMA1, sp->optInK_1, sp->prevEMA1);
-   sp->prevEMA2 = fma(sp->prevEMA1 - sp->prevEMA2, sp->optInK_1, sp->prevEMA2);
+   sp->prevEMA1 = fma(sp->emaBeta, sp->prevEMA1, sp->optInK_1 * inReal);
+   sp->prevEMA2 = fma(sp->emaBeta, sp->prevEMA2, sp->optInK_1 * sp->prevEMA1);
    *outReal= 2.0 * sp->prevEMA1 - sp->prevEMA2;
+   sp->cur_outReal = *outReal;
 }
 
-static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_DEMA_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
    else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
       return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -421,15 +438,17 @@ static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    if( optInTimePeriod == 1 )
    {
       int fillLb = TA_DEMA_Lookback( optInTimePeriod );
       if( startIdx > fillLb ) fillLb = startIdx;
-      if( historyLen < fillLb + 1 ) return TA_INSUFFICIENT_HISTORY;
+      if( historyLen < fillLb + 1 )
+      {
+         *outBegIdx = 0;
+         *outNBElement = 0;
+         return TA_INSUFFICIENT_HISTORY;
+      }
       sp = (struct TA_DEMA_Stream *)TA_Malloc( sizeof(*sp) );
       if( !sp ) { return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
@@ -452,6 +471,7 @@ static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -461,6 +481,7 @@ static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double
       double prevEMA2 = 0.0;
       double tempReal;
       double optInK_1 = 0.0;
+      double emaBeta = 0.0;
       int i;
       int today;
       int outIdx;
@@ -510,21 +531,33 @@ static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double
        *
        * The arithmetic order below is the bit-exactness contract
        * (do not reorder or fuse operations):
-       *  - EMA recursion: ((x-prev)*k)+prev.
-       *  - Default compatibility: each EMA is seeded with the sum
-       *    of its first 'period' inputs, accumulated from 0.0 in
-       *    input order (0.0+x is not x for x=-0.0), divided by
-       *    the period.
-       *  - Metastock compatibility: EMA1 is seeded from inReal[0],
-       *    EMA2 from the first EMA1 value.
-       * Output alignment is identical for all compatibility modes;
-       * only the seed values differ.
+       *  - EMA recursion: k*x + beta*prev, with ema.c's k and beta.
+       *  - Each EMA's default seed is the sum of its first 'period'
+       *    inputs, accumulated from 0.0 in input order (0.0+x is
+       *    not x for x=-0.0), divided by the period.
        *
        * In-place (inReal == outReal) is supported: outReal[outIdx]
        * is written only after inReal[startIdx+outIdx] was read.
        */
-      optInK_1 = 2.0 / (double)(optInTimePeriod + 1);
-      if( TA_GLOBALS_COMPATIBILITY == TA_COMPATIBILITY_DEFAULT )
+      emaBeta = (double)(optInTimePeriod - 1) / (double)(optInTimePeriod + 1);
+      optInK_1 = 1.0 - emaBeta;
+      if( emaBeta < 0.5 )
+      {
+         emaBeta = 1.0 - optInK_1;
+      }
+      /* The first-bar seed does not move with startIdx: EMA1 starts on
+       * inReal[0], EMA2 on the first EMA1 value of the call.
+       */
+      if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+      {
+         prevEMA1 = inReal[0];
+         today = 1;
+         while( today <= startIdx - lookbackEMA )
+         {
+            prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
+         }
+         prevEMA2 = prevEMA1;
+      } else 
       {
          /* Seed EMA1 with a simple average of the first
           * 'period' price bars.
@@ -542,7 +575,7 @@ static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double
           */
          while( today <= startIdx - lookbackEMA )
          {
-            prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
+            prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
          }
          /* Seed EMA2 with a simple average of the first 'period'
           * EMA1 values, accumulated as EMA1 produces them.
@@ -552,31 +585,18 @@ static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double
          i = optInTimePeriod - 1;
          while( i-- > 0 )
          {
-            prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
+            prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
             tempReal += prevEMA1;
          }
          prevEMA2 = tempReal / optInTimePeriod;
-      } else 
-      {
-         /* Metastock/Tradestation: seed each EMA with its first
-          * input value: EMA1 from inReal[0], EMA2 from the first
-          * EMA1 value.
-          */
-         prevEMA1 = inReal[0];
-         today = 1;
-         while( today <= startIdx - lookbackEMA )
-         {
-            prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-         }
-         prevEMA2 = prevEMA1;
       }
       /* Advance both EMA in lockstep through the unstable period
        * of EMA2, up to the first output bar.
        */
       while( today <= startIdx )
       {
-         prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-         prevEMA2 = fma(prevEMA1 - prevEMA2, optInK_1, prevEMA2);
+         prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
+         prevEMA2 = fma(emaBeta, prevEMA2, optInK_1 * prevEMA1);
       }
       /* Stable zone: keep advancing both EMA in lockstep and
        * write the DEMA into the output.
@@ -585,8 +605,8 @@ static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double
       outIdx = 1;
       while( today <= endIdx )
       {
-         prevEMA1 = fma(inReal[today++] - prevEMA1, optInK_1, prevEMA1);
-         prevEMA2 = fma(prevEMA1 - prevEMA2, optInK_1, prevEMA2);
+         prevEMA1 = fma(emaBeta, prevEMA1, optInK_1 * inReal[today++]);
+         prevEMA2 = fma(emaBeta, prevEMA2, optInK_1 * prevEMA1);
          outReal[outIdx++ * outStride] = 2.0 * prevEMA1 - prevEMA2;
       }
       /* Succeed. Indicate where the output starts relative to
@@ -603,15 +623,26 @@ static TA_RetCode TA_DEMA_OpenImpl( struct TA_DEMA_Stream **stream, const double
       sp->prevEMA1 = prevEMA1;
       sp->prevEMA2 = prevEMA2;
       sp->optInK_1 = optInK_1;
+      sp->emaBeta = emaBeta;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_DEMA_OpenInternal( struct TA_DEMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_DEMA_OpenImplFma( struct TA_DEMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_DEMA_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_DEMA_OpenImplPlain( struct TA_DEMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_DEMA_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_DEMA_OpenSinkFma( struct TA_DEMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -625,22 +656,35 @@ TA_RetCode TA_DEMA_OpenInternal( struct TA_DEMA_Stream **stream, const double in
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_DEMA_OpenInternal( struct TA_DEMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outReal = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_DEMA_OpenImplFma( stream, inReal, startIdx, historyLen, optInTimePeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 ) : TA_DEMA_OpenImplPlain( stream, inReal, startIdx, historyLen, optInTimePeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_DEMA_Open( TA_DEMA_Stream **stream, const double inReal[], int historyLen, int optInTimePeriod, double *outReal )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
-   return TA_DEMA_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
+   return TA_FMA_AVAILABLE ? TA_DEMA_OpenSinkFma( stream, inReal, 0, historyLen, optInTimePeriod, outReal ) : TA_DEMA_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_DEMA_OpenAndFill( TA_DEMA_Stream **stream, const double inReal[], int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_DEMA_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -649,48 +693,111 @@ TA_LIB_API TA_RetCode TA_DEMA_OpenAndFill( TA_DEMA_Stream **stream, const double
 /* Private function, not in public API. */
 TA_RetCode TA_DEMA_OpenAndFillInternal( struct TA_DEMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
-   return TA_DEMA_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+   return TA_FMA_AVAILABLE ? TA_DEMA_OpenImplFma( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 ) : TA_DEMA_OpenImplPlain( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_DEMA_Update( TA_DEMA_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_DEMA_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_DEMA_Peek( const TA_DEMA_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_DEMA_Stream scratch;
+   const struct TA_DEMA_Stream *sp = stream;
+   double prevEMA1;
+   double prevEMA2;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_DEMA_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_DEMA_UpdateAndFill( TA_DEMA_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   prevEMA1 = sp->prevEMA1;
+   prevEMA2 = sp->prevEMA2;
+   if( sp->optInTimePeriod == 1 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_DEMA_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      *outReal= inReal;
+      return TA_SUCCESS;
    }
+   prevEMA1 = fma(sp->emaBeta, prevEMA1, sp->optInK_1 * inReal);
+   prevEMA2 = fma(sp->emaBeta, prevEMA2, sp->optInK_1 * prevEMA1);
+   *outReal= 2.0 * prevEMA1 - prevEMA2;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_DEMA_Close( TA_DEMA_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+/* Private function, not in public API. */
+void TA_DEMA_StepTape( struct TA_DEMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   (void)tape;
+   (void)tapeBase;
+   (void)tapeMask;
+   TA_DEMA_StepImpl( sp, inReal, outReal );
+   sp->outRangeCount++;
+}
+
+/* Private function, not in public API. */
+void TA_DEMA_PeekTape( const struct TA_DEMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   (void)tape;
+   (void)tapeBase;
+   (void)tapeMask;
+   (void)TA_DEMA_Peek( sp, inReal, outReal );
+}
+
+/* Private function, not in public API. */
+int TA_DEMA_TapeDetach( struct TA_DEMA_Stream *sp )
+{
+   (void)sp;
+   return 0;
+}
+
+TA_LIB_API TA_RetCode TA_DEMA_Value( const TA_DEMA_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_DEMA_OutRange( const TA_DEMA_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_DEMA_Advance( TA_DEMA_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_DEMA_Clone( const TA_DEMA_Stream *stream, TA_DEMA_Stream **clone )
+{
+   struct TA_DEMA_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_DEMA_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

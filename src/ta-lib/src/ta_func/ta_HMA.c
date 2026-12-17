@@ -47,6 +47,7 @@
  *  Initial  Name/description
  *  -------------------------------------------------------------------
  *  MF       Mario Fortier
+ *  YV       Yvictor (@Yvictor)
  *  CC       Claude Code (AI assistant)
  *
  *
@@ -58,6 +59,9 @@
  *  072326 MF,CC  Fused single-pass rewrite: rolling sums + sqrt(n)-sized
  *                CIRCBUF, no whole-range temporaries (issue #139).
  *  080926 MF,CC  Allow period of 1. Just copy input into output.
+ *  102926 YV,CC  Weights in double (PR #565).
+ *  102926 MF,CC  Steady loop: fewer live values, sqrt(n)-slot ring,
+ *                unlikely re-anchors (PR #565).
  */
 
 TA_LIB_API int TA_HMA_Lookback( int optInTimePeriod )
@@ -69,6 +73,15 @@ TA_LIB_API int TA_HMA_Lookback( int optInTimePeriod )
       return -1;
    sqrtPeriod = (int)sqrt((double)optInTimePeriod);
    return TA_WMA_Lookback(optInTimePeriod) + TA_WMA_Lookback(sqrtPeriod);
+}
+
+TA_LIB_API int TA_HMA_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_HMA_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
@@ -88,7 +101,6 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
    int today;
    int outIdx;
    int i;
-   int w;
    double dividerFull;
    double dividerHalf;
    double dividerSqrt;
@@ -100,9 +112,9 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
    double periodSubHalf;
    double periodSumHalf;
    double trailingHalf;
+   double subHalf;
    double periodSubSqrt;
    double periodSumSqrt;
-   double trailingSqrt;
    double tempReal;
    double fullOut;
    double halfOut;
@@ -110,7 +122,6 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
    int jFull;
    int jHalf;
    int q;
-   int rw;
    int ringWalk;
    int lookbackFull;
    int lookbackHalf;
@@ -118,14 +129,16 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
    int barsSinceReseedHalf;
    int barsSinceReseedSqrt;
    double tempReal2;
+   double w;
+   double rw;
    double local_dRing[50];
    double *dRing = &local_dRing[0];
    int dRing_Idx;
    int maxIdx_dRing;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -139,11 +152,14 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
+   /* Keep the weights double: they stay exact (never above the period), and
+    * an integer weight slows the Rust loop.
+    */
    /* The de-lagged series needs only its last sqrt(n) values, so the whole
     * computation runs in one pass over a single window into the input:
     * three interleaved WMA rolling sums plus this small ring. The ring has
-    * sqrt(n)-1 slots: on the stack while that fits the 50-slot prolog
-    * (optInTimePeriod <= 2703), TA_Malloc from optInTimePeriod = 2704 up.
+    * sqrt(n) slots: on the stack while that fits the 50-slot prolog
+    * (optInTimePeriod <= 2600), TA_Malloc from optInTimePeriod = 2601 up.
     */
    /* Hull Moving Average (Alan Hull, 2005):
     *
@@ -154,9 +170,9 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
     * line. See hma.md and issue #139.
     *
     * Each of the three WMAs keeps TA_WMA's exact accumulation order
-    * (periodSub/periodSum, lagged trailing subtract), so this fused pass is
+    * (periodSub/periodSum, trailing subtract), so this fused pass is
     * BIT-IDENTICAL to composing three TA_WMA calls -- the composite
-    * differential in test_composite.c holds it to that, memcmp-exact.
+    * differential in test_composite1.c holds it to that, memcmp-exact.
     */
    /* No smoothing at period of 1: the output is a copy of the input
     * (same convention as TA_MA for every MAType). Explicit because the
@@ -207,7 +223,7 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
    periodSumFull = 0.0;
    trailingIdxFull = wmaStartIdx - lookbackFull;
    i = trailingIdxFull;
-   w = 1;
+   w = 1.0;
    while( i < wmaStartIdx )
    {
       tempReal = inReal[i];
@@ -244,7 +260,7 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = inReal[jFull];
@@ -272,7 +288,7 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
       periodSumHalf = 0.0;
       trailingIdxHalf = wmaStartIdx - lookbackHalf;
       i = trailingIdxHalf;
-      w = 1;
+      w = 1.0;
       while( i < wmaStartIdx )
       {
          tempReal = inReal[i];
@@ -283,12 +299,13 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
       }
       barsSinceReseedHalf = 8 * halfPeriod;
       trailingHalf = 0.0;
-      /* The de-lagged value computed at bar t is consumed as the outer WMA's
-       * trailing value sqrtPeriod-1 bars later, so a single-cursor ring of
-       * sqrtPeriod-1 slots is enough: read the expiring value, overwrite the
-       * slot with the current one, advance.
+      /* The de-lagged value computed at bar t leaves the outer WMA's window
+       * sqrtPeriod bars later, so a single-cursor ring of sqrtPeriod slots
+       * still holds it when it leaves: subtract the slot, overwrite it with
+       * the current value, advance. The slot the warm-up does not fill is the
+       * first bar's departing value, which is zero.
        */
-      ringSize = sqrtPeriod - 1;
+      ringSize = sqrtPeriod;
       if( ringSize < 1 ) return TA_INTERNAL_ERROR(319);
       if( (int)ringSize > (int)(sizeof(local_dRing)/sizeof(double)) )
       {
@@ -304,13 +321,13 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
       }
       maxIdx_dRing = (ringSize-1);
       dRing_Idx = 0;
+      dRing[ringSize - 1] = 0.0;
       /* Warm-up: the sqrtPeriod-1 de-lagged values before the first output
        * prime the outer WMA (weights 1..sqrtPeriod-1) and fill the ring.
        */
       periodSubSqrt = 0.0;
       periodSumSqrt = 0.0;
-      trailingSqrt = 0.0;
-      w = 1;
+      w = 1.0;
       for( today = wmaStartIdx; today < startIdx; today += 1 )
       {
          tempReal = inReal[today];
@@ -323,7 +340,7 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = inReal[jFull];
@@ -345,7 +362,7 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
             barsSinceReseedHalf = 8 * halfPeriod;
             periodSubHalf = 0.0;
             periodSumHalf = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jHalf = today - lookbackHalf; jHalf <= today; jHalf += 1 )
             {
                tempReal2 = inReal[jHalf];
@@ -367,23 +384,34 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
          if( dRing_Idx > maxIdx_dRing ) dRing_Idx = 0;
       }
       barsSinceReseedSqrt = 8 * sqrtPeriod;
-      /* Steady state: one pass, three rolling WMAs. Writes trail every read by
-       * at least sqrtPeriod-1 slots (the lookback clamp), so outReal == inReal
-       * stays safe.
+      /* Read each departing bar when it is subtracted: a value carried across
+       * bars costs a register, and Java at 16 XMM registers then spills a
+       * running sum every bar. Keep the steady loop's half-period sum apart
+       * from the warm-up's: shared, arm64 C# copies it between two registers
+       * every bar.
+       */
+      trailingIdxFull -= 1;
+      trailingIdxHalf -= 1;
+      subHalf = periodSubHalf;
+      /* Steady state: one pass, three rolling WMAs. Each bar's trailing read
+       * sits sqrtPeriod-2 or more slots ahead of its store, zero at periods
+       * 4..8, so keep that read before the store for outReal == inReal.
        */
       for( today = startIdx; today <= endIdx; today += 1 )
       {
          tempReal = inReal[today];
+         tempReal2 = inReal[trailingIdxFull];
+         trailingIdxFull += 1;
          periodSubFull += tempReal;
-         periodSubFull -= trailingFull;
+         periodSubFull -= tempReal2;
          periodSumFull += tempReal * optInTimePeriod;
          barsSinceReseedFull -= 1;
-         if( barsSinceReseedFull <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedFull <= 0) )
          {
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = inReal[jFull];
@@ -392,66 +420,63 @@ TA_LIB_API TA_RetCode TA_HMA( int    startIdx,
                rw += 1;
             }
          }
-         trailingFull = inReal[trailingIdxFull];
-         trailingIdxFull += 1;
          fullOut = periodSumFull / dividerFull;
          periodSumFull -= periodSubFull;
-         periodSubHalf += tempReal;
-         periodSubHalf -= trailingHalf;
+         tempReal2 = inReal[trailingIdxHalf];
+         trailingIdxHalf += 1;
+         subHalf += tempReal;
+         subHalf -= tempReal2;
          periodSumHalf += tempReal * halfPeriod;
          barsSinceReseedHalf -= 1;
-         if( barsSinceReseedHalf <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedHalf <= 0) )
          {
             barsSinceReseedHalf = 8 * halfPeriod;
-            periodSubHalf = 0.0;
+            subHalf = 0.0;
             periodSumHalf = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jHalf = today - lookbackHalf; jHalf <= today; jHalf += 1 )
             {
                tempReal2 = inReal[jHalf];
-               periodSubHalf += tempReal2;
+               subHalf += tempReal2;
                periodSumHalf += tempReal2 * rw;
                rw += 1;
             }
          }
-         trailingHalf = inReal[trailingIdxHalf];
-         trailingIdxHalf += 1;
          halfOut = periodSumHalf / dividerHalf;
-         periodSumHalf -= periodSubHalf;
+         periodSumHalf -= subHalf;
          diffReal = 2.0 * halfOut - fullOut;
          periodSubSqrt += diffReal;
-         periodSubSqrt -= trailingSqrt;
+         periodSubSqrt -= dRing[dRing_Idx];
          periodSumSqrt += diffReal * sqrtPeriod;
          /* The outer WMA consumes a DERIVED series that is never
-          * materialised, so its rescan walks the de-lag ring: dRing_Idx is
-          * the oldest slot (the one about to expire) and diffReal is the
-          * newest value, which together are the whole window. Oldest first,
-          * weight counting up from 1 -- the priming order above.
+          * materialised, so its rescan walks the de-lag ring: the slots after
+          * dRing_Idx (which holds the departing value) and diffReal are the
+          * whole window. Oldest first, weight counting up from 1 -- the
+          * priming order above.
           */
          barsSinceReseedSqrt -= 1;
-         if( barsSinceReseedSqrt <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedSqrt <= 0) )
          {
             barsSinceReseedSqrt = 8 * sqrtPeriod;
             periodSubSqrt = 0.0;
             periodSumSqrt = 0.0;
-            rw = 1;
+            rw = 1.0;
             ringWalk = dRing_Idx;
-            for( q = 0; q < ringSize; q += 1 )
+            for( q = 1; q < ringSize; q += 1 )
             {
-               tempReal2 = dRing[ringWalk];
-               periodSubSqrt += tempReal2;
-               periodSumSqrt += tempReal2 * rw;
-               rw += 1;
                ringWalk += 1;
                if( ringWalk >= ringSize )
                {
                   ringWalk = 0;
                }
+               tempReal2 = dRing[ringWalk];
+               periodSubSqrt += tempReal2;
+               periodSumSqrt += tempReal2 * rw;
+               rw += 1;
             }
             periodSubSqrt += diffReal;
             periodSumSqrt += diffReal * sqrtPeriod;
          }
-         trailingSqrt = dRing[dRing_Idx];
          dRing[dRing_Idx] = diffReal;
          dRing_Idx++;
          if( dRing_Idx > maxIdx_dRing ) dRing_Idx = 0;
@@ -482,7 +507,6 @@ TA_RetCode TA_S_HMA( int    startIdx,
    int today;
    int outIdx;
    int i;
-   int w;
    double dividerFull;
    double dividerHalf;
    double dividerSqrt;
@@ -494,9 +518,9 @@ TA_RetCode TA_S_HMA( int    startIdx,
    double periodSubHalf;
    double periodSumHalf;
    double trailingHalf;
+   double subHalf;
    double periodSubSqrt;
    double periodSumSqrt;
-   double trailingSqrt;
    double tempReal;
    double fullOut;
    double halfOut;
@@ -504,7 +528,6 @@ TA_RetCode TA_S_HMA( int    startIdx,
    int jFull;
    int jHalf;
    int q;
-   int rw;
    int ringWalk;
    int lookbackFull;
    int lookbackHalf;
@@ -512,14 +535,16 @@ TA_RetCode TA_S_HMA( int    startIdx,
    int barsSinceReseedHalf;
    int barsSinceReseedSqrt;
    double tempReal2;
+   double w;
+   double rw;
    double local_dRing[50];
    double *dRing = &local_dRing[0];
    int dRing_Idx;
    int maxIdx_dRing;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -566,7 +591,7 @@ TA_RetCode TA_S_HMA( int    startIdx,
    periodSumFull = 0.0;
    trailingIdxFull = wmaStartIdx - lookbackFull;
    i = trailingIdxFull;
-   w = 1;
+   w = 1.0;
    while( i < wmaStartIdx )
    {
       tempReal = (double)inReal[i];
@@ -592,7 +617,7 @@ TA_RetCode TA_S_HMA( int    startIdx,
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = (double)inReal[jFull];
@@ -616,7 +641,7 @@ TA_RetCode TA_S_HMA( int    startIdx,
       periodSumHalf = 0.0;
       trailingIdxHalf = wmaStartIdx - lookbackHalf;
       i = trailingIdxHalf;
-      w = 1;
+      w = 1.0;
       while( i < wmaStartIdx )
       {
          tempReal = (double)inReal[i];
@@ -627,7 +652,7 @@ TA_RetCode TA_S_HMA( int    startIdx,
       }
       barsSinceReseedHalf = 8 * halfPeriod;
       trailingHalf = 0.0;
-      ringSize = sqrtPeriod - 1;
+      ringSize = sqrtPeriod;
       if( ringSize < 1 ) return TA_INTERNAL_ERROR(319);
       if( (int)ringSize > (int)(sizeof(local_dRing)/sizeof(double)) )
       {
@@ -643,10 +668,10 @@ TA_RetCode TA_S_HMA( int    startIdx,
       }
       maxIdx_dRing = (ringSize-1);
       dRing_Idx = 0;
+      dRing[ringSize - 1] = 0.0;
       periodSubSqrt = 0.0;
       periodSumSqrt = 0.0;
-      trailingSqrt = 0.0;
-      w = 1;
+      w = 1.0;
       for( today = wmaStartIdx; today < startIdx; today += 1 )
       {
          tempReal = (double)inReal[today];
@@ -659,7 +684,7 @@ TA_RetCode TA_S_HMA( int    startIdx,
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = (double)inReal[jFull];
@@ -681,7 +706,7 @@ TA_RetCode TA_S_HMA( int    startIdx,
             barsSinceReseedHalf = 8 * halfPeriod;
             periodSubHalf = 0.0;
             periodSumHalf = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jHalf = today - lookbackHalf; jHalf <= today; jHalf += 1 )
             {
                tempReal2 = (double)inReal[jHalf];
@@ -703,19 +728,24 @@ TA_RetCode TA_S_HMA( int    startIdx,
          if( dRing_Idx > maxIdx_dRing ) dRing_Idx = 0;
       }
       barsSinceReseedSqrt = 8 * sqrtPeriod;
+      trailingIdxFull -= 1;
+      trailingIdxHalf -= 1;
+      subHalf = periodSubHalf;
       for( today = startIdx; today <= endIdx; today += 1 )
       {
          tempReal = (double)inReal[today];
+         tempReal2 = (double)inReal[trailingIdxFull];
+         trailingIdxFull += 1;
          periodSubFull += tempReal;
-         periodSubFull -= trailingFull;
+         periodSubFull -= tempReal2;
          periodSumFull += tempReal * optInTimePeriod;
          barsSinceReseedFull -= 1;
-         if( barsSinceReseedFull <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedFull <= 0) )
          {
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = (double)inReal[jFull];
@@ -724,60 +754,57 @@ TA_RetCode TA_S_HMA( int    startIdx,
                rw += 1;
             }
          }
-         trailingFull = (double)inReal[trailingIdxFull];
-         trailingIdxFull += 1;
          fullOut = periodSumFull / dividerFull;
          periodSumFull -= periodSubFull;
-         periodSubHalf += tempReal;
-         periodSubHalf -= trailingHalf;
+         tempReal2 = (double)inReal[trailingIdxHalf];
+         trailingIdxHalf += 1;
+         subHalf += tempReal;
+         subHalf -= tempReal2;
          periodSumHalf += tempReal * halfPeriod;
          barsSinceReseedHalf -= 1;
-         if( barsSinceReseedHalf <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedHalf <= 0) )
          {
             barsSinceReseedHalf = 8 * halfPeriod;
-            periodSubHalf = 0.0;
+            subHalf = 0.0;
             periodSumHalf = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jHalf = today - lookbackHalf; jHalf <= today; jHalf += 1 )
             {
                tempReal2 = (double)inReal[jHalf];
-               periodSubHalf += tempReal2;
+               subHalf += tempReal2;
                periodSumHalf += tempReal2 * rw;
                rw += 1;
             }
          }
-         trailingHalf = (double)inReal[trailingIdxHalf];
-         trailingIdxHalf += 1;
          halfOut = periodSumHalf / dividerHalf;
-         periodSumHalf -= periodSubHalf;
+         periodSumHalf -= subHalf;
          diffReal = 2.0 * halfOut - fullOut;
          periodSubSqrt += diffReal;
-         periodSubSqrt -= trailingSqrt;
+         periodSubSqrt -= dRing[dRing_Idx];
          periodSumSqrt += diffReal * sqrtPeriod;
          barsSinceReseedSqrt -= 1;
-         if( barsSinceReseedSqrt <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedSqrt <= 0) )
          {
             barsSinceReseedSqrt = 8 * sqrtPeriod;
             periodSubSqrt = 0.0;
             periodSumSqrt = 0.0;
-            rw = 1;
+            rw = 1.0;
             ringWalk = dRing_Idx;
-            for( q = 0; q < ringSize; q += 1 )
+            for( q = 1; q < ringSize; q += 1 )
             {
-               tempReal2 = dRing[ringWalk];
-               periodSubSqrt += tempReal2;
-               periodSumSqrt += tempReal2 * rw;
-               rw += 1;
                ringWalk += 1;
                if( ringWalk >= ringSize )
                {
                   ringWalk = 0;
                }
+               tempReal2 = dRing[ringWalk];
+               periodSubSqrt += tempReal2;
+               periodSumSqrt += tempReal2 * rw;
+               rw += 1;
             }
             periodSubSqrt += diffReal;
             periodSumSqrt += diffReal * sqrtPeriod;
          }
-         trailingSqrt = dRing[dRing_Idx];
          dRing[dRing_Idx] = diffReal;
          dRing_Idx++;
          if( dRing_Idx > maxIdx_dRing ) dRing_Idx = 0;
@@ -794,12 +821,14 @@ TA_RetCode TA_S_HMA( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_HMA_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_HMA_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_HMA_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double dividerFull;
+   double pad_0;
    double periodSubFull;
    double periodSumFull;
    double trailingFull;
@@ -810,12 +839,11 @@ struct TA_HMA_Stream {
    int ringSize;
    double dividerHalf;
    double dividerSqrt;
-   double periodSubHalf;
+   double pad_1;
    double periodSumHalf;
-   double trailingHalf;
+   double subHalf;
    double periodSubSqrt;
    double periodSumSqrt;
-   double trailingSqrt;
    int lookbackHalf;
    int barsSinceReseedHalf;
    int barsSinceReseedSqrt;
@@ -824,22 +852,17 @@ struct TA_HMA_Stream {
    int ringPos_trailingIdxFull;
    int ringCap_trailingIdxFull;
    double *ring_trailingIdxFull_inReal;
-   double *ringMirror_trailingIdxFull_inReal;
    int winPos_jFull;
    int winCap_jFull;
    double *win_jFull_inReal;
-   double *winMirror_jFull_inReal;
    int ringPos_trailingIdxHalf;
    int ringCap_trailingIdxHalf;
    double *ring_trailingIdxHalf_inReal;
-   double *ringMirror_trailingIdxHalf_inReal;
    int winPos_jHalf;
    int winCap_jHalf;
    double *win_jHalf_inReal;
-   double *winMirror_jHalf_inReal;
    int cbSize_dRing;
    double *cb_dRing;
-   double *cbMirror_dRing;
 };
 
 /* Private function, not in public API. */
@@ -847,15 +870,10 @@ static void TA_HMA_ReleaseImpl( struct TA_HMA_Stream *sp )
 {
    if( !sp ) return;
    if( sp->ring_trailingIdxFull_inReal ) TA_Free( sp->ring_trailingIdxFull_inReal );
-   if( sp->ringMirror_trailingIdxFull_inReal ) TA_Free( sp->ringMirror_trailingIdxFull_inReal );
    if( sp->win_jFull_inReal ) TA_Free( sp->win_jFull_inReal );
-   if( sp->winMirror_jFull_inReal ) TA_Free( sp->winMirror_jFull_inReal );
    if( sp->ring_trailingIdxHalf_inReal ) TA_Free( sp->ring_trailingIdxHalf_inReal );
-   if( sp->ringMirror_trailingIdxHalf_inReal ) TA_Free( sp->ringMirror_trailingIdxHalf_inReal );
    if( sp->win_jHalf_inReal ) TA_Free( sp->win_jHalf_inReal );
-   if( sp->winMirror_jHalf_inReal ) TA_Free( sp->winMirror_jHalf_inReal );
    if( sp->cb_dRing ) TA_Free( sp->cb_dRing );
-   if( sp->cbMirror_dRing ) TA_Free( sp->cbMirror_dRing );
    TA_Free( sp );
 }
 
@@ -865,6 +883,7 @@ static void TA_HMA_StepImpl( struct TA_HMA_Stream *sp, double inReal, double *ou
    if( sp->optInTimePeriod == 1 )
    {
       *outReal= inReal;
+      sp->cur_outReal = *outReal;
       return;
    }
    if( sp->optInTimePeriod == 2 || sp->optInTimePeriod == 3 )
@@ -872,13 +891,11 @@ static void TA_HMA_StepImpl( struct TA_HMA_Stream *sp, double inReal, double *ou
       double tempReal;
       double fullOut;
       int jFull;
-      int rw;
       double tempReal2;
+      double rw;
+      int ringPosL_trailingIdxFull;
+      int ringCapL_trailingIdxFull;
 
-      if( sp->ringCap_trailingIdxFull == 0 )
-      {
-         sp->ring_trailingIdxFull_inReal[0] = inReal;
-      }
       sp->win_jFull_inReal[sp->winPos_jFull] = inReal;
       tempReal = inReal;
       sp->periodSubFull += tempReal;
@@ -890,7 +907,7 @@ static void TA_HMA_StepImpl( struct TA_HMA_Stream *sp, double inReal, double *ou
          sp->barsSinceReseedFull = 8 * sp->optInTimePeriod;
          sp->periodSubFull = 0.0;
          sp->periodSumFull = 0.0;
-         rw = 1;
+         rw = 1.0;
          for( jFull = sp->lookbackFull; jFull >= 0; jFull -= 1 )
          {
             tempReal2 = sp->win_jFull_inReal[(sp->winPos_jFull + sp->winCap_jFull - jFull >= sp->winCap_jFull) ? sp->winPos_jFull + sp->winCap_jFull - jFull - sp->winCap_jFull : sp->winPos_jFull + sp->winCap_jFull - jFull];
@@ -903,12 +920,16 @@ static void TA_HMA_StepImpl( struct TA_HMA_Stream *sp, double inReal, double *ou
       fullOut = sp->periodSumFull / sp->dividerFull;
       sp->periodSumFull -= sp->periodSubFull;
       *outReal= 2.0 * tempReal - fullOut;
-      sp->ring_trailingIdxFull_inReal[sp->ringPos_trailingIdxFull] = inReal;
-      sp->ringPos_trailingIdxFull = sp->ringPos_trailingIdxFull + 1;
-      if( sp->ringPos_trailingIdxFull >= sp->ringCap_trailingIdxFull )
+      sp->cur_outReal = *outReal;
+      ringCapL_trailingIdxFull = sp->ringCap_trailingIdxFull;
+      ringPosL_trailingIdxFull = sp->ringPos_trailingIdxFull;
+      sp->ring_trailingIdxFull_inReal[ringPosL_trailingIdxFull] = inReal;
+      ringPosL_trailingIdxFull = ringPosL_trailingIdxFull + 1;
+      if( ringPosL_trailingIdxFull >= ringCapL_trailingIdxFull )
       {
-         sp->ringPos_trailingIdxFull = 0;
+         ringPosL_trailingIdxFull = 0;
       }
+      sp->ringPos_trailingIdxFull = ringPosL_trailingIdxFull;
       sp->winPos_jFull = sp->winPos_jFull + 1;
       if( sp->winPos_jFull >= sp->winCap_jFull )
       {
@@ -924,33 +945,32 @@ static void TA_HMA_StepImpl( struct TA_HMA_Stream *sp, double inReal, double *ou
       int jFull;
       int jHalf;
       int q;
-      int rw;
       int ringWalk;
       double tempReal2;
-      double periodSubSqrt = sp->periodSubSqrt;
-      double periodSumSqrt = sp->periodSumSqrt;
+      double rw;
+      int ringPosL_trailingIdxFull;
+      int ringPosL_trailingIdxHalf;
+      int ringCapL_trailingIdxFull;
+      int ringCapL_trailingIdxHalf;
+      double periodSubSqrt;
+      double periodSumSqrt;
 
-      if( sp->ringCap_trailingIdxFull == 0 )
-      {
-         sp->ring_trailingIdxFull_inReal[0] = inReal;
-      }
-      if( sp->ringCap_trailingIdxHalf == 0 )
-      {
-         sp->ring_trailingIdxHalf_inReal[0] = inReal;
-      }
+      periodSubSqrt = sp->periodSubSqrt;
+      periodSumSqrt = sp->periodSumSqrt;
       sp->win_jFull_inReal[sp->winPos_jFull] = inReal;
       sp->win_jHalf_inReal[sp->winPos_jHalf] = inReal;
       tempReal = inReal;
+      tempReal2 = sp->ring_trailingIdxFull_inReal[sp->ringPos_trailingIdxFull];
       sp->periodSubFull += tempReal;
-      sp->periodSubFull -= sp->trailingFull;
+      sp->periodSubFull -= tempReal2;
       sp->periodSumFull += tempReal * sp->optInTimePeriod;
       sp->barsSinceReseedFull -= 1;
-      if( sp->barsSinceReseedFull <= 0 )
+      if( TA_UNLIKELY(sp->barsSinceReseedFull <= 0) )
       {
          sp->barsSinceReseedFull = 8 * sp->optInTimePeriod;
          sp->periodSubFull = 0.0;
          sp->periodSumFull = 0.0;
-         rw = 1;
+         rw = 1.0;
          for( jFull = sp->lookbackFull; jFull >= 0; jFull -= 1 )
          {
             tempReal2 = sp->win_jFull_inReal[(sp->winPos_jFull + sp->winCap_jFull - jFull >= sp->winCap_jFull) ? sp->winPos_jFull + sp->winCap_jFull - jFull - sp->winCap_jFull : sp->winPos_jFull + sp->winCap_jFull - jFull];
@@ -959,64 +979,62 @@ static void TA_HMA_StepImpl( struct TA_HMA_Stream *sp, double inReal, double *ou
             rw += 1;
          }
       }
-      sp->trailingFull = sp->ring_trailingIdxFull_inReal[sp->ringPos_trailingIdxFull];
       fullOut = sp->periodSumFull / sp->dividerFull;
       sp->periodSumFull -= sp->periodSubFull;
-      sp->periodSubHalf += tempReal;
-      sp->periodSubHalf -= sp->trailingHalf;
+      tempReal2 = sp->ring_trailingIdxHalf_inReal[sp->ringPos_trailingIdxHalf];
+      sp->subHalf += tempReal;
+      sp->subHalf -= tempReal2;
       sp->periodSumHalf += tempReal * sp->halfPeriod;
       sp->barsSinceReseedHalf -= 1;
-      if( sp->barsSinceReseedHalf <= 0 )
+      if( TA_UNLIKELY(sp->barsSinceReseedHalf <= 0) )
       {
          sp->barsSinceReseedHalf = 8 * sp->halfPeriod;
-         sp->periodSubHalf = 0.0;
+         sp->subHalf = 0.0;
          sp->periodSumHalf = 0.0;
-         rw = 1;
+         rw = 1.0;
          for( jHalf = sp->lookbackHalf; jHalf >= 0; jHalf -= 1 )
          {
             tempReal2 = sp->win_jHalf_inReal[(sp->winPos_jHalf + sp->winCap_jHalf - jHalf >= sp->winCap_jHalf) ? sp->winPos_jHalf + sp->winCap_jHalf - jHalf - sp->winCap_jHalf : sp->winPos_jHalf + sp->winCap_jHalf - jHalf];
-            sp->periodSubHalf += tempReal2;
+            sp->subHalf += tempReal2;
             sp->periodSumHalf += tempReal2 * rw;
             rw += 1;
          }
       }
-      sp->trailingHalf = sp->ring_trailingIdxHalf_inReal[sp->ringPos_trailingIdxHalf];
       halfOut = sp->periodSumHalf / sp->dividerHalf;
-      sp->periodSumHalf -= sp->periodSubHalf;
+      sp->periodSumHalf -= sp->subHalf;
       diffReal = 2.0 * halfOut - fullOut;
       periodSubSqrt += diffReal;
-      periodSubSqrt -= sp->trailingSqrt;
+      periodSubSqrt -= sp->cb_dRing[sp->dRing_Idx];
       periodSumSqrt += diffReal * sp->sqrtPeriod;
       /* The outer WMA consumes a DERIVED series that is never
-       * materialised, so its rescan walks the de-lag ring: dRing_Idx is
-       * the oldest slot (the one about to expire) and diffReal is the
-       * newest value, which together are the whole window. Oldest first,
-       * weight counting up from 1 -- the priming order above.
+       * materialised, so its rescan walks the de-lag ring: the slots after
+       * dRing_Idx (which holds the departing value) and diffReal are the
+       * whole window. Oldest first, weight counting up from 1 -- the
+       * priming order above.
        */
       sp->barsSinceReseedSqrt -= 1;
-      if( sp->barsSinceReseedSqrt <= 0 )
+      if( TA_UNLIKELY(sp->barsSinceReseedSqrt <= 0) )
       {
          sp->barsSinceReseedSqrt = 8 * sp->sqrtPeriod;
          periodSubSqrt = 0.0;
          periodSumSqrt = 0.0;
-         rw = 1;
+         rw = 1.0;
          ringWalk = sp->dRing_Idx;
-         for( q = 0; q < sp->ringSize; q += 1 )
+         for( q = 1; q < sp->ringSize; q += 1 )
          {
-            tempReal2 = sp->cb_dRing[ringWalk];
-            periodSubSqrt += tempReal2;
-            periodSumSqrt += tempReal2 * rw;
-            rw += 1;
             ringWalk += 1;
             if( ringWalk >= sp->ringSize )
             {
                ringWalk = 0;
             }
+            tempReal2 = sp->cb_dRing[ringWalk];
+            periodSubSqrt += tempReal2;
+            periodSumSqrt += tempReal2 * rw;
+            rw += 1;
          }
          periodSubSqrt += diffReal;
          periodSumSqrt += diffReal * sp->sqrtPeriod;
       }
-      sp->trailingSqrt = sp->cb_dRing[sp->dRing_Idx];
       sp->cb_dRing[sp->dRing_Idx] = diffReal;
       sp->dRing_Idx = sp->dRing_Idx + 1;
       if( sp->dRing_Idx > sp->maxIdx_dRing )
@@ -1025,18 +1043,25 @@ static void TA_HMA_StepImpl( struct TA_HMA_Stream *sp, double inReal, double *ou
       }
       *outReal= periodSumSqrt / sp->dividerSqrt;
       periodSumSqrt -= periodSubSqrt;
-      sp->ring_trailingIdxFull_inReal[sp->ringPos_trailingIdxFull] = inReal;
-      sp->ringPos_trailingIdxFull = sp->ringPos_trailingIdxFull + 1;
-      if( sp->ringPos_trailingIdxFull >= sp->ringCap_trailingIdxFull )
+      sp->cur_outReal = *outReal;
+      ringCapL_trailingIdxFull = sp->ringCap_trailingIdxFull;
+      ringPosL_trailingIdxFull = sp->ringPos_trailingIdxFull;
+      sp->ring_trailingIdxFull_inReal[ringPosL_trailingIdxFull] = inReal;
+      ringPosL_trailingIdxFull = ringPosL_trailingIdxFull + 1;
+      if( ringPosL_trailingIdxFull >= ringCapL_trailingIdxFull )
       {
-         sp->ringPos_trailingIdxFull = 0;
+         ringPosL_trailingIdxFull = 0;
       }
-      sp->ring_trailingIdxHalf_inReal[sp->ringPos_trailingIdxHalf] = inReal;
-      sp->ringPos_trailingIdxHalf = sp->ringPos_trailingIdxHalf + 1;
-      if( sp->ringPos_trailingIdxHalf >= sp->ringCap_trailingIdxHalf )
+      sp->ringPos_trailingIdxFull = ringPosL_trailingIdxFull;
+      ringCapL_trailingIdxHalf = sp->ringCap_trailingIdxHalf;
+      ringPosL_trailingIdxHalf = sp->ringPos_trailingIdxHalf;
+      sp->ring_trailingIdxHalf_inReal[ringPosL_trailingIdxHalf] = inReal;
+      ringPosL_trailingIdxHalf = ringPosL_trailingIdxHalf + 1;
+      if( ringPosL_trailingIdxHalf >= ringCapL_trailingIdxHalf )
       {
-         sp->ringPos_trailingIdxHalf = 0;
+         ringPosL_trailingIdxHalf = 0;
       }
+      sp->ringPos_trailingIdxHalf = ringPosL_trailingIdxHalf;
       sp->winPos_jFull = sp->winPos_jFull + 1;
       if( sp->winPos_jFull >= sp->winCap_jFull )
       {
@@ -1052,7 +1077,7 @@ static void TA_HMA_StepImpl( struct TA_HMA_Stream *sp, double inReal, double *ou
    }
 }
 
-static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_HMA_OpenBody( struct TA_HMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_HMA_Stream *sp;
    double local_dRing[50];
@@ -1060,35 +1085,19 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
    int dRing_Idx;
    int maxIdx_dRing;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 20;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    if( optInTimePeriod == 1 )
    {
       int fillLb = TA_HMA_Lookback( optInTimePeriod );
       if( startIdx > fillLb ) fillLb = startIdx;
-      if( historyLen < fillLb + 1 ) return TA_INSUFFICIENT_HISTORY;
+      if( historyLen < fillLb + 1 )
+      {
+         *outBegIdx = 0;
+         *outNBElement = 0;
+         return TA_INSUFFICIENT_HISTORY;
+      }
       sp = (struct TA_HMA_Stream *)TA_Malloc( sizeof(*sp) );
       if( !sp ) { return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
@@ -1097,8 +1106,6 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       { size_t allocN = (size_t)(sp->ringCap_trailingIdxFull > 0 ? sp->ringCap_trailingIdxFull : 1);
         sp->ring_trailingIdxFull_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingIdxFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdxFull_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdxFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memset( sp->ring_trailingIdxFull_inReal, 0, sizeof(double) * allocN );
       }
       sp->ringPos_trailingIdxFull = 0;
@@ -1106,8 +1113,6 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       if( sp->winCap_jFull < 1 || sp->winCap_jFull > historyLen ) { TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(320); }
       sp->win_jFull_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_jFull );
       if( !sp->win_jFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_jFull_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_jFull );
-      if( !sp->winMirror_jFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       sp->win_jFull_inReal[0] = 0.0;
       sp->winPos_jFull = 0;
       {
@@ -1128,6 +1133,7 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -1143,7 +1149,6 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       int today;
       int outIdx;
       int i;
-      int w;
       double dividerFull = 0.0;
       int trailingIdxFull;
       double periodSubFull = 0.0;
@@ -1152,15 +1157,19 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       double tempReal;
       double fullOut;
       int jFull;
-      int rw;
       int lookbackFull = 0;
       int barsSinceReseedFull = 0;
       double tempReal2;
+      /* Keep the weights double: they stay exact (never above the period), and
+       * an integer weight slows the Rust loop.
+       */
+      double w;
+      double rw;
       /* The de-lagged series needs only its last sqrt(n) values, so the whole
        * computation runs in one pass over a single window into the input:
        * three interleaved WMA rolling sums plus this small ring. The ring has
-       * sqrt(n)-1 slots: on the stack while that fits the 50-slot prolog
-       * (optInTimePeriod <= 2703), TA_Malloc from optInTimePeriod = 2704 up.
+       * sqrt(n) slots: on the stack while that fits the 50-slot prolog
+       * (optInTimePeriod <= 2600), TA_Malloc from optInTimePeriod = 2601 up.
        */
       /* Hull Moving Average (Alan Hull, 2005):
        *
@@ -1171,9 +1180,9 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
        * line. See hma.md and issue #139.
        *
        * Each of the three WMAs keeps TA_WMA's exact accumulation order
-       * (periodSub/periodSum, lagged trailing subtract), so this fused pass is
+       * (periodSub/periodSum, trailing subtract), so this fused pass is
        * BIT-IDENTICAL to composing three TA_WMA calls -- the composite
-       * differential in test_composite.c holds it to that, memcmp-exact.
+       * differential in test_composite1.c holds it to that, memcmp-exact.
        */
       sqrtPeriod = (int)sqrt((double)optInTimePeriod);
       lookbackSqrt = TA_WMA_Lookback(sqrtPeriod);
@@ -1206,7 +1215,7 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       periodSumFull = 0.0;
       trailingIdxFull = wmaStartIdx - lookbackFull;
       i = trailingIdxFull;
-      w = 1;
+      w = 1.0;
       while( i < wmaStartIdx )
       {
          tempReal = inReal[i];
@@ -1241,7 +1250,7 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = inReal[jFull];
@@ -1271,12 +1280,10 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       sp->lookbackFull = lookbackFull;
       sp->barsSinceReseedFull = barsSinceReseedFull;
       sp->ringCap_trailingIdxFull = (int)(today - trailingIdxFull);
-      if( sp->ringCap_trailingIdxFull < 0 || sp->ringCap_trailingIdxFull > historyLen ) { TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(321); }
+      if( sp->ringCap_trailingIdxFull < 1 || sp->ringCap_trailingIdxFull > historyLen ) { TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(321); }
       { size_t allocN = (size_t)(sp->ringCap_trailingIdxFull > 0 ? sp->ringCap_trailingIdxFull : 1);
         sp->ring_trailingIdxFull_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingIdxFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdxFull_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdxFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingIdxFull_inReal, inReal + (historyLen - sp->ringCap_trailingIdxFull), sizeof(double) * (size_t)sp->ringCap_trailingIdxFull );
       }
       sp->ringPos_trailingIdxFull = 0;
@@ -1284,12 +1291,11 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       if( sp->winCap_jFull < 1 || sp->winCap_jFull > historyLen ) { TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(320); }
       sp->win_jFull_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_jFull );
       if( !sp->win_jFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_jFull_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_jFull );
-      if( !sp->winMirror_jFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->win_jFull_inReal, inReal + (historyLen - sp->winCap_jFull), sizeof(double) * (size_t)sp->winCap_jFull );
       sp->winPos_jFull = 0;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -1307,7 +1313,6 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       int today;
       int outIdx;
       int i;
-      int w;
       double dividerFull = 0.0;
       double dividerHalf = 0.0;
       double dividerSqrt = 0.0;
@@ -1315,13 +1320,13 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       int trailingIdxHalf;
       double periodSubFull = 0.0;
       double periodSumFull = 0.0;
-      double trailingFull = 0.0;
-      double periodSubHalf = 0.0;
+      double trailingFull;
+      double periodSubHalf;
       double periodSumHalf = 0.0;
-      double trailingHalf = 0.0;
+      double trailingHalf;
+      double subHalf = 0.0;
       double periodSubSqrt = 0.0;
       double periodSumSqrt = 0.0;
-      double trailingSqrt = 0.0;
       double tempReal;
       double fullOut;
       double halfOut;
@@ -1329,7 +1334,6 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       int jFull;
       int jHalf;
       int q;
-      int rw;
       int ringWalk;
       int lookbackFull = 0;
       int lookbackHalf = 0;
@@ -1337,11 +1341,16 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       int barsSinceReseedHalf = 0;
       int barsSinceReseedSqrt = 0;
       double tempReal2;
+      /* Keep the weights double: they stay exact (never above the period), and
+       * an integer weight slows the Rust loop.
+       */
+      double w;
+      double rw;
       /* The de-lagged series needs only its last sqrt(n) values, so the whole
        * computation runs in one pass over a single window into the input:
        * three interleaved WMA rolling sums plus this small ring. The ring has
-       * sqrt(n)-1 slots: on the stack while that fits the 50-slot prolog
-       * (optInTimePeriod <= 2703), TA_Malloc from optInTimePeriod = 2704 up.
+       * sqrt(n) slots: on the stack while that fits the 50-slot prolog
+       * (optInTimePeriod <= 2600), TA_Malloc from optInTimePeriod = 2601 up.
        */
       /* Hull Moving Average (Alan Hull, 2005):
        *
@@ -1352,9 +1361,9 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
        * line. See hma.md and issue #139.
        *
        * Each of the three WMAs keeps TA_WMA's exact accumulation order
-       * (periodSub/periodSum, lagged trailing subtract), so this fused pass is
+       * (periodSub/periodSum, trailing subtract), so this fused pass is
        * BIT-IDENTICAL to composing three TA_WMA calls -- the composite
-       * differential in test_composite.c holds it to that, memcmp-exact.
+       * differential in test_composite1.c holds it to that, memcmp-exact.
        */
       halfPeriod = optInTimePeriod / 2;
       sqrtPeriod = (int)sqrt((double)optInTimePeriod);
@@ -1388,7 +1397,7 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       periodSumFull = 0.0;
       trailingIdxFull = wmaStartIdx - lookbackFull;
       i = trailingIdxFull;
-      w = 1;
+      w = 1.0;
       while( i < wmaStartIdx )
       {
          tempReal = inReal[i];
@@ -1414,7 +1423,7 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       periodSumHalf = 0.0;
       trailingIdxHalf = wmaStartIdx - lookbackHalf;
       i = trailingIdxHalf;
-      w = 1;
+      w = 1.0;
       while( i < wmaStartIdx )
       {
          tempReal = inReal[i];
@@ -1425,12 +1434,13 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       }
       barsSinceReseedHalf = 8 * halfPeriod;
       trailingHalf = 0.0;
-      /* The de-lagged value computed at bar t is consumed as the outer WMA's
-       * trailing value sqrtPeriod-1 bars later, so a single-cursor ring of
-       * sqrtPeriod-1 slots is enough: read the expiring value, overwrite the
-       * slot with the current one, advance.
+      /* The de-lagged value computed at bar t leaves the outer WMA's window
+       * sqrtPeriod bars later, so a single-cursor ring of sqrtPeriod slots
+       * still holds it when it leaves: subtract the slot, overwrite it with
+       * the current value, advance. The slot the warm-up does not fill is the
+       * first bar's departing value, which is zero.
        */
-      ringSize = sqrtPeriod - 1;
+      ringSize = sqrtPeriod;
       if( ringSize < 1 ) return TA_INTERNAL_ERROR(319);
       if( (int)ringSize > (int)(sizeof(local_dRing)/sizeof(double)) )
       {
@@ -1446,13 +1456,13 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       }
       maxIdx_dRing = (ringSize-1);
       dRing_Idx = 0;
+      dRing[ringSize - 1] = 0.0;
       /* Warm-up: the sqrtPeriod-1 de-lagged values before the first output
        * prime the outer WMA (weights 1..sqrtPeriod-1) and fill the ring.
        */
       periodSubSqrt = 0.0;
       periodSumSqrt = 0.0;
-      trailingSqrt = 0.0;
-      w = 1;
+      w = 1.0;
       for( today = wmaStartIdx; today < startIdx; today += 1 )
       {
          tempReal = inReal[today];
@@ -1465,7 +1475,7 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = inReal[jFull];
@@ -1487,7 +1497,7 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
             barsSinceReseedHalf = 8 * halfPeriod;
             periodSubHalf = 0.0;
             periodSumHalf = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jHalf = today - lookbackHalf; jHalf <= today; jHalf += 1 )
             {
                tempReal2 = inReal[jHalf];
@@ -1509,23 +1519,34 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
          if( dRing_Idx > maxIdx_dRing ) dRing_Idx = 0;
       }
       barsSinceReseedSqrt = 8 * sqrtPeriod;
-      /* Steady state: one pass, three rolling WMAs. Writes trail every read by
-       * at least sqrtPeriod-1 slots (the lookback clamp), so outReal == inReal
-       * stays safe.
+      /* Read each departing bar when it is subtracted: a value carried across
+       * bars costs a register, and Java at 16 XMM registers then spills a
+       * running sum every bar. Keep the steady loop's half-period sum apart
+       * from the warm-up's: shared, arm64 C# copies it between two registers
+       * every bar.
+       */
+      trailingIdxFull -= 1;
+      trailingIdxHalf -= 1;
+      subHalf = periodSubHalf;
+      /* Steady state: one pass, three rolling WMAs. Each bar's trailing read
+       * sits sqrtPeriod-2 or more slots ahead of its store, zero at periods
+       * 4..8, so keep that read before the store for outReal == inReal.
        */
       for( today = startIdx; today <= endIdx; today += 1 )
       {
          tempReal = inReal[today];
+         tempReal2 = inReal[trailingIdxFull];
+         trailingIdxFull += 1;
          periodSubFull += tempReal;
-         periodSubFull -= trailingFull;
+         periodSubFull -= tempReal2;
          periodSumFull += tempReal * optInTimePeriod;
          barsSinceReseedFull -= 1;
-         if( barsSinceReseedFull <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedFull <= 0) )
          {
             barsSinceReseedFull = 8 * optInTimePeriod;
             periodSubFull = 0.0;
             periodSumFull = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jFull = today - lookbackFull; jFull <= today; jFull += 1 )
             {
                tempReal2 = inReal[jFull];
@@ -1534,66 +1555,63 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
                rw += 1;
             }
          }
-         trailingFull = inReal[trailingIdxFull];
-         trailingIdxFull += 1;
          fullOut = periodSumFull / dividerFull;
          periodSumFull -= periodSubFull;
-         periodSubHalf += tempReal;
-         periodSubHalf -= trailingHalf;
+         tempReal2 = inReal[trailingIdxHalf];
+         trailingIdxHalf += 1;
+         subHalf += tempReal;
+         subHalf -= tempReal2;
          periodSumHalf += tempReal * halfPeriod;
          barsSinceReseedHalf -= 1;
-         if( barsSinceReseedHalf <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedHalf <= 0) )
          {
             barsSinceReseedHalf = 8 * halfPeriod;
-            periodSubHalf = 0.0;
+            subHalf = 0.0;
             periodSumHalf = 0.0;
-            rw = 1;
+            rw = 1.0;
             for( jHalf = today - lookbackHalf; jHalf <= today; jHalf += 1 )
             {
                tempReal2 = inReal[jHalf];
-               periodSubHalf += tempReal2;
+               subHalf += tempReal2;
                periodSumHalf += tempReal2 * rw;
                rw += 1;
             }
          }
-         trailingHalf = inReal[trailingIdxHalf];
-         trailingIdxHalf += 1;
          halfOut = periodSumHalf / dividerHalf;
-         periodSumHalf -= periodSubHalf;
+         periodSumHalf -= subHalf;
          diffReal = 2.0 * halfOut - fullOut;
          periodSubSqrt += diffReal;
-         periodSubSqrt -= trailingSqrt;
+         periodSubSqrt -= dRing[dRing_Idx];
          periodSumSqrt += diffReal * sqrtPeriod;
          /* The outer WMA consumes a DERIVED series that is never
-          * materialised, so its rescan walks the de-lag ring: dRing_Idx is
-          * the oldest slot (the one about to expire) and diffReal is the
-          * newest value, which together are the whole window. Oldest first,
-          * weight counting up from 1 -- the priming order above.
+          * materialised, so its rescan walks the de-lag ring: the slots after
+          * dRing_Idx (which holds the departing value) and diffReal are the
+          * whole window. Oldest first, weight counting up from 1 -- the
+          * priming order above.
           */
          barsSinceReseedSqrt -= 1;
-         if( barsSinceReseedSqrt <= 0 )
+         if( TA_UNLIKELY(barsSinceReseedSqrt <= 0) )
          {
             barsSinceReseedSqrt = 8 * sqrtPeriod;
             periodSubSqrt = 0.0;
             periodSumSqrt = 0.0;
-            rw = 1;
+            rw = 1.0;
             ringWalk = dRing_Idx;
-            for( q = 0; q < ringSize; q += 1 )
+            for( q = 1; q < ringSize; q += 1 )
             {
-               tempReal2 = dRing[ringWalk];
-               periodSubSqrt += tempReal2;
-               periodSumSqrt += tempReal2 * rw;
-               rw += 1;
                ringWalk += 1;
                if( ringWalk >= ringSize )
                {
                   ringWalk = 0;
                }
+               tempReal2 = dRing[ringWalk];
+               periodSubSqrt += tempReal2;
+               periodSumSqrt += tempReal2 * rw;
+               rw += 1;
             }
             periodSubSqrt += diffReal;
             periodSumSqrt += diffReal * sqrtPeriod;
          }
-         trailingSqrt = dRing[dRing_Idx];
          dRing[dRing_Idx] = diffReal;
          dRing_Idx++;
          if( dRing_Idx > maxIdx_dRing ) dRing_Idx = 0;
@@ -1605,7 +1623,7 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
 
       /* Capture the live batch state into the handle. */
       sp = (struct TA_HMA_Stream *)TA_Malloc( sizeof(*sp) );
-      if( !sp ) { if( dRing != &local_dRing[0] ) TA_Free( dRing ); return TA_ALLOC_ERR; }
+      if( !sp ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
       sp->optInTimePeriod = optInTimePeriod;
       sp->halfPeriod = halfPeriod;
@@ -1616,13 +1634,10 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       sp->dividerSqrt = dividerSqrt;
       sp->periodSubFull = periodSubFull;
       sp->periodSumFull = periodSumFull;
-      sp->trailingFull = trailingFull;
-      sp->periodSubHalf = periodSubHalf;
       sp->periodSumHalf = periodSumHalf;
-      sp->trailingHalf = trailingHalf;
+      sp->subHalf = subHalf;
       sp->periodSubSqrt = periodSubSqrt;
       sp->periodSumSqrt = periodSumSqrt;
-      sp->trailingSqrt = trailingSqrt;
       sp->lookbackFull = lookbackFull;
       sp->lookbackHalf = lookbackHalf;
       sp->barsSinceReseedFull = barsSinceReseedFull;
@@ -1631,57 +1646,84 @@ static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double i
       sp->dRing_Idx = dRing_Idx;
       sp->maxIdx_dRing = maxIdx_dRing;
       sp->ringCap_trailingIdxFull = (int)(today - trailingIdxFull);
-      if( sp->ringCap_trailingIdxFull < 0 || sp->ringCap_trailingIdxFull > historyLen ) { TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(321); }
+      if( sp->ringCap_trailingIdxFull < 1 || sp->ringCap_trailingIdxFull > historyLen ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(321); }
       { size_t allocN = (size_t)(sp->ringCap_trailingIdxFull > 0 ? sp->ringCap_trailingIdxFull : 1);
         sp->ring_trailingIdxFull_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ring_trailingIdxFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdxFull_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdxFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+        if( !sp->ring_trailingIdxFull_inReal ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingIdxFull_inReal, inReal + (historyLen - sp->ringCap_trailingIdxFull), sizeof(double) * (size_t)sp->ringCap_trailingIdxFull );
       }
       sp->ringPos_trailingIdxFull = 0;
       sp->ringCap_trailingIdxHalf = (int)(today - trailingIdxHalf);
-      if( sp->ringCap_trailingIdxHalf < 0 || sp->ringCap_trailingIdxHalf > historyLen ) { TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(322); }
+      if( sp->ringCap_trailingIdxHalf < 1 || sp->ringCap_trailingIdxHalf > historyLen ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(322); }
       { size_t allocN = (size_t)(sp->ringCap_trailingIdxHalf > 0 ? sp->ringCap_trailingIdxHalf : 1);
         sp->ring_trailingIdxHalf_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ring_trailingIdxHalf_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdxHalf_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdxHalf_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+        if( !sp->ring_trailingIdxHalf_inReal ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingIdxHalf_inReal, inReal + (historyLen - sp->ringCap_trailingIdxHalf), sizeof(double) * (size_t)sp->ringCap_trailingIdxHalf );
       }
       sp->ringPos_trailingIdxHalf = 0;
       sp->winCap_jFull = (int)(lookbackFull + 1);
-      if( sp->winCap_jFull < 1 || sp->winCap_jFull > historyLen ) { TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(320); }
+      if( sp->winCap_jFull < 1 || sp->winCap_jFull > historyLen ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(320); }
       sp->win_jFull_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_jFull );
-      if( !sp->win_jFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_jFull_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_jFull );
-      if( !sp->winMirror_jFull_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+      if( !sp->win_jFull_inReal ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->win_jFull_inReal, inReal + (historyLen - sp->winCap_jFull), sizeof(double) * (size_t)sp->winCap_jFull );
       sp->winPos_jFull = 0;
       sp->winCap_jHalf = (int)(lookbackHalf + 1);
-      if( sp->winCap_jHalf < 1 || sp->winCap_jHalf > historyLen ) { TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(323); }
+      if( sp->winCap_jHalf < 1 || sp->winCap_jHalf > historyLen ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(323); }
       sp->win_jHalf_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_jHalf );
-      if( !sp->win_jHalf_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_jHalf_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_jHalf );
-      if( !sp->winMirror_jHalf_inReal ) { TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+      if( !sp->win_jHalf_inReal ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->win_jHalf_inReal, inReal + (historyLen - sp->winCap_jHalf), sizeof(double) * (size_t)sp->winCap_jHalf );
       sp->winPos_jHalf = 0;
       sp->cbSize_dRing = maxIdx_dRing + 1;
-      if( sp->cbSize_dRing < 1 || sp->cbSize_dRing > historyLen + 1 ) { if( dRing != &local_dRing[0] ) TA_Free( dRing ); TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(324); }
+      if( sp->cbSize_dRing < 1 || sp->cbSize_dRing > historyLen + 1 ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(324); }
       sp->cb_dRing = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_dRing );
-      if( !sp->cb_dRing ) { if( dRing != &local_dRing[0] ) TA_Free( dRing ); TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->cbMirror_dRing = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_dRing );
-      if( !sp->cbMirror_dRing ) { if( dRing != &local_dRing[0] ) TA_Free( dRing ); TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+      if( !sp->cb_dRing ) { if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } TA_HMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->cb_dRing, dRing, sizeof(double) * (size_t)sp->cbSize_dRing );
-      if( dRing != &local_dRing[0] ) TA_Free( dRing ); 
+      if( dRing != &local_dRing[0] ) { TA_Free( dRing ); } 
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
    }
 
    return TA_INTERNAL_ERROR(325);
+}
+
+static TA_OPEN_BODY TA_RetCode TA_HMA_OpenFillFrame( struct TA_HMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_HMA_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_HMA_OpenSinkFrame( struct TA_HMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_HMA_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_HMA_OpenImpl( struct TA_HMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 20;
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_HMA_OpenFillFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_HMA_OpenSinkFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -1703,8 +1745,7 @@ TA_LIB_API TA_RetCode TA_HMA_Open( TA_HMA_Stream **stream, const double inReal[]
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    return TA_HMA_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -1713,8 +1754,7 @@ TA_LIB_API TA_RetCode TA_HMA_OpenAndFill( TA_HMA_Stream **stream, const double i
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_HMA_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -1728,55 +1768,201 @@ TA_RetCode TA_HMA_OpenAndFillInternal( struct TA_HMA_Stream **stream, const doub
 
 TA_LIB_API TA_RetCode TA_HMA_Update( TA_HMA_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_HMA_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_HMA_Peek( const TA_HMA_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_HMA_Stream scratch;
+   const struct TA_HMA_Stream *sp = stream;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.ring_trailingIdxFull_inReal = stream->ringMirror_trailingIdxFull_inReal;
-   memcpy( scratch.ring_trailingIdxFull_inReal, stream->ring_trailingIdxFull_inReal, sizeof(double) * (size_t)(stream->ringCap_trailingIdxFull > 0 ? stream->ringCap_trailingIdxFull : 1) );
-   scratch.win_jFull_inReal = stream->winMirror_jFull_inReal;
-   memcpy( scratch.win_jFull_inReal, stream->win_jFull_inReal, sizeof(double) * (size_t)stream->winCap_jFull );
-   if( stream->ring_trailingIdxHalf_inReal )
+   if( sp->optInTimePeriod == 1 )
    {
-      scratch.ring_trailingIdxHalf_inReal = stream->ringMirror_trailingIdxHalf_inReal;
-      memcpy( scratch.ring_trailingIdxHalf_inReal, stream->ring_trailingIdxHalf_inReal, sizeof(double) * (size_t)(stream->ringCap_trailingIdxHalf > 0 ? stream->ringCap_trailingIdxHalf : 1) );
+      *outReal= inReal;
+      return TA_SUCCESS;
    }
-   if( stream->win_jHalf_inReal )
+   if( sp->optInTimePeriod == 2 || sp->optInTimePeriod == 3 )
    {
-      scratch.win_jHalf_inReal = stream->winMirror_jHalf_inReal;
-      memcpy( scratch.win_jHalf_inReal, stream->win_jHalf_inReal, sizeof(double) * (size_t)stream->winCap_jHalf );
-   }
-   if( stream->cb_dRing )
-   {
-      scratch.cb_dRing = stream->cbMirror_dRing;
-      memcpy( scratch.cb_dRing, stream->cb_dRing, sizeof(double) * (size_t)stream->cbSize_dRing );
-   }
-   TA_HMA_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
+      double tempReal;
+      double fullOut;
+      int jFull;
+      double tempReal2;
+      double rw;
+      int barsSinceReseedFull;
+      double periodSubFull;
+      double periodSumFull;
+      double trailingFull;
+      double *ring_trailingIdxFull_inReal;
+      double *win_jFull_inReal;
+      int pkSlot0 = -1;
+      double pkVal0 = 0.0;
 
-TA_LIB_API TA_RetCode TA_HMA_UpdateAndFill( TA_HMA_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+      barsSinceReseedFull = sp->barsSinceReseedFull;
+      periodSubFull = sp->periodSubFull;
+      periodSumFull = sp->periodSumFull;
+      trailingFull = sp->trailingFull;
+      ring_trailingIdxFull_inReal = sp->ring_trailingIdxFull_inReal;
+      win_jFull_inReal = sp->win_jFull_inReal;
+      pkSlot0 = sp->winPos_jFull;
+      pkVal0 = inReal;
+      tempReal = inReal;
+      periodSubFull += tempReal;
+      periodSubFull -= trailingFull;
+      periodSumFull += tempReal * sp->optInTimePeriod;
+      barsSinceReseedFull -= 1;
+      if( barsSinceReseedFull <= 0 )
+      {
+         barsSinceReseedFull = 8 * sp->optInTimePeriod;
+         periodSubFull = 0.0;
+         periodSumFull = 0.0;
+         rw = 1.0;
+         for( jFull = sp->lookbackFull; jFull >= 0; jFull -= 1 )
+         {
+            tempReal2 = (((sp->winPos_jFull + sp->winCap_jFull - jFull >= sp->winCap_jFull) ? sp->winPos_jFull + sp->winCap_jFull - jFull - sp->winCap_jFull : sp->winPos_jFull + sp->winCap_jFull - jFull) != pkSlot0) ? win_jFull_inReal[(sp->winPos_jFull + sp->winCap_jFull - jFull >= sp->winCap_jFull) ? sp->winPos_jFull + sp->winCap_jFull - jFull - sp->winCap_jFull : sp->winPos_jFull + sp->winCap_jFull - jFull] : pkVal0;
+            periodSubFull += tempReal2;
+            periodSumFull += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      trailingFull = ring_trailingIdxFull_inReal[sp->ringPos_trailingIdxFull];
+      fullOut = periodSumFull / sp->dividerFull;
+      periodSumFull -= periodSubFull;
+      *outReal= 2.0 * tempReal - fullOut;
+   }
+   else
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_HMA_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      double tempReal;
+      double fullOut;
+      double halfOut;
+      double diffReal;
+      int jFull;
+      int jHalf;
+      int q;
+      int ringWalk;
+      double tempReal2;
+      double rw;
+      int barsSinceReseedFull;
+      int barsSinceReseedHalf;
+      int barsSinceReseedSqrt;
+      int dRing_Idx;
+      double periodSubFull;
+      double periodSumFull;
+      double periodSumHalf;
+      double periodSumSqrt;
+      double subHalf;
+      double *cb_dRing;
+      double *ring_trailingIdxFull_inReal;
+      double *ring_trailingIdxHalf_inReal;
+      double *win_jFull_inReal;
+      double *win_jHalf_inReal;
+      int pkSlot0 = -1;
+      double pkVal0 = 0.0;
+      int pkSlot1 = -1;
+      double pkVal1 = 0.0;
+
+      barsSinceReseedFull = sp->barsSinceReseedFull;
+      barsSinceReseedHalf = sp->barsSinceReseedHalf;
+      barsSinceReseedSqrt = sp->barsSinceReseedSqrt;
+      dRing_Idx = sp->dRing_Idx;
+      periodSubFull = sp->periodSubFull;
+      periodSumFull = sp->periodSumFull;
+      periodSumHalf = sp->periodSumHalf;
+      periodSumSqrt = sp->periodSumSqrt;
+      subHalf = sp->subHalf;
+      cb_dRing = sp->cb_dRing;
+      ring_trailingIdxFull_inReal = sp->ring_trailingIdxFull_inReal;
+      ring_trailingIdxHalf_inReal = sp->ring_trailingIdxHalf_inReal;
+      win_jFull_inReal = sp->win_jFull_inReal;
+      win_jHalf_inReal = sp->win_jHalf_inReal;
+      pkSlot0 = sp->winPos_jFull;
+      pkVal0 = inReal;
+      pkSlot1 = sp->winPos_jHalf;
+      pkVal1 = inReal;
+      tempReal = inReal;
+      tempReal2 = ring_trailingIdxFull_inReal[sp->ringPos_trailingIdxFull];
+      periodSubFull += tempReal;
+      periodSubFull -= tempReal2;
+      periodSumFull += tempReal * sp->optInTimePeriod;
+      barsSinceReseedFull -= 1;
+      if( barsSinceReseedFull <= 0 )
+      {
+         barsSinceReseedFull = 8 * sp->optInTimePeriod;
+         periodSubFull = 0.0;
+         periodSumFull = 0.0;
+         rw = 1.0;
+         for( jFull = sp->lookbackFull; jFull >= 0; jFull -= 1 )
+         {
+            tempReal2 = (((sp->winPos_jFull + sp->winCap_jFull - jFull >= sp->winCap_jFull) ? sp->winPos_jFull + sp->winCap_jFull - jFull - sp->winCap_jFull : sp->winPos_jFull + sp->winCap_jFull - jFull) != pkSlot0) ? win_jFull_inReal[(sp->winPos_jFull + sp->winCap_jFull - jFull >= sp->winCap_jFull) ? sp->winPos_jFull + sp->winCap_jFull - jFull - sp->winCap_jFull : sp->winPos_jFull + sp->winCap_jFull - jFull] : pkVal0;
+            periodSubFull += tempReal2;
+            periodSumFull += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      fullOut = periodSumFull / sp->dividerFull;
+      periodSumFull -= periodSubFull;
+      tempReal2 = ring_trailingIdxHalf_inReal[sp->ringPos_trailingIdxHalf];
+      subHalf += tempReal;
+      subHalf -= tempReal2;
+      periodSumHalf += tempReal * sp->halfPeriod;
+      barsSinceReseedHalf -= 1;
+      if( barsSinceReseedHalf <= 0 )
+      {
+         barsSinceReseedHalf = 8 * sp->halfPeriod;
+         subHalf = 0.0;
+         periodSumHalf = 0.0;
+         rw = 1.0;
+         for( jHalf = sp->lookbackHalf; jHalf >= 0; jHalf -= 1 )
+         {
+            tempReal2 = (((sp->winPos_jHalf + sp->winCap_jHalf - jHalf >= sp->winCap_jHalf) ? sp->winPos_jHalf + sp->winCap_jHalf - jHalf - sp->winCap_jHalf : sp->winPos_jHalf + sp->winCap_jHalf - jHalf) != pkSlot1) ? win_jHalf_inReal[(sp->winPos_jHalf + sp->winCap_jHalf - jHalf >= sp->winCap_jHalf) ? sp->winPos_jHalf + sp->winCap_jHalf - jHalf - sp->winCap_jHalf : sp->winPos_jHalf + sp->winCap_jHalf - jHalf] : pkVal1;
+            subHalf += tempReal2;
+            periodSumHalf += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      halfOut = periodSumHalf / sp->dividerHalf;
+      periodSumHalf -= subHalf;
+      diffReal = 2.0 * halfOut - fullOut;
+      periodSumSqrt += diffReal * sp->sqrtPeriod;
+      /* The outer WMA consumes a DERIVED series that is never
+       * materialised, so its rescan walks the de-lag ring: the slots after
+       * dRing_Idx (which holds the departing value) and diffReal are the
+       * whole window. Oldest first, weight counting up from 1 -- the
+       * priming order above.
+       */
+      barsSinceReseedSqrt -= 1;
+      if( barsSinceReseedSqrt <= 0 )
+      {
+         barsSinceReseedSqrt = 8 * sp->sqrtPeriod;
+         periodSumSqrt = 0.0;
+         rw = 1.0;
+         ringWalk = dRing_Idx;
+         for( q = 1; q < sp->ringSize; q += 1 )
+         {
+            ringWalk += 1;
+            if( ringWalk >= sp->ringSize )
+            {
+               ringWalk = 0;
+            }
+            tempReal2 = cb_dRing[ringWalk];
+            periodSumSqrt += tempReal2 * rw;
+            rw += 1;
+         }
+         periodSumSqrt += diffReal * sp->sqrtPeriod;
+      }
+      dRing_Idx = dRing_Idx + 1;
+      if( dRing_Idx > sp->maxIdx_dRing )
+      {
+         dRing_Idx = 0;
+      }
+      *outReal= periodSumSqrt / sp->dividerSqrt;
    }
    return TA_SUCCESS;
 }
@@ -1784,6 +1970,397 @@ TA_LIB_API TA_RetCode TA_HMA_UpdateAndFill( TA_HMA_Stream *stream, const double 
 TA_LIB_API TA_RetCode TA_HMA_Close( TA_HMA_Stream *stream )
 {
    TA_HMA_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+/* Private function, not in public API. */
+void TA_HMA_StepTape( struct TA_HMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   if( sp->optInTimePeriod == 2 || sp->optInTimePeriod == 3 )
+   {
+      double tempReal;
+      double fullOut;
+      int jFull;
+      double tempReal2;
+      double rw;
+
+      tempReal = inReal;
+      sp->periodSubFull += tempReal;
+      sp->periodSubFull -= sp->trailingFull;
+      sp->periodSumFull += tempReal * sp->optInTimePeriod;
+      sp->barsSinceReseedFull -= 1;
+      if( sp->barsSinceReseedFull <= 0 )
+      {
+         sp->barsSinceReseedFull = 8 * sp->optInTimePeriod;
+         sp->periodSubFull = 0.0;
+         sp->periodSumFull = 0.0;
+         rw = 1.0;
+         for( jFull = sp->lookbackFull; jFull >= 0; jFull -= 1 )
+         {
+            tempReal2 = tape[(tapeBase - jFull) & tapeMask];
+            sp->periodSubFull += tempReal2;
+            sp->periodSumFull += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      sp->trailingFull = tape[(tapeBase - sp->ringCap_trailingIdxFull) & tapeMask];
+      fullOut = sp->periodSumFull / sp->dividerFull;
+      sp->periodSumFull -= sp->periodSubFull;
+      *outReal= 2.0 * tempReal - fullOut;
+      sp->cur_outReal = *outReal;
+   }
+   else
+   {
+      double tempReal;
+      double fullOut;
+      double halfOut;
+      double diffReal;
+      int jFull;
+      int jHalf;
+      int q;
+      int ringWalk;
+      double tempReal2;
+      double rw;
+      double periodSubSqrt;
+      double periodSumSqrt;
+
+      periodSubSqrt = sp->periodSubSqrt;
+      periodSumSqrt = sp->periodSumSqrt;
+      tempReal = inReal;
+      tempReal2 = tape[(tapeBase - sp->ringCap_trailingIdxFull) & tapeMask];
+      sp->periodSubFull += tempReal;
+      sp->periodSubFull -= tempReal2;
+      sp->periodSumFull += tempReal * sp->optInTimePeriod;
+      sp->barsSinceReseedFull -= 1;
+      if( TA_UNLIKELY(sp->barsSinceReseedFull <= 0) )
+      {
+         sp->barsSinceReseedFull = 8 * sp->optInTimePeriod;
+         sp->periodSubFull = 0.0;
+         sp->periodSumFull = 0.0;
+         rw = 1.0;
+         for( jFull = sp->lookbackFull; jFull >= 0; jFull -= 1 )
+         {
+            tempReal2 = tape[(tapeBase - jFull) & tapeMask];
+            sp->periodSubFull += tempReal2;
+            sp->periodSumFull += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      fullOut = sp->periodSumFull / sp->dividerFull;
+      sp->periodSumFull -= sp->periodSubFull;
+      tempReal2 = tape[(tapeBase - sp->ringCap_trailingIdxHalf) & tapeMask];
+      sp->subHalf += tempReal;
+      sp->subHalf -= tempReal2;
+      sp->periodSumHalf += tempReal * sp->halfPeriod;
+      sp->barsSinceReseedHalf -= 1;
+      if( TA_UNLIKELY(sp->barsSinceReseedHalf <= 0) )
+      {
+         sp->barsSinceReseedHalf = 8 * sp->halfPeriod;
+         sp->subHalf = 0.0;
+         sp->periodSumHalf = 0.0;
+         rw = 1.0;
+         for( jHalf = sp->lookbackHalf; jHalf >= 0; jHalf -= 1 )
+         {
+            tempReal2 = tape[(tapeBase - jHalf) & tapeMask];
+            sp->subHalf += tempReal2;
+            sp->periodSumHalf += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      halfOut = sp->periodSumHalf / sp->dividerHalf;
+      sp->periodSumHalf -= sp->subHalf;
+      diffReal = 2.0 * halfOut - fullOut;
+      periodSubSqrt += diffReal;
+      periodSubSqrt -= sp->cb_dRing[sp->dRing_Idx];
+      periodSumSqrt += diffReal * sp->sqrtPeriod;
+      /* The outer WMA consumes a DERIVED series that is never
+       * materialised, so its rescan walks the de-lag ring: the slots after
+       * dRing_Idx (which holds the departing value) and diffReal are the
+       * whole window. Oldest first, weight counting up from 1 -- the
+       * priming order above.
+       */
+      sp->barsSinceReseedSqrt -= 1;
+      if( TA_UNLIKELY(sp->barsSinceReseedSqrt <= 0) )
+      {
+         sp->barsSinceReseedSqrt = 8 * sp->sqrtPeriod;
+         periodSubSqrt = 0.0;
+         periodSumSqrt = 0.0;
+         rw = 1.0;
+         ringWalk = sp->dRing_Idx;
+         for( q = 1; q < sp->ringSize; q += 1 )
+         {
+            ringWalk += 1;
+            if( ringWalk >= sp->ringSize )
+            {
+               ringWalk = 0;
+            }
+            tempReal2 = sp->cb_dRing[ringWalk];
+            periodSubSqrt += tempReal2;
+            periodSumSqrt += tempReal2 * rw;
+            rw += 1;
+         }
+         periodSubSqrt += diffReal;
+         periodSumSqrt += diffReal * sp->sqrtPeriod;
+      }
+      sp->cb_dRing[sp->dRing_Idx] = diffReal;
+      sp->dRing_Idx = sp->dRing_Idx + 1;
+      if( sp->dRing_Idx > sp->maxIdx_dRing )
+      {
+         sp->dRing_Idx = 0;
+      }
+      *outReal= periodSumSqrt / sp->dividerSqrt;
+      periodSumSqrt -= periodSubSqrt;
+      sp->cur_outReal = *outReal;
+      sp->periodSubSqrt = periodSubSqrt;
+      sp->periodSumSqrt = periodSumSqrt;
+   }
+   sp->outRangeCount++;
+}
+
+/* Private function, not in public API. */
+void TA_HMA_PeekTape( const struct TA_HMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   if( sp->optInTimePeriod == 2 || sp->optInTimePeriod == 3 )
+   {
+      double tempReal;
+      double fullOut;
+      int jFull;
+      double tempReal2;
+      double rw;
+      int barsSinceReseedFull;
+      double periodSubFull;
+      double periodSumFull;
+      double trailingFull;
+      int pkSlot0 = -1;
+      double pkVal0 = 0.0;
+
+      barsSinceReseedFull = sp->barsSinceReseedFull;
+      periodSubFull = sp->periodSubFull;
+      periodSumFull = sp->periodSumFull;
+      trailingFull = sp->trailingFull;
+      pkSlot0 = tapeBase & tapeMask;
+      pkVal0 = inReal;
+      tempReal = inReal;
+      periodSubFull += tempReal;
+      periodSubFull -= trailingFull;
+      periodSumFull += tempReal * sp->optInTimePeriod;
+      barsSinceReseedFull -= 1;
+      if( barsSinceReseedFull <= 0 )
+      {
+         barsSinceReseedFull = 8 * sp->optInTimePeriod;
+         periodSubFull = 0.0;
+         periodSumFull = 0.0;
+         rw = 1.0;
+         for( jFull = sp->lookbackFull; jFull >= 0; jFull -= 1 )
+         {
+            tempReal2 = (((tapeBase - jFull) & tapeMask) != pkSlot0) ? tape[(tapeBase - jFull) & tapeMask] : pkVal0;
+            periodSubFull += tempReal2;
+            periodSumFull += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      trailingFull = tape[(tapeBase - sp->ringCap_trailingIdxFull) & tapeMask];
+      fullOut = periodSumFull / sp->dividerFull;
+      periodSumFull -= periodSubFull;
+      *outReal= 2.0 * tempReal - fullOut;
+   }
+   else
+   {
+      double tempReal;
+      double fullOut;
+      double halfOut;
+      double diffReal;
+      int jFull;
+      int jHalf;
+      int q;
+      int ringWalk;
+      double tempReal2;
+      double rw;
+      int barsSinceReseedFull;
+      int barsSinceReseedHalf;
+      int barsSinceReseedSqrt;
+      int dRing_Idx;
+      double periodSubFull;
+      double periodSumFull;
+      double periodSumHalf;
+      double periodSumSqrt;
+      double subHalf;
+      double *cb_dRing;
+      int pkSlot0 = -1;
+      double pkVal0 = 0.0;
+
+      barsSinceReseedFull = sp->barsSinceReseedFull;
+      barsSinceReseedHalf = sp->barsSinceReseedHalf;
+      barsSinceReseedSqrt = sp->barsSinceReseedSqrt;
+      dRing_Idx = sp->dRing_Idx;
+      periodSubFull = sp->periodSubFull;
+      periodSumFull = sp->periodSumFull;
+      periodSumHalf = sp->periodSumHalf;
+      periodSumSqrt = sp->periodSumSqrt;
+      subHalf = sp->subHalf;
+      cb_dRing = sp->cb_dRing;
+      pkSlot0 = tapeBase & tapeMask;
+      pkVal0 = inReal;
+      tempReal = inReal;
+      tempReal2 = tape[(tapeBase - sp->ringCap_trailingIdxFull) & tapeMask];
+      periodSubFull += tempReal;
+      periodSubFull -= tempReal2;
+      periodSumFull += tempReal * sp->optInTimePeriod;
+      barsSinceReseedFull -= 1;
+      if( barsSinceReseedFull <= 0 )
+      {
+         barsSinceReseedFull = 8 * sp->optInTimePeriod;
+         periodSubFull = 0.0;
+         periodSumFull = 0.0;
+         rw = 1.0;
+         for( jFull = sp->lookbackFull; jFull >= 0; jFull -= 1 )
+         {
+            tempReal2 = (((tapeBase - jFull) & tapeMask) != pkSlot0) ? tape[(tapeBase - jFull) & tapeMask] : pkVal0;
+            periodSubFull += tempReal2;
+            periodSumFull += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      fullOut = periodSumFull / sp->dividerFull;
+      periodSumFull -= periodSubFull;
+      tempReal2 = tape[(tapeBase - sp->ringCap_trailingIdxHalf) & tapeMask];
+      subHalf += tempReal;
+      subHalf -= tempReal2;
+      periodSumHalf += tempReal * sp->halfPeriod;
+      barsSinceReseedHalf -= 1;
+      if( barsSinceReseedHalf <= 0 )
+      {
+         barsSinceReseedHalf = 8 * sp->halfPeriod;
+         subHalf = 0.0;
+         periodSumHalf = 0.0;
+         rw = 1.0;
+         for( jHalf = sp->lookbackHalf; jHalf >= 0; jHalf -= 1 )
+         {
+            tempReal2 = (((tapeBase - jHalf) & tapeMask) != pkSlot0) ? tape[(tapeBase - jHalf) & tapeMask] : pkVal0;
+            subHalf += tempReal2;
+            periodSumHalf += tempReal2 * rw;
+            rw += 1;
+         }
+      }
+      halfOut = periodSumHalf / sp->dividerHalf;
+      periodSumHalf -= subHalf;
+      diffReal = 2.0 * halfOut - fullOut;
+      periodSumSqrt += diffReal * sp->sqrtPeriod;
+      /* The outer WMA consumes a DERIVED series that is never
+       * materialised, so its rescan walks the de-lag ring: the slots after
+       * dRing_Idx (which holds the departing value) and diffReal are the
+       * whole window. Oldest first, weight counting up from 1 -- the
+       * priming order above.
+       */
+      barsSinceReseedSqrt -= 1;
+      if( barsSinceReseedSqrt <= 0 )
+      {
+         barsSinceReseedSqrt = 8 * sp->sqrtPeriod;
+         periodSumSqrt = 0.0;
+         rw = 1.0;
+         ringWalk = dRing_Idx;
+         for( q = 1; q < sp->ringSize; q += 1 )
+         {
+            ringWalk += 1;
+            if( ringWalk >= sp->ringSize )
+            {
+               ringWalk = 0;
+            }
+            tempReal2 = cb_dRing[ringWalk];
+            periodSumSqrt += tempReal2 * rw;
+            rw += 1;
+         }
+         periodSumSqrt += diffReal * sp->sqrtPeriod;
+      }
+      dRing_Idx = dRing_Idx + 1;
+      if( dRing_Idx > sp->maxIdx_dRing )
+      {
+         dRing_Idx = 0;
+      }
+      *outReal= periodSumSqrt / sp->dividerSqrt;
+   }
+}
+
+/* Private function, not in public API. */
+int TA_HMA_TapeDetach( struct TA_HMA_Stream *sp )
+{
+   int reach = 0;
+   if( sp->ring_trailingIdxFull_inReal ) { TA_Free( sp->ring_trailingIdxFull_inReal ); sp->ring_trailingIdxFull_inReal = NULL; }
+   if( sp->ringCap_trailingIdxFull > reach ) reach = sp->ringCap_trailingIdxFull;
+   if( sp->win_jFull_inReal ) { TA_Free( sp->win_jFull_inReal ); sp->win_jFull_inReal = NULL; }
+   if( sp->winCap_jFull - 1 > reach ) reach = sp->winCap_jFull - 1;
+   if( sp->ring_trailingIdxHalf_inReal ) { TA_Free( sp->ring_trailingIdxHalf_inReal ); sp->ring_trailingIdxHalf_inReal = NULL; }
+   if( sp->ringCap_trailingIdxHalf > reach ) reach = sp->ringCap_trailingIdxHalf;
+   if( sp->win_jHalf_inReal ) { TA_Free( sp->win_jHalf_inReal ); sp->win_jHalf_inReal = NULL; }
+   if( sp->winCap_jHalf - 1 > reach ) reach = sp->winCap_jHalf - 1;
+   return reach;
+}
+
+TA_LIB_API TA_RetCode TA_HMA_Value( const TA_HMA_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HMA_OutRange( const TA_HMA_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HMA_Advance( TA_HMA_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_HMA_Clone( const TA_HMA_Stream *stream, TA_HMA_Stream **clone )
+{
+   struct TA_HMA_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_HMA_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->ring_trailingIdxFull_inReal = NULL;
+   sp->win_jFull_inReal = NULL;
+   sp->ring_trailingIdxHalf_inReal = NULL;
+   sp->win_jHalf_inReal = NULL;
+   sp->cb_dRing = NULL;
+   if( stream->ring_trailingIdxFull_inReal )
+   { size_t copyN = (size_t)(sp->ringCap_trailingIdxFull > 0 ? sp->ringCap_trailingIdxFull : 1);
+     sp->ring_trailingIdxFull_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_trailingIdxFull_inReal ) { TA_HMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_trailingIdxFull_inReal, stream->ring_trailingIdxFull_inReal, sizeof(double) * copyN ); }
+   if( stream->win_jFull_inReal )
+   { size_t copyN = (size_t)(sp->winCap_jFull);
+     sp->win_jFull_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->win_jFull_inReal ) { TA_HMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->win_jFull_inReal, stream->win_jFull_inReal, sizeof(double) * copyN ); }
+   if( stream->ring_trailingIdxHalf_inReal )
+   { size_t copyN = (size_t)(sp->ringCap_trailingIdxHalf > 0 ? sp->ringCap_trailingIdxHalf : 1);
+     sp->ring_trailingIdxHalf_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_trailingIdxHalf_inReal ) { TA_HMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_trailingIdxHalf_inReal, stream->ring_trailingIdxHalf_inReal, sizeof(double) * copyN ); }
+   if( stream->win_jHalf_inReal )
+   { size_t copyN = (size_t)(sp->winCap_jHalf);
+     sp->win_jHalf_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->win_jHalf_inReal ) { TA_HMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->win_jHalf_inReal, stream->win_jHalf_inReal, sizeof(double) * copyN ); }
+   if( stream->cb_dRing )
+   { size_t copyN = (size_t)(sp->cbSize_dRing);
+     sp->cb_dRing = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->cb_dRing ) { TA_HMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->cb_dRing, stream->cb_dRing, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

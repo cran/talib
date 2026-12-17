@@ -39,6 +39,29 @@
 #include "ta_def_ui.h"
 
 /* MA BEGIN */
+static const TA_IntegerRange TA_DEF_MA_TimePeriod =
+{
+   1,
+   10000,
+   1,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MA_TimePeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInTimePeriod",
+   0,
+
+   "Time Period",
+   (const void *)&TA_DEF_MA_TimePeriod,
+   30,
+   "Time period",
+
+   NULL
+};
+
 static const TA_InputParameterInfo    *TA_MA_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real,
@@ -52,7 +75,7 @@ static const TA_OutputParameterInfo   *TA_MA_Outputs[]   =
 };
 
 static const TA_OptInputParameterInfo *TA_MA_OptInputs[] =
-{ &TA_DEF_UI_TimePeriod_30,
+{ &TA_DEF_UI_D_MA_TimePeriod,
   &TA_DEF_UI_MA_Method,
   NULL
 };
@@ -80,13 +103,13 @@ static const TA_OptInputParameterInfo TA_DEF_UI_D_MACD_SignalPeriod =
 };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACD_outMACD =
-                               { TA_Output_Real, "outMACD", TA_OUT_LINE };
+                               { TA_Output_Real, "outMACD", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACD_outMACDSignal =
-                               { TA_Output_Real, "outMACDSignal", TA_OUT_DASH_LINE };
+                               { TA_Output_Real, "outMACDSignal", TA_OUT_DASH_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACD_outMACDHist =
-                               { TA_Output_Real, "outMACDHist", TA_OUT_HISTO };
+                               { TA_Output_Real, "outMACDHist", TA_OUT_HISTO | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 static const TA_InputParameterInfo    *TA_MACD_Inputs[]    =
 {
@@ -117,6 +140,29 @@ DEF_FUNCTION( MACD,
 /* MACD END */
 
 /* MACDEXT BEGIN */
+static const TA_IntegerRange TA_DEF_MACDEXT_FastPeriod =
+{
+   2,
+   10000,
+   4,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MACDEXT_FastPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInFastPeriod",
+   0,
+
+   "Fast Period",
+   (const void *)&TA_DEF_MACDEXT_FastPeriod,
+   12,
+   "Period of the fast MA",
+
+   NULL
+};
+
 const TA_OptInputParameterInfo TA_DEF_UI_D_MACDEXT_FastMAType =
 {
    TA_OptInput_IntegerList,
@@ -127,6 +173,29 @@ const TA_OptInputParameterInfo TA_DEF_UI_D_MACDEXT_FastMAType =
    (const void *)&TA_MA_TypeList,
    0,
    "Type of Moving Average for fast MA",
+
+   NULL
+};
+
+static const TA_IntegerRange TA_DEF_MACDEXT_SlowPeriod =
+{
+   2,
+   10000,
+   4,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MACDEXT_SlowPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInSlowPeriod",
+   0,
+
+   "Slow Period",
+   (const void *)&TA_DEF_MACDEXT_SlowPeriod,
+   26,
+   "Period of the slow MA",
 
    NULL
 };
@@ -145,6 +214,15 @@ const TA_OptInputParameterInfo TA_DEF_UI_D_MACDEXT_SlowMAType =
    NULL
 };
 
+static const TA_IntegerRange TA_DEF_MACDEXT_SignalPeriod =
+{
+   1,
+   10000,
+   1,
+   200,
+   1
+};
+
 static const TA_OptInputParameterInfo TA_DEF_UI_D_MACDEXT_SignalPeriod =
 {
    TA_OptInput_IntegerRange,
@@ -152,7 +230,7 @@ static const TA_OptInputParameterInfo TA_DEF_UI_D_MACDEXT_SignalPeriod =
    0,
 
    "Signal Period",
-   (const void *)&TA_DEF_TimePeriod_Positive,
+   (const void *)&TA_DEF_MACDEXT_SignalPeriod,
    9,
    "Smoothing for the signal line (period length)",
 
@@ -174,13 +252,13 @@ const TA_OptInputParameterInfo TA_DEF_UI_D_MACDEXT_SignalMAType =
 };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDEXT_outMACD =
-                               { TA_Output_Real, "outMACD", TA_OUT_LINE };
+                               { TA_Output_Real, "outMACD", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDEXT_outMACDSignal =
-                               { TA_Output_Real, "outMACDSignal", TA_OUT_DASH_LINE };
+                               { TA_Output_Real, "outMACDSignal", TA_OUT_DASH_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDEXT_outMACDHist =
-                               { TA_Output_Real, "outMACDHist", TA_OUT_HISTO };
+                               { TA_Output_Real, "outMACDHist", TA_OUT_HISTO | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 static const TA_InputParameterInfo    *TA_MACDEXT_Inputs[]    =
 {
@@ -197,9 +275,9 @@ static const TA_OutputParameterInfo   *TA_MACDEXT_Outputs[]   =
 };
 
 static const TA_OptInputParameterInfo *TA_MACDEXT_OptInputs[] =
-{ &TA_DEF_UI_Fast_Period,
+{ &TA_DEF_UI_D_MACDEXT_FastPeriod,
   &TA_DEF_UI_D_MACDEXT_FastMAType,
-  &TA_DEF_UI_Slow_Period,
+  &TA_DEF_UI_D_MACDEXT_SlowPeriod,
   &TA_DEF_UI_D_MACDEXT_SlowMAType,
   &TA_DEF_UI_D_MACDEXT_SignalPeriod,
   &TA_DEF_UI_D_MACDEXT_SignalMAType,
@@ -229,13 +307,13 @@ static const TA_OptInputParameterInfo TA_DEF_UI_D_MACDFIX_SignalPeriod =
 };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDFIX_outMACD =
-                               { TA_Output_Real, "outMACD", TA_OUT_LINE };
+                               { TA_Output_Real, "outMACD", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDFIX_outMACDSignal =
-                               { TA_Output_Real, "outMACDSignal", TA_OUT_DASH_LINE };
+                               { TA_Output_Real, "outMACDSignal", TA_OUT_DASH_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDFIX_outMACDHist =
-                               { TA_Output_Real, "outMACDHist", TA_OUT_HISTO };
+                               { TA_Output_Real, "outMACDHist", TA_OUT_HISTO | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
 
 static const TA_InputParameterInfo    *TA_MACDFIX_Inputs[]    =
 {
@@ -262,6 +340,183 @@ DEF_FUNCTION( MACDFIX,
               TA_FUNC_FLG_STREAM
              );
 /* MACDFIX END */
+
+/* MACDV BEGIN */
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MACDV_SlowPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInSlowPeriod",
+   0,
+
+   "Slow Period",
+   (const void *)&TA_DEF_TimePeriod_Positive_Minimum2,
+   26,
+   "Period of the slow MA and of the ATR",
+
+   NULL
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MACDV_SignalPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInSignalPeriod",
+   0,
+
+   "Signal Period",
+   (const void *)&TA_DEF_TimePeriod_Positive,
+   9,
+   "Smoothing for the signal line (period length)",
+
+   NULL
+};
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDV_outMACDV =
+                               { TA_Output_Real, "outMACDV", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDV_outMACDVSignal =
+                               { TA_Output_Real, "outMACDVSignal", TA_OUT_DASH_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MACDV_outMACDVHist =
+                               { TA_Output_Real, "outMACDVHist", TA_OUT_HISTO | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
+static const TA_InputParameterInfo    *TA_MACDV_Inputs[]    =
+{
+  &TA_DEF_UI_Input_Price_HLC,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_MACDV_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real_MACDV_outMACDV,
+  &TA_DEF_UI_Output_Real_MACDV_outMACDVSignal,
+  &TA_DEF_UI_Output_Real_MACDV_outMACDVHist,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_MACDV_OptInputs[] =
+{ &TA_DEF_UI_Fast_Period,
+  &TA_DEF_UI_D_MACDV_SlowPeriod,
+  &TA_DEF_UI_D_MACDV_SignalPeriod,
+  NULL
+};
+
+DEF_FUNCTION_ATTRIBUTES( MACDV,
+                         TA_GroupId_MomentumIndicators,
+                         "MACD-V, Volatility Normalised Momentum",
+                         TA_FUNC_FLG_STREAM,
+                         "{\"outputs\":{\"outMACDV\":{\"levels\":[-150,-50,50,150]}}}"
+                       );
+/* MACDV END */
+
+/* MAENV BEGIN */
+static const TA_IntegerRange TA_DEF_MAENV_TimePeriod =
+{
+   1,
+   10000,
+   1,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MAENV_TimePeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInTimePeriod",
+   0,
+
+   "Time Period",
+   (const void *)&TA_DEF_MAENV_TimePeriod,
+   20,
+   "Time period",
+
+   NULL
+};
+
+static const TA_RealRange TA_DEF_MAENV_PercentUp =
+{
+   TA_REAL_MIN,
+   TA_REAL_MAX,
+   2,
+   0.5,
+   20.0,
+   0.5
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MAENV_PercentUp =
+{
+   TA_OptInput_RealRange,
+   "optInPercentUp",
+   TA_OPTIN_IS_PERCENT,
+
+   "Percent up",
+   (const void *)&TA_DEF_MAENV_PercentUp,
+   10.0,
+   "Percent of the moving average added to form the upper band",
+
+   NULL
+};
+
+static const TA_RealRange TA_DEF_MAENV_PercentDn =
+{
+   TA_REAL_MIN,
+   TA_REAL_MAX,
+   2,
+   0.5,
+   20.0,
+   0.5
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MAENV_PercentDn =
+{
+   TA_OptInput_RealRange,
+   "optInPercentDn",
+   TA_OPTIN_IS_PERCENT,
+
+   "Percent down",
+   (const void *)&TA_DEF_MAENV_PercentDn,
+   10.0,
+   "Percent of the moving average subtracted to form the lower band",
+
+   NULL
+};
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MAENV_UpperBand =
+                               { TA_Output_Real, "outRealUpperBand", TA_OUT_UPPER_LIMIT };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MAENV_MiddleBand =
+                               { TA_Output_Real, "outRealMiddleBand", TA_OUT_LINE };
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MAENV_LowerBand =
+                               { TA_Output_Real, "outRealLowerBand", TA_OUT_LOWER_LIMIT };
+
+static const TA_InputParameterInfo    *TA_MAENV_Inputs[]    =
+{
+  &TA_DEF_UI_Input_Real,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_MAENV_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real_MAENV_UpperBand,
+  &TA_DEF_UI_Output_Real_MAENV_MiddleBand,
+  &TA_DEF_UI_Output_Real_MAENV_LowerBand,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_MAENV_OptInputs[] =
+{ &TA_DEF_UI_D_MAENV_TimePeriod,
+  &TA_DEF_UI_D_MAENV_PercentUp,
+  &TA_DEF_UI_D_MAENV_PercentDn,
+  &TA_DEF_UI_MA_Method,
+  NULL
+};
+
+DEF_FUNCTION( MAENV,
+              TA_GroupId_OverlapStudies,
+              "Moving Average Envelope",
+              TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM
+             );
+/* MAENV END */
 
 /* MAMA BEGIN */
 static const TA_RealRange TA_DEF_MAMA_FastLimit =
@@ -316,7 +571,7 @@ const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MAMA_outMAMA =
                                { TA_Output_Real, "outMAMA", TA_OUT_LINE };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MAMA_outFAMA =
-                               { TA_Output_Real, "outFAMA", TA_OUT_DASH_LINE | TA_OUT_NULLABLE };
+                               { TA_Output_Real, "outFAMA", TA_OUT_DASH_LINE };
 
 static const TA_InputParameterInfo    *TA_MAMA_Inputs[]    =
 {
@@ -340,11 +595,14 @@ static const TA_OptInputParameterInfo *TA_MAMA_OptInputs[] =
 DEF_FUNCTION( MAMA,
               TA_GroupId_OverlapStudies,
               "MESA Adaptive Moving Average",
-              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM
+              TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_USES_TRANSCENDENTAL
              );
 /* MAMA END */
 
 /* MARKETFI BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MARKETFI_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_MARKETFI_Inputs[]    =
 {
   &TA_DEF_UI_Input_Price_HLV,
@@ -353,7 +611,7 @@ static const TA_InputParameterInfo    *TA_MARKETFI_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_MARKETFI_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_MARKETFI_Default,
   NULL
 };
 
@@ -367,7 +625,92 @@ DEF_FUNCTION( MARKETFI,
              );
 /* MARKETFI END */
 
+/* MASSI BEGIN */
+static const TA_IntegerRange TA_DEF_MASSI_FastPeriod =
+{
+   2,
+   100000,
+   2,
+   50,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MASSI_FastPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInFastPeriod",
+   0,
+
+   "Fast Period",
+   (const void *)&TA_DEF_MASSI_FastPeriod,
+   9,
+   "Period of both exponential averages of the high-low range",
+
+   NULL
+};
+
+static const TA_IntegerRange TA_DEF_MASSI_SlowPeriod =
+{
+   2,
+   100000,
+   10,
+   50,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MASSI_SlowPeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInSlowPeriod",
+   0,
+
+   "Slow Period",
+   (const void *)&TA_DEF_MASSI_SlowPeriod,
+   25,
+   "Number of bars the ratio is summed over",
+
+   NULL
+};
+
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MASSI_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_POSITIVE };
+
+static const TA_InputParameterInfo    *TA_MASSI_Inputs[]    =
+{
+  &TA_DEF_UI_Input_Price_HL,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_MASSI_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real_MASSI_Default,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_MASSI_OptInputs[] =
+{ &TA_DEF_UI_D_MASSI_FastPeriod,
+  &TA_DEF_UI_D_MASSI_SlowPeriod,
+  NULL
+};
+
+DEF_FUNCTION_ATTRIBUTES( MASSI,
+                         TA_GroupId_VolatilityIndicators,
+                         "Mass Index",
+                         TA_FUNC_FLG_STREAM,
+                         "{\"outputs\":{\"outReal\":{\"levels\":[26.5,27]}}}"
+                       );
+/* MASSI END */
+
 /* MAVP BEGIN */
+static const TA_IntegerRange TA_DEF_MAVP_MinPeriod =
+{
+   1,
+   10000,
+   1,
+   200,
+   1
+};
+
 static const TA_OptInputParameterInfo TA_DEF_UI_D_MAVP_MinPeriod =
 {
    TA_OptInput_IntegerRange,
@@ -375,11 +718,20 @@ static const TA_OptInputParameterInfo TA_DEF_UI_D_MAVP_MinPeriod =
    0,
 
    "Minimum Period",
-   (const void *)&TA_DEF_TimePeriod_Positive,
+   (const void *)&TA_DEF_MAVP_MinPeriod,
    2,
    "Value less than minimum will be changed to Minimum period",
 
    NULL
+};
+
+static const TA_IntegerRange TA_DEF_MAVP_MaxPeriod =
+{
+   1,
+   10000,
+   1,
+   200,
+   1
 };
 
 static const TA_OptInputParameterInfo TA_DEF_UI_D_MAVP_MaxPeriod =
@@ -389,7 +741,7 @@ static const TA_OptInputParameterInfo TA_DEF_UI_D_MAVP_MaxPeriod =
    0,
 
    "Maximum Period",
-   (const void *)&TA_DEF_TimePeriod_Positive,
+   (const void *)&TA_DEF_MAVP_MaxPeriod,
    30,
    "Value higher than maximum will be changed to Maximum period",
 
@@ -449,6 +801,9 @@ DEF_FUNCTION( MAX,
 /* MAX END */
 
 /* MAXINDEX BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Integer_MAXINDEX_Default =
+                               { TA_Output_Integer, "outInteger", TA_OUT_LINE | TA_OUT_BAR_INDEX };
+
 static const TA_InputParameterInfo    *TA_MAXINDEX_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real,
@@ -457,7 +812,7 @@ static const TA_InputParameterInfo    *TA_MAXINDEX_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_MAXINDEX_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Integer,
+  &TA_DEF_UI_Output_Integer_MAXINDEX_Default,
   NULL
 };
 
@@ -472,6 +827,105 @@ DEF_FUNCTION( MAXINDEX,
               TA_FUNC_FLG_STREAM
              );
 /* MAXINDEX END */
+
+/* MCGD BEGIN */
+static const TA_IntegerRange TA_DEF_MCGD_TimePeriod =
+{
+   2,
+   100000,
+   2,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MCGD_TimePeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInTimePeriod",
+   0,
+
+   "Time Period",
+   (const void *)&TA_DEF_MCGD_TimePeriod,
+   14,
+   "Time period",
+
+   NULL
+};
+
+static const TA_InputParameterInfo TA_MCGD_Input0 =
+                               { TA_Input_Real, "inReal", TA_IN_POSITIVE };
+
+static const TA_InputParameterInfo    *TA_MCGD_Inputs[]    =
+{
+  &TA_MCGD_Input0,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_MCGD_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_MCGD_OptInputs[] =
+{ &TA_DEF_UI_D_MCGD_TimePeriod,
+  NULL
+};
+
+DEF_FUNCTION( MCGD,
+              TA_GroupId_OverlapStudies,
+              "McGinley Dynamic",
+              TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_UNST_PER | TA_FUNC_FLG_STREAM | TA_FUNC_FLG_POSITIVE_INPUT
+             );
+/* MCGD END */
+
+/* MEDIAN BEGIN */
+static const TA_IntegerRange TA_DEF_MEDIAN_TimePeriod =
+{
+   2,
+   10000,
+   4,
+   200,
+   1
+};
+
+static const TA_OptInputParameterInfo TA_DEF_UI_D_MEDIAN_TimePeriod =
+{
+   TA_OptInput_IntegerRange,
+   "optInTimePeriod",
+   0,
+
+   "Time Period",
+   (const void *)&TA_DEF_MEDIAN_TimePeriod,
+   30,
+   "Number of bars in the window",
+
+   NULL
+};
+
+static const TA_InputParameterInfo    *TA_MEDIAN_Inputs[]    =
+{
+  &TA_DEF_UI_Input_Real,
+  NULL
+};
+
+static const TA_OutputParameterInfo   *TA_MEDIAN_Outputs[]   =
+{
+  &TA_DEF_UI_Output_Real,
+  NULL
+};
+
+static const TA_OptInputParameterInfo *TA_MEDIAN_OptInputs[] =
+{ &TA_DEF_UI_D_MEDIAN_TimePeriod,
+  NULL
+};
+
+DEF_FUNCTION( MEDIAN,
+              TA_GroupId_Statistic,
+              "Rolling Median",
+              TA_FUNC_FLG_OVERLAP | TA_FUNC_FLG_STREAM
+             );
+/* MEDIAN END */
 
 /* MEDPRICE BEGIN */
 static const TA_InputParameterInfo    *TA_MEDPRICE_Inputs[]    =
@@ -497,15 +951,21 @@ DEF_FUNCTION( MEDPRICE,
 /* MEDPRICE END */
 
 /* MFI BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MFI_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE };
+
+static const TA_InputParameterInfo TA_MFI_Input0 =
+                               { TA_Input_Price, "inPriceHLCV", TA_IN_PRICE_HIGH | TA_IN_PRICE_LOW | TA_IN_PRICE_CLOSE | TA_IN_PRICE_VOLUME | TA_IN_POSITIVE | TA_IN_ZERO };
+
 static const TA_InputParameterInfo    *TA_MFI_Inputs[]    =
 {
-  &TA_DEF_UI_Input_Price_HLCV,
+  &TA_MFI_Input0,
   NULL
 };
 
 static const TA_OutputParameterInfo   *TA_MFI_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_MFI_Default,
   NULL
 };
 
@@ -514,11 +974,12 @@ static const TA_OptInputParameterInfo *TA_MFI_OptInputs[] =
   NULL
 };
 
-DEF_FUNCTION( MFI,
-              TA_GroupId_MomentumIndicators,
-              "Money Flow Index",
-              TA_FUNC_FLG_STREAM
-             );
+DEF_FUNCTION_ATTRIBUTES( MFI,
+                         TA_GroupId_MomentumIndicators,
+                         "Money Flow Index",
+                         TA_FUNC_FLG_STREAM | TA_FUNC_FLG_POSITIVE_INPUT,
+                         "{\"outputs\":{\"outReal\":{\"levels\":[20,80]}}}"
+                       );
 /* MFI END */
 
 /* MIDPOINT BEGIN */
@@ -597,6 +1058,9 @@ DEF_FUNCTION( MIN,
 /* MIN END */
 
 /* MININDEX BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Integer_MININDEX_Default =
+                               { TA_Output_Integer, "outInteger", TA_OUT_LINE | TA_OUT_BAR_INDEX };
+
 static const TA_InputParameterInfo    *TA_MININDEX_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real,
@@ -605,7 +1069,7 @@ static const TA_InputParameterInfo    *TA_MININDEX_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_MININDEX_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Integer,
+  &TA_DEF_UI_Output_Integer_MININDEX_Default,
   NULL
 };
 
@@ -655,10 +1119,10 @@ DEF_FUNCTION( MINMAX,
 
 /* MINMAXINDEX BEGIN */
 const TA_OutputParameterInfo TA_DEF_UI_Output_Integer_MINMAXINDEX_outMinIdx =
-                               { TA_Output_Integer, "outMinIdx", TA_OUT_LINE };
+                               { TA_Output_Integer, "outMinIdx", TA_OUT_LINE | TA_OUT_BAR_INDEX };
 
 const TA_OutputParameterInfo TA_DEF_UI_Output_Integer_MINMAXINDEX_outMaxIdx =
-                               { TA_Output_Integer, "outMaxIdx", TA_OUT_LINE };
+                               { TA_Output_Integer, "outMaxIdx", TA_OUT_LINE | TA_OUT_BAR_INDEX };
 
 static const TA_InputParameterInfo    *TA_MINMAXINDEX_Inputs[]    =
 {
@@ -686,6 +1150,9 @@ DEF_FUNCTION( MINMAXINDEX,
 /* MINMAXINDEX END */
 
 /* MINUS_DI BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MINUS_DI_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_MINUS_DI_Inputs[]    =
 {
   &TA_DEF_UI_Input_Price_HLC,
@@ -694,7 +1161,7 @@ static const TA_InputParameterInfo    *TA_MINUS_DI_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_MINUS_DI_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_MINUS_DI_Default,
   NULL
 };
 
@@ -711,6 +1178,9 @@ DEF_FUNCTION( MINUS_DI,
 /* MINUS_DI END */
 
 /* MINUS_DM BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MINUS_DM_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE };
+
 static const TA_InputParameterInfo    *TA_MINUS_DM_Inputs[]    =
 {
   &TA_DEF_UI_Input_Price_HL,
@@ -719,7 +1189,7 @@ static const TA_InputParameterInfo    *TA_MINUS_DM_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_MINUS_DM_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_MINUS_DM_Default,
   NULL
 };
 
@@ -736,6 +1206,9 @@ DEF_FUNCTION( MINUS_DM,
 /* MINUS_DM END */
 
 /* MOM BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MOM_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
 static const TA_InputParameterInfo    *TA_MOM_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real,
@@ -744,7 +1217,7 @@ static const TA_InputParameterInfo    *TA_MOM_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_MOM_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_MOM_Default,
   NULL
 };
 
@@ -761,6 +1234,9 @@ DEF_FUNCTION( MOM,
 /* MOM END */
 
 /* MULT BEGIN */
+const TA_OutputParameterInfo TA_DEF_UI_Output_Real_MULT_Default =
+                               { TA_Output_Real, "outReal", TA_OUT_LINE | TA_OUT_ZERO | TA_OUT_POSITIVE | TA_OUT_NEGATIVE };
+
 static const TA_InputParameterInfo    *TA_MULT_Inputs[]    =
 {
   &TA_DEF_UI_Input_Real0,
@@ -770,7 +1246,7 @@ static const TA_InputParameterInfo    *TA_MULT_Inputs[]    =
 
 static const TA_OutputParameterInfo   *TA_MULT_Outputs[]   =
 {
-  &TA_DEF_UI_Output_Real,
+  &TA_DEF_UI_Output_Real_MULT_Default,
   NULL
 };
 
@@ -794,11 +1270,16 @@ const TA_FuncDef *TA_DEF_TableM[] =
    ADD_TO_TABLE(MACD),
    ADD_TO_TABLE(MACDEXT),
    ADD_TO_TABLE(MACDFIX),
+   ADD_TO_TABLE(MACDV),
+   ADD_TO_TABLE(MAENV),
    ADD_TO_TABLE(MAMA),
    ADD_TO_TABLE(MARKETFI),
+   ADD_TO_TABLE(MASSI),
    ADD_TO_TABLE(MAVP),
    ADD_TO_TABLE(MAX),
    ADD_TO_TABLE(MAXINDEX),
+   ADD_TO_TABLE(MCGD),
+   ADD_TO_TABLE(MEDIAN),
    ADD_TO_TABLE(MEDPRICE),
    ADD_TO_TABLE(MFI),
    ADD_TO_TABLE(MIDPOINT),

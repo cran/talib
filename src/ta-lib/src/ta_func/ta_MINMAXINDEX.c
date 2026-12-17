@@ -47,13 +47,18 @@
  *  Initial  Name/description
  *  -------------------------------------------------------------------
  *  AC       Angelo Ciceri
+ *  MF       Mario Fortier
+ *  CC       Claude Code (AI assistant)
  *
  * Change history:
  *
  *  MMDDYY BY   Description
  *  -------------------------------------------------------------------
  *  120906 AC   Creation (equal to MINMAX but outputs index)
+ *  100526 MF,CC A tie names the newest bar from any start (#503)
  */
+
+/* Using minmaxindex_ALT1 for TA_ALT={BATCH,C} */
 
 TA_LIB_API int TA_MINMAXINDEX_Lookback( int optInTimePeriod )
 {
@@ -62,6 +67,15 @@ TA_LIB_API int TA_MINMAXINDEX_Lookback( int optInTimePeriod )
    else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
       return -1;
    return optInTimePeriod - 1;
+}
+
+TA_LIB_API int TA_MINMAXINDEX_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_MINMAXINDEX_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 2 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_MINMAXINDEX( int    startIdx,
@@ -85,9 +99,9 @@ TA_LIB_API TA_RetCode TA_MINMAXINDEX( int    startIdx,
    int highestIdx;
    int lowestIdx;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -105,35 +119,23 @@ TA_LIB_API TA_RetCode TA_MINMAXINDEX( int    startIdx,
    if( outMinIdx == outMaxIdx )
       return TA_BAD_PARAM;
 
-   /* Identify the minimum number of price bar needed
-    * to identify at least one output over the specified
-    * period.
-    */
    nbInitialElementNeeded = optInTimePeriod - 1;
-   /* Move up the start index if there is not
-    * enough initial data.
-    */
    if( startIdx < nbInitialElementNeeded )
    {
       startIdx = nbInitialElementNeeded;
    }
-   /* Make sure there is still something to evaluate. */
    if( startIdx > endIdx )
    {
       *outBegIdx= 0;
       *outNBElement= 0;
       return TA_SUCCESS;
    }
-   /* Proceed with the calculation for the requested range.
-    * (The integer outputs can never share the real input's buffer —
-    * different element type; issue #130.)
-    */
    outIdx = 0;
    today = startIdx;
    trailingIdx = startIdx - nbInitialElementNeeded;
-   highestIdx = 0 - 1;
+   highestIdx = -1;
    highest = 0.0;
-   lowestIdx = 0 - 1;
+   lowestIdx = -1;
    lowest = 0.0;
    while( today <= endIdx )
    {
@@ -141,12 +143,16 @@ TA_LIB_API TA_RetCode TA_MINMAXINDEX( int    startIdx,
       tmpLow = tmpHigh;
       if( highestIdx < trailingIdx )
       {
-         highestIdx = trailingIdx;
-         highest = inReal[highestIdx];
-         i = highestIdx;
+         /* Newest bar first, and only a strictly better bar replaces it: a tie
+          * names the newest bar.
+          */
+         highestIdx = today;
+         highest = tmpHigh;
+         i = today;
          TA_UNROLL(4)
-         while( ++i <= today )
+         while( i > trailingIdx )
          {
+            i -= 1;
             tmpHigh = inReal[i];
             if( tmpHigh > highest )
             {
@@ -161,12 +167,16 @@ TA_LIB_API TA_RetCode TA_MINMAXINDEX( int    startIdx,
       }
       if( lowestIdx < trailingIdx )
       {
-         lowestIdx = trailingIdx;
-         lowest = inReal[lowestIdx];
-         i = lowestIdx;
+         /* Newest bar first, and only a strictly better bar replaces it: a tie
+          * names the newest bar.
+          */
+         lowestIdx = today;
+         lowest = tmpLow;
+         i = today;
          TA_UNROLL(4)
-         while( ++i <= today )
+         while( i > trailingIdx )
          {
+            i -= 1;
             tmpLow = inReal[i];
             if( tmpLow < lowest )
             {
@@ -185,9 +195,6 @@ TA_LIB_API TA_RetCode TA_MINMAXINDEX( int    startIdx,
       trailingIdx += 1;
       today += 1;
    }
-   /* Keep the outBegIdx relative to the
-    * caller input before returning.
-    */
    *outBegIdx= startIdx;
    *outNBElement= outIdx;
    return TA_SUCCESS;
@@ -214,9 +221,9 @@ TA_RetCode TA_S_MINMAXINDEX( int    startIdx,
    int highestIdx;
    int lowestIdx;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -248,9 +255,9 @@ TA_RetCode TA_S_MINMAXINDEX( int    startIdx,
    outIdx = 0;
    today = startIdx;
    trailingIdx = startIdx - nbInitialElementNeeded;
-   highestIdx = 0 - 1;
+   highestIdx = -1;
    highest = 0.0;
-   lowestIdx = 0 - 1;
+   lowestIdx = -1;
    lowest = 0.0;
    while( today <= endIdx )
    {
@@ -258,12 +265,13 @@ TA_RetCode TA_S_MINMAXINDEX( int    startIdx,
       tmpLow = tmpHigh;
       if( highestIdx < trailingIdx )
       {
-         highestIdx = trailingIdx;
-         highest = (double)inReal[highestIdx];
-         i = highestIdx;
+         highestIdx = today;
+         highest = tmpHigh;
+         i = today;
          TA_UNROLL(4)
-         while( ++i <= today )
+         while( i > trailingIdx )
          {
+            i -= 1;
             tmpHigh = (double)inReal[i];
             if( tmpHigh > highest )
             {
@@ -278,12 +286,13 @@ TA_RetCode TA_S_MINMAXINDEX( int    startIdx,
       }
       if( lowestIdx < trailingIdx )
       {
-         lowestIdx = trailingIdx;
-         lowest = (double)inReal[lowestIdx];
-         i = lowestIdx;
+         lowestIdx = today;
+         lowest = tmpLow;
+         i = today;
          TA_UNROLL(4)
-         while( ++i <= today )
+         while( i > trailingIdx )
          {
+            i -= 1;
             tmpLow = (double)inReal[i];
             if( tmpLow < lowest )
             {
@@ -310,10 +319,12 @@ TA_RetCode TA_S_MINMAXINDEX( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_MINMAXINDEX_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_MINMAXINDEX_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_MINMAXINDEX_Value). */
+   int cur_outMinIdx;
+   int cur_outMaxIdx;
    int optInTimePeriod;
    double highest;
    double lowest;
@@ -326,7 +337,6 @@ struct TA_MINMAXINDEX_Stream {
    int xPhys;
    int xMask;
    double *x_inReal;
-   double *xMirror_inReal;
 };
 
 /* Private function, not in public API. */
@@ -334,7 +344,6 @@ static void TA_MINMAXINDEX_ReleaseImpl( struct TA_MINMAXINDEX_Stream *sp )
 {
    if( !sp ) return;
    if( sp->x_inReal ) TA_Free( sp->x_inReal );
-   if( sp->xMirror_inReal ) TA_Free( sp->xMirror_inReal );
    TA_Free( sp );
 }
 
@@ -344,15 +353,6 @@ static void TA_MINMAXINDEX_StepImpl( struct TA_MINMAXINDEX_Stream *sp, double in
    double tmpHigh;
    double tmpLow;
 
-   if( sp->today >= 1073741824 )
-   {
-      int rebaseShift = sp->trailingIdx & ~sp->xMask;
-      sp->today -= rebaseShift;
-      sp->trailingIdx -= rebaseShift;
-      sp->highestIdx -= rebaseShift;
-      sp->i -= rebaseShift;
-      sp->lowestIdx -= rebaseShift;
-   }
    sp->x_inReal[sp->today & sp->xMask] = inReal;
    tmpHigh = sp->x_inReal[sp->today & sp->xMask];
    tmpLow = tmpHigh;
@@ -365,7 +365,7 @@ static void TA_MINMAXINDEX_StepImpl( struct TA_MINMAXINDEX_Stream *sp, double in
       while( ++sp->i <= sp->today )
       {
          tmpHigh = sp->x_inReal[sp->i & sp->xMask];
-         if( tmpHigh > sp->highest )
+         if( tmpHigh >= sp->highest )
          {
             sp->highestIdx = sp->i;
             sp->highest = tmpHigh;
@@ -385,7 +385,7 @@ static void TA_MINMAXINDEX_StepImpl( struct TA_MINMAXINDEX_Stream *sp, double in
       while( ++sp->i <= sp->today )
       {
          tmpLow = sp->x_inReal[sp->i & sp->xMask];
-         if( tmpLow < sp->lowest )
+         if( tmpLow <= sp->lowest )
          {
             sp->lowestIdx = sp->i;
             sp->lowest = tmpLow;
@@ -400,35 +400,16 @@ static void TA_MINMAXINDEX_StepImpl( struct TA_MINMAXINDEX_Stream *sp, double in
    *outMinIdx= sp->lowestIdx;
    sp->trailingIdx += 1;
    sp->today += 1;
+   sp->cur_outMinIdx = *outMinIdx;
+   sp->cur_outMaxIdx = *outMaxIdx;
 }
 
-static TA_RetCode TA_MINMAXINDEX_OpenImpl( struct TA_MINMAXINDEX_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, int outMinIdx[], int outMaxIdx[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_MINMAXINDEX_OpenBody( struct TA_MINMAXINDEX_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, int outMinIdx[], int outMaxIdx[], int outStride )
 {
    struct TA_MINMAXINDEX_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal || !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       double highest = 0.0;
@@ -468,9 +449,9 @@ static TA_RetCode TA_MINMAXINDEX_OpenImpl( struct TA_MINMAXINDEX_Stream **stream
       outIdx = 0;
       today = startIdx;
       trailingIdx = startIdx - nbInitialElementNeeded;
-      highestIdx = 0 - 1;
+      highestIdx = -1;
       highest = 0.0;
-      lowestIdx = 0 - 1;
+      lowestIdx = -1;
       lowest = 0.0;
       while( today <= endIdx )
       {
@@ -485,7 +466,7 @@ static TA_RetCode TA_MINMAXINDEX_OpenImpl( struct TA_MINMAXINDEX_Stream **stream
             while( ++i <= today )
             {
                tmpHigh = inReal[i];
-               if( tmpHigh > highest )
+               if( tmpHigh >= highest )
                {
                   highestIdx = i;
                   highest = tmpHigh;
@@ -505,7 +486,7 @@ static TA_RetCode TA_MINMAXINDEX_OpenImpl( struct TA_MINMAXINDEX_Stream **stream
             while( ++i <= today )
             {
                tmpLow = inReal[i];
-               if( tmpLow < lowest )
+               if( tmpLow <= lowest )
                {
                   lowestIdx = i;
                   lowest = tmpLow;
@@ -547,8 +528,6 @@ static TA_RetCode TA_MINMAXINDEX_OpenImpl( struct TA_MINMAXINDEX_Stream **stream
       sp->xMask = sp->xPhys - 1;
       sp->x_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inReal ) { TA_MINMAXINDEX_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inReal ) { TA_MINMAXINDEX_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       { int fillJ;
         for( fillJ = historyLen - sp->xCap; fillJ < historyLen; fillJ++ )
         {
@@ -557,9 +536,49 @@ static TA_RetCode TA_MINMAXINDEX_OpenImpl( struct TA_MINMAXINDEX_Stream **stream
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outMinIdx = outMinIdx[(*outNBElement - 1) * outStride];
+      sp->cur_outMaxIdx = outMaxIdx[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_MINMAXINDEX_OpenFillFrame( struct TA_MINMAXINDEX_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, int outMinIdx[], int outMaxIdx[] )
+{
+   return TA_MINMAXINDEX_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outMinIdx, outMaxIdx, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_MINMAXINDEX_OpenSinkFrame( struct TA_MINMAXINDEX_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, int outMinIdx[], int outMaxIdx[] )
+{
+   int sink_outMinIdx = 0;
+   int sink_outMaxIdx = 0;
+   TA_RetCode retCode = TA_MINMAXINDEX_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outMinIdx, &sink_outMaxIdx, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outMinIdx ) *outMinIdx = sink_outMinIdx;
+      if( outMaxIdx ) *outMaxIdx = sink_outMaxIdx;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_MINMAXINDEX_OpenImpl( struct TA_MINMAXINDEX_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, int outMinIdx[], int outMaxIdx[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal || !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 30;
+   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_MINMAXINDEX_OpenFillFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outMinIdx, outMaxIdx ) : TA_MINMAXINDEX_OpenSinkFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outMinIdx, outMaxIdx );
 }
 
 /* Private function, not in public API. */
@@ -583,8 +602,7 @@ TA_LIB_API TA_RetCode TA_MINMAXINDEX_Open( TA_MINMAXINDEX_Stream **stream, const
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
    return TA_MINMAXINDEX_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outMinIdx, outMaxIdx );
 }
@@ -593,8 +611,7 @@ TA_LIB_API TA_RetCode TA_MINMAXINDEX_OpenAndFill( TA_MINMAXINDEX_Stream **stream
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
    if( (const void *)outMinIdx == (const void *)inReal || (const void *)outMaxIdx == (const void *)inReal || (const void *)outMinIdx == (const void *)outMaxIdx ) return TA_BAD_PARAM;
    return TA_MINMAXINDEX_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outMinIdx, outMaxIdx );
@@ -608,45 +625,135 @@ TA_RetCode TA_MINMAXINDEX_OpenAndFillInternal( struct TA_MINMAXINDEX_Stream **st
 
 TA_LIB_API TA_RetCode TA_MINMAXINDEX_Update( TA_MINMAXINDEX_Stream *stream, double inReal, int *outMinIdx, int *outMaxIdx )
 {
-   if( !stream || !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_MINMAXINDEX_StepImpl( stream, inReal, outMinIdx, outMaxIdx );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_MINMAXINDEX_Peek( const TA_MINMAXINDEX_Stream *stream, double inReal, int *outMinIdx, int *outMaxIdx )
 {
-   struct TA_MINMAXINDEX_Stream scratch;
+   const struct TA_MINMAXINDEX_Stream *sp = stream;
+   double tmpHigh;
+   double tmpLow;
+   double highest;
+   int highestIdx;
+   int i;
+   double lowest;
+   int lowestIdx;
+   double *x_inReal;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
 
    if( !stream || !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.x_inReal = stream->xMirror_inReal;
-   memcpy( scratch.x_inReal, stream->x_inReal, sizeof(double) * (size_t)stream->xPhys );
-   TA_MINMAXINDEX_StepImpl( &scratch, inReal, outMinIdx, outMaxIdx );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_MINMAXINDEX_UpdateAndFill( TA_MINMAXINDEX_Stream *stream, const double inReal[], int barCount, int outMinIdx[], int outMaxIdx[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outMinIdx == (const void *)inReal || (const void *)outMaxIdx == (const void *)inReal || (const void *)outMinIdx == (const void *)outMaxIdx ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   highest = sp->highest;
+   highestIdx = sp->highestIdx;
+   i = sp->i;
+   lowest = sp->lowest;
+   lowestIdx = sp->lowestIdx;
+   x_inReal = sp->x_inReal;
+   pkSlot0 = sp->today & sp->xMask;
+   pkVal0 = inReal;
+   tmpHigh = ((sp->today & sp->xMask) != pkSlot0) ? x_inReal[sp->today & sp->xMask] : pkVal0;
+   tmpLow = tmpHigh;
+   if( highestIdx < sp->trailingIdx )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_MINMAXINDEX_StepImpl( stream, inReal[i], &outMinIdx[i], &outMaxIdx[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      highestIdx = sp->trailingIdx;
+      highest = ((highestIdx & sp->xMask) != pkSlot0) ? x_inReal[highestIdx & sp->xMask] : pkVal0;
+      i = highestIdx;
+      TA_UNROLL(4)
+      while( ++i <= sp->today )
+      {
+         tmpHigh = ((i & sp->xMask) != pkSlot0) ? x_inReal[i & sp->xMask] : pkVal0;
+         if( tmpHigh >= highest )
+         {
+            highestIdx = i;
+            highest = tmpHigh;
+         }
+      }
+   } else if( tmpHigh >= highest )
+   {
+      highestIdx = sp->today;
+      highest = tmpHigh;
    }
+   if( lowestIdx < sp->trailingIdx )
+   {
+      lowestIdx = sp->trailingIdx;
+      lowest = ((lowestIdx & sp->xMask) != pkSlot0) ? x_inReal[lowestIdx & sp->xMask] : pkVal0;
+      i = lowestIdx;
+      TA_UNROLL(4)
+      while( ++i <= sp->today )
+      {
+         tmpLow = ((i & sp->xMask) != pkSlot0) ? x_inReal[i & sp->xMask] : pkVal0;
+         if( tmpLow <= lowest )
+         {
+            lowestIdx = i;
+            lowest = tmpLow;
+         }
+      }
+   } else if( tmpLow <= lowest )
+   {
+      lowestIdx = sp->today;
+      lowest = tmpLow;
+   }
+   *outMaxIdx= highestIdx;
+   *outMinIdx= lowestIdx;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_MINMAXINDEX_Close( TA_MINMAXINDEX_Stream *stream )
 {
    TA_MINMAXINDEX_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MINMAXINDEX_Value( const TA_MINMAXINDEX_Stream *stream, int *outMinIdx, int *outMaxIdx )
+{
+   if( !stream || !outMinIdx || !outMaxIdx ) return TA_BAD_PARAM;
+   *outMinIdx = stream->cur_outMinIdx;
+   *outMaxIdx = stream->cur_outMaxIdx;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MINMAXINDEX_OutRange( const TA_MINMAXINDEX_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MINMAXINDEX_Advance( TA_MINMAXINDEX_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MINMAXINDEX_Clone( const TA_MINMAXINDEX_Stream *stream, TA_MINMAXINDEX_Stream **clone )
+{
+   struct TA_MINMAXINDEX_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_MINMAXINDEX_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->x_inReal = NULL;
+   if( stream->x_inReal )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inReal ) { TA_MINMAXINDEX_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inReal, stream->x_inReal, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

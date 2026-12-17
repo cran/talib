@@ -46,18 +46,23 @@ extern const TA_FuncDef TA_DEF_ACOS;
 extern const TA_FuncDef TA_DEF_AD;
 extern const TA_FuncDef TA_DEF_ADD;
 extern const TA_FuncDef TA_DEF_ADOSC;
+extern const TA_FuncDef TA_DEF_ADR;
 extern const TA_FuncDef TA_DEF_ADX;
 extern const TA_FuncDef TA_DEF_ADXR;
+extern const TA_FuncDef TA_DEF_ALLIGATOR;
+extern const TA_FuncDef TA_DEF_ALMA;
 extern const TA_FuncDef TA_DEF_AO;
 extern const TA_FuncDef TA_DEF_APO;
 extern const TA_FuncDef TA_DEF_AROON;
 extern const TA_FuncDef TA_DEF_AROONOSC;
+extern const TA_FuncDef TA_DEF_ASI;
 extern const TA_FuncDef TA_DEF_ASIN;
 extern const TA_FuncDef TA_DEF_ATAN;
 extern const TA_FuncDef TA_DEF_ATR;
 extern const TA_FuncDef TA_DEF_AVGDEV;
 extern const TA_FuncDef TA_DEF_AVGPRICE;
 extern const TA_FuncDef TA_DEF_BBANDS;
+extern const TA_FuncDef TA_DEF_BBW;
 extern const TA_FuncDef TA_DEF_BETA;
 extern const TA_FuncDef TA_DEF_BOP;
 extern const TA_FuncDef TA_DEF_CCI;
@@ -122,20 +127,43 @@ extern const TA_FuncDef TA_DEF_CDLTRISTAR;
 extern const TA_FuncDef TA_DEF_CDLUNIQUE3RIVER;
 extern const TA_FuncDef TA_DEF_CDLUPSIDEGAP2CROWS;
 extern const TA_FuncDef TA_DEF_CDLXSIDEGAP3METHODS;
+extern const TA_FuncDef TA_DEF_CE;
 extern const TA_FuncDef TA_DEF_CEIL;
+extern const TA_FuncDef TA_DEF_CG;
+extern const TA_FuncDef TA_DEF_CHOP;
+extern const TA_FuncDef TA_DEF_CHOPTR;
+extern const TA_FuncDef TA_DEF_CKSP;
 extern const TA_FuncDef TA_DEF_CMF;
 extern const TA_FuncDef TA_DEF_CMO;
 extern const TA_FuncDef TA_DEF_CMOU;
+extern const TA_FuncDef TA_DEF_COPPOCK;
 extern const TA_FuncDef TA_DEF_CORREL;
 extern const TA_FuncDef TA_DEF_COS;
 extern const TA_FuncDef TA_DEF_COSH;
+extern const TA_FuncDef TA_DEF_CPR;
+extern const TA_FuncDef TA_DEF_CRSI;
+extern const TA_FuncDef TA_DEF_CTI;
+extern const TA_FuncDef TA_DEF_CUMSUM;
+extern const TA_FuncDef TA_DEF_CVI;
 extern const TA_FuncDef TA_DEF_DEMA;
 extern const TA_FuncDef TA_DEF_DIV;
+extern const TA_FuncDef TA_DEF_DONCHIAN;
+extern const TA_FuncDef TA_DEF_DOSC;
+extern const TA_FuncDef TA_DEF_DPO;
 extern const TA_FuncDef TA_DEF_DX;
 extern const TA_FuncDef TA_DEF_EFI;
 extern const TA_FuncDef TA_DEF_EMA;
+extern const TA_FuncDef TA_DEF_EMV;
+extern const TA_FuncDef TA_DEF_ER;
+extern const TA_FuncDef TA_DEF_ERI;
 extern const TA_FuncDef TA_DEF_EXP;
+extern const TA_FuncDef TA_DEF_FISHER;
 extern const TA_FuncDef TA_DEF_FLOOR;
+extern const TA_FuncDef TA_DEF_FOSC;
+extern const TA_FuncDef TA_DEF_FRACTAL;
+extern const TA_FuncDef TA_DEF_FRAMA;
+extern const TA_FuncDef TA_DEF_GATOR;
+extern const TA_FuncDef TA_DEF_HA;
 extern const TA_FuncDef TA_DEF_HMA;
 extern const TA_FuncDef TA_DEF_HT_DCPERIOD;
 extern const TA_FuncDef TA_DEF_HT_DCPHASE;
@@ -143,8 +171,16 @@ extern const TA_FuncDef TA_DEF_HT_PHASOR;
 extern const TA_FuncDef TA_DEF_HT_SINE;
 extern const TA_FuncDef TA_DEF_HT_TRENDLINE;
 extern const TA_FuncDef TA_DEF_HT_TRENDMODE;
+extern const TA_FuncDef TA_DEF_IBS;
+extern const TA_FuncDef TA_DEF_ICHIMOKU;
 extern const TA_FuncDef TA_DEF_IMI;
 extern const TA_FuncDef TA_DEF_KAMA;
+extern const TA_FuncDef TA_DEF_KC;
+extern const TA_FuncDef TA_DEF_KDJ;
+extern const TA_FuncDef TA_DEF_KST;
+extern const TA_FuncDef TA_DEF_KSTEXT;
+extern const TA_FuncDef TA_DEF_KURTOSIS;
+extern const TA_FuncDef TA_DEF_KVO;
 extern const TA_FuncDef TA_DEF_LINEARREG;
 extern const TA_FuncDef TA_DEF_LINEARREG_ANGLE;
 extern const TA_FuncDef TA_DEF_LINEARREG_INTERCEPT;
@@ -155,11 +191,16 @@ extern const TA_FuncDef TA_DEF_MA;
 extern const TA_FuncDef TA_DEF_MACD;
 extern const TA_FuncDef TA_DEF_MACDEXT;
 extern const TA_FuncDef TA_DEF_MACDFIX;
+extern const TA_FuncDef TA_DEF_MACDV;
+extern const TA_FuncDef TA_DEF_MAENV;
 extern const TA_FuncDef TA_DEF_MAMA;
 extern const TA_FuncDef TA_DEF_MARKETFI;
+extern const TA_FuncDef TA_DEF_MASSI;
 extern const TA_FuncDef TA_DEF_MAVP;
 extern const TA_FuncDef TA_DEF_MAX;
 extern const TA_FuncDef TA_DEF_MAXINDEX;
+extern const TA_FuncDef TA_DEF_MCGD;
+extern const TA_FuncDef TA_DEF_MEDIAN;
 extern const TA_FuncDef TA_DEF_MEDPRICE;
 extern const TA_FuncDef TA_DEF_MFI;
 extern const TA_FuncDef TA_DEF_MIDPOINT;
@@ -175,30 +216,54 @@ extern const TA_FuncDef TA_DEF_MULT;
 extern const TA_FuncDef TA_DEF_NATR;
 extern const TA_FuncDef TA_DEF_NVI;
 extern const TA_FuncDef TA_DEF_OBV;
+extern const TA_FuncDef TA_DEF_PERCENTB;
+extern const TA_FuncDef TA_DEF_PERCENTILE;
+extern const TA_FuncDef TA_DEF_PERCENTRANK;
 extern const TA_FuncDef TA_DEF_PLUS_DI;
 extern const TA_FuncDef TA_DEF_PLUS_DM;
 extern const TA_FuncDef TA_DEF_PPO;
+extern const TA_FuncDef TA_DEF_PSO;
+extern const TA_FuncDef TA_DEF_PSY;
 extern const TA_FuncDef TA_DEF_PVI;
 extern const TA_FuncDef TA_DEF_PVO;
+extern const TA_FuncDef TA_DEF_PVT;
 extern const TA_FuncDef TA_DEF_QSTICK;
+extern const TA_FuncDef TA_DEF_RMA;
 extern const TA_FuncDef TA_DEF_ROC;
 extern const TA_FuncDef TA_DEF_ROCP;
 extern const TA_FuncDef TA_DEF_ROCR;
 extern const TA_FuncDef TA_DEF_ROCR100;
+extern const TA_FuncDef TA_DEF_ROGERSSATCHELL;
 extern const TA_FuncDef TA_DEF_RSI;
+extern const TA_FuncDef TA_DEF_RVI;
+extern const TA_FuncDef TA_DEF_RVIR;
+extern const TA_FuncDef TA_DEF_RVOL;
 extern const TA_FuncDef TA_DEF_SAR;
 extern const TA_FuncDef TA_DEF_SAREXT;
+extern const TA_FuncDef TA_DEF_SHARPE;
+extern const TA_FuncDef TA_DEF_SI;
 extern const TA_FuncDef TA_DEF_SIN;
 extern const TA_FuncDef TA_DEF_SINH;
+extern const TA_FuncDef TA_DEF_SKEW;
 extern const TA_FuncDef TA_DEF_SMA;
 extern const TA_FuncDef TA_DEF_SMI;
+extern const TA_FuncDef TA_DEF_SORTINO;
 extern const TA_FuncDef TA_DEF_SQRT;
+extern const TA_FuncDef TA_DEF_SQZMOM;
+extern const TA_FuncDef TA_DEF_SSF;
+extern const TA_FuncDef TA_DEF_STC;
 extern const TA_FuncDef TA_DEF_STDDEV;
 extern const TA_FuncDef TA_DEF_STOCH;
 extern const TA_FuncDef TA_DEF_STOCHF;
 extern const TA_FuncDef TA_DEF_STOCHRSI;
 extern const TA_FuncDef TA_DEF_SUB;
 extern const TA_FuncDef TA_DEF_SUM;
+extern const TA_FuncDef TA_DEF_SUPERTREND;
+extern const TA_FuncDef TA_DEF_SWAK_2PHP;
+extern const TA_FuncDef TA_DEF_SWAK_BP;
+extern const TA_FuncDef TA_DEF_SWAK_BUTTER;
+extern const TA_FuncDef TA_DEF_SWAK_GAUSS;
+extern const TA_FuncDef TA_DEF_SWAK_HP;
 extern const TA_FuncDef TA_DEF_T3;
 extern const TA_FuncDef TA_DEF_TAN;
 extern const TA_FuncDef TA_DEF_TANH;
@@ -207,18 +272,28 @@ extern const TA_FuncDef TA_DEF_TRANGE;
 extern const TA_FuncDef TA_DEF_TRIMA;
 extern const TA_FuncDef TA_DEF_TRIX;
 extern const TA_FuncDef TA_DEF_TSF;
+extern const TA_FuncDef TA_DEF_TSI;
 extern const TA_FuncDef TA_DEF_TYPPRICE;
+extern const TA_FuncDef TA_DEF_ULCER;
+extern const TA_FuncDef TA_DEF_ULCER_ROLL;
 extern const TA_FuncDef TA_DEF_ULTOSC;
 extern const TA_FuncDef TA_DEF_VAR;
+extern const TA_FuncDef TA_DEF_VHF;
+extern const TA_FuncDef TA_DEF_VIDYA;
+extern const TA_FuncDef TA_DEF_VORTEX;
 extern const TA_FuncDef TA_DEF_VWAP;
 extern const TA_FuncDef TA_DEF_VWMA;
 extern const TA_FuncDef TA_DEF_WAD;
+extern const TA_FuncDef TA_DEF_WAVETREND;
 extern const TA_FuncDef TA_DEF_WCLPRICE;
 extern const TA_FuncDef TA_DEF_WILLR;
 extern const TA_FuncDef TA_DEF_WMA;
+extern const TA_FuncDef TA_DEF_ZIGZAG;
+extern const TA_FuncDef TA_DEF_ZLEMA;
 
 const TA_FuncDef *TA_PerGroupFunc_0[] = {
 &TA_DEF_ADD,
+&TA_DEF_CUMSUM,
 &TA_DEF_DIV,
 &TA_DEF_MAX,
 &TA_DEF_MAXINDEX,
@@ -253,32 +328,61 @@ NULL };
 
 const TA_FuncDef *TA_PerGroupFunc_2[] = {
 &TA_DEF_ACCBANDS,
+&TA_DEF_ALLIGATOR,
+&TA_DEF_ALMA,
 &TA_DEF_BBANDS,
+&TA_DEF_CE,
+&TA_DEF_CKSP,
+&TA_DEF_CPR,
 &TA_DEF_DEMA,
+&TA_DEF_DONCHIAN,
 &TA_DEF_EMA,
+&TA_DEF_FRAMA,
 &TA_DEF_HMA,
 &TA_DEF_HT_TRENDLINE,
+&TA_DEF_ICHIMOKU,
 &TA_DEF_KAMA,
+&TA_DEF_KC,
 &TA_DEF_MA,
+&TA_DEF_MAENV,
 &TA_DEF_MAMA,
 &TA_DEF_MAVP,
+&TA_DEF_MCGD,
 &TA_DEF_MIDPOINT,
 &TA_DEF_MIDPRICE,
+&TA_DEF_RMA,
 &TA_DEF_SAR,
 &TA_DEF_SAREXT,
 &TA_DEF_SMA,
+&TA_DEF_SSF,
+&TA_DEF_SUPERTREND,
+&TA_DEF_SWAK_BUTTER,
+&TA_DEF_SWAK_GAUSS,
 &TA_DEF_T3,
 &TA_DEF_TEMA,
 &TA_DEF_TRIMA,
+&TA_DEF_VIDYA,
 &TA_DEF_VWMA,
 &TA_DEF_WMA,
+&TA_DEF_ZIGZAG,
+&TA_DEF_ZLEMA,
 NULL };
 #define SIZE_GROUP_2 ((sizeof(TA_PerGroupFunc_2)/sizeof(const TA_FuncDef *))-1)
 
 const TA_FuncDef *TA_PerGroupFunc_3[] = {
+&TA_DEF_ADR,
 &TA_DEF_ATR,
+&TA_DEF_BBW,
+&TA_DEF_CVI,
+&TA_DEF_MASSI,
 &TA_DEF_NATR,
+&TA_DEF_PERCENTB,
+&TA_DEF_ROGERSSATCHELL,
+&TA_DEF_RVI,
+&TA_DEF_RVIR,
 &TA_DEF_TRANGE,
+&TA_DEF_ULCER,
+&TA_DEF_ULCER_ROLL,
 NULL };
 #define SIZE_GROUP_3 ((sizeof(TA_PerGroupFunc_3)/sizeof(const TA_FuncDef *))-1)
 
@@ -290,15 +394,35 @@ const TA_FuncDef *TA_PerGroupFunc_4[] = {
 &TA_DEF_APO,
 &TA_DEF_AROON,
 &TA_DEF_AROONOSC,
+&TA_DEF_ASI,
 &TA_DEF_BOP,
 &TA_DEF_CCI,
+&TA_DEF_CG,
+&TA_DEF_CHOP,
+&TA_DEF_CHOPTR,
 &TA_DEF_CMO,
 &TA_DEF_CMOU,
+&TA_DEF_COPPOCK,
+&TA_DEF_CRSI,
+&TA_DEF_CTI,
+&TA_DEF_DOSC,
+&TA_DEF_DPO,
 &TA_DEF_DX,
+&TA_DEF_ER,
+&TA_DEF_ERI,
+&TA_DEF_FISHER,
+&TA_DEF_FOSC,
+&TA_DEF_FRACTAL,
+&TA_DEF_GATOR,
+&TA_DEF_IBS,
 &TA_DEF_IMI,
+&TA_DEF_KDJ,
+&TA_DEF_KST,
+&TA_DEF_KSTEXT,
 &TA_DEF_MACD,
 &TA_DEF_MACDEXT,
 &TA_DEF_MACDFIX,
+&TA_DEF_MACDV,
 &TA_DEF_MFI,
 &TA_DEF_MINUS_DI,
 &TA_DEF_MINUS_DM,
@@ -306,19 +430,28 @@ const TA_FuncDef *TA_PerGroupFunc_4[] = {
 &TA_DEF_PLUS_DI,
 &TA_DEF_PLUS_DM,
 &TA_DEF_PPO,
+&TA_DEF_PSO,
+&TA_DEF_PSY,
 &TA_DEF_QSTICK,
 &TA_DEF_ROC,
 &TA_DEF_ROCP,
 &TA_DEF_ROCR,
 &TA_DEF_ROCR100,
 &TA_DEF_RSI,
+&TA_DEF_SI,
 &TA_DEF_SMI,
+&TA_DEF_SQZMOM,
+&TA_DEF_STC,
 &TA_DEF_STOCH,
 &TA_DEF_STOCHF,
 &TA_DEF_STOCHRSI,
 &TA_DEF_TRIX,
+&TA_DEF_TSI,
 &TA_DEF_ULTOSC,
+&TA_DEF_VHF,
+&TA_DEF_VORTEX,
 &TA_DEF_WAD,
+&TA_DEF_WAVETREND,
 &TA_DEF_WILLR,
 NULL };
 #define SIZE_GROUP_4 ((sizeof(TA_PerGroupFunc_4)/sizeof(const TA_FuncDef *))-1)
@@ -329,6 +462,9 @@ const TA_FuncDef *TA_PerGroupFunc_5[] = {
 &TA_DEF_HT_PHASOR,
 &TA_DEF_HT_SINE,
 &TA_DEF_HT_TRENDMODE,
+&TA_DEF_SWAK_2PHP,
+&TA_DEF_SWAK_BP,
+&TA_DEF_SWAK_HP,
 NULL };
 #define SIZE_GROUP_5 ((sizeof(TA_PerGroupFunc_5)/sizeof(const TA_FuncDef *))-1)
 
@@ -337,11 +473,15 @@ const TA_FuncDef *TA_PerGroupFunc_6[] = {
 &TA_DEF_ADOSC,
 &TA_DEF_CMF,
 &TA_DEF_EFI,
+&TA_DEF_EMV,
+&TA_DEF_KVO,
 &TA_DEF_MARKETFI,
 &TA_DEF_NVI,
 &TA_DEF_OBV,
 &TA_DEF_PVI,
 &TA_DEF_PVO,
+&TA_DEF_PVT,
+&TA_DEF_RVOL,
 &TA_DEF_VWAP,
 NULL };
 #define SIZE_GROUP_6 ((sizeof(TA_PerGroupFunc_6)/sizeof(const TA_FuncDef *))-1)
@@ -414,10 +554,17 @@ NULL };
 const TA_FuncDef *TA_PerGroupFunc_8[] = {
 &TA_DEF_BETA,
 &TA_DEF_CORREL,
+&TA_DEF_KURTOSIS,
 &TA_DEF_LINEARREG,
 &TA_DEF_LINEARREG_ANGLE,
 &TA_DEF_LINEARREG_INTERCEPT,
 &TA_DEF_LINEARREG_SLOPE,
+&TA_DEF_MEDIAN,
+&TA_DEF_PERCENTILE,
+&TA_DEF_PERCENTRANK,
+&TA_DEF_SHARPE,
+&TA_DEF_SKEW,
+&TA_DEF_SORTINO,
 &TA_DEF_STDDEV,
 &TA_DEF_TSF,
 &TA_DEF_VAR,
@@ -427,6 +574,7 @@ NULL };
 const TA_FuncDef *TA_PerGroupFunc_9[] = {
 &TA_DEF_AVGDEV,
 &TA_DEF_AVGPRICE,
+&TA_DEF_HA,
 &TA_DEF_MEDPRICE,
 &TA_DEF_TYPPRICE,
 &TA_DEF_WCLPRICE,

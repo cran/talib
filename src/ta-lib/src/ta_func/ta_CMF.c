@@ -54,6 +54,9 @@
  *  MMDDYY BY     Description
  *  -------------------------------------------------------------------
  *  072126 MF,CC  First version (issue #134).
+ *  092526 MF,CC  #446 exact zero sums on a dead volume window.
+ *  092626 MF,CC  #446 branch-free zero run.
+ *  102326 MF,CC  #554 rare reset, zero run as a mask.
  */
 
 TA_LIB_API int TA_CMF_Lookback( int optInTimePeriod )
@@ -63,6 +66,15 @@ TA_LIB_API int TA_CMF_Lookback( int optInTimePeriod )
    else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
       return -1;
    return optInTimePeriod - 1;
+}
+
+TA_LIB_API int TA_CMF_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_CMF_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_CMF( int    startIdx,
@@ -87,6 +99,8 @@ TA_LIB_API TA_RetCode TA_CMF( int    startIdx,
    int outIdx;
    int i;
    int today;
+   int nullRun;
+   int liveVol;
    double local_mfv_flow[50];
    double *mfv_flow = &local_mfv_flow[0];
    double local_mfv_volume[50];
@@ -94,9 +108,9 @@ TA_LIB_API TA_RetCode TA_CMF( int    startIdx,
    int mfv_Idx;
    int maxIdx_mfv;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -172,6 +186,14 @@ TA_LIB_API TA_RetCode TA_CMF( int    startIdx,
    today = startIdx - lookbackTotal;
    sumMFV = 0.0;
    sumVol = 0.0;
+   /* Consecutive zero-volume bars. Once they fill a window both sums are
+    * exactly zero, where add-then-subtract would leave the rounding residue of
+    * the bars that departed, of either sign. The run advances through a mask:
+    * as a select or a product gcc compiles it to a branch that mispredicts on
+    * scattered zero volumes. The test is fabs(v) <= 0.0 rather than == 0.0:
+    * the same result, NaN included, from one flag instead of two.
+    */
+   nullRun = 0;
    for( i = optInTimePeriod; i > 0; i -= 1 )
    {
       high = inHigh[today];
@@ -189,6 +211,8 @@ TA_LIB_API TA_RetCode TA_CMF( int    startIdx,
       mfv_volume[mfv_Idx] = inVolume[today];
       sumMFV += mfv;
       sumVol += inVolume[today];
+      liveVol = (fabs(inVolume[today]) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (liveVol - 1);
       today += 1;
       mfv_Idx++;
       if( mfv_Idx > maxIdx_mfv ) mfv_Idx = 0;
@@ -226,8 +250,16 @@ TA_LIB_API TA_RetCode TA_CMF( int    startIdx,
       mfv_volume[mfv_Idx] = inVolume[today];
       sumMFV += mfv;
       sumVol += inVolume[today];
+      liveVol = (fabs(inVolume[today]) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (liveVol - 1);
       today += 1;
-      if( sumVol > 0.0 )
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
+      {
+         nullRun = optInTimePeriod;
+         sumMFV = 0.0;
+         sumVol = 0.0;
+         outReal[outIdx++] = 0.0;
+      } else if( sumVol > 0.0 )
       {
          outReal[outIdx++] = sumMFV / sumVol;
       } else 
@@ -266,6 +298,8 @@ TA_RetCode TA_S_CMF( int    startIdx,
    int outIdx;
    int i;
    int today;
+   int nullRun;
+   int liveVol;
    double local_mfv_flow[50];
    double *mfv_flow = &local_mfv_flow[0];
    double local_mfv_volume[50];
@@ -273,9 +307,9 @@ TA_RetCode TA_S_CMF( int    startIdx,
    int mfv_Idx;
    int maxIdx_mfv;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -332,6 +366,7 @@ TA_RetCode TA_S_CMF( int    startIdx,
    today = startIdx - lookbackTotal;
    sumMFV = 0.0;
    sumVol = 0.0;
+   nullRun = 0;
    for( i = optInTimePeriod; i > 0; i -= 1 )
    {
       high = (double)inHigh[today];
@@ -349,6 +384,8 @@ TA_RetCode TA_S_CMF( int    startIdx,
       mfv_volume[mfv_Idx] = (double)inVolume[today];
       sumMFV += mfv;
       sumVol += (double)inVolume[today];
+      liveVol = (fabs((double)inVolume[today]) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (liveVol - 1);
       today += 1;
       mfv_Idx++;
       if( mfv_Idx > maxIdx_mfv ) mfv_Idx = 0;
@@ -379,8 +416,16 @@ TA_RetCode TA_S_CMF( int    startIdx,
       mfv_volume[mfv_Idx] = (double)inVolume[today];
       sumMFV += mfv;
       sumVol += (double)inVolume[today];
+      liveVol = (fabs((double)inVolume[today]) <= 0.0) ? 0 : 1;
+      nullRun = (nullRun + 1) & (liveVol - 1);
       today += 1;
-      if( sumVol > 0.0 )
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
+      {
+         nullRun = optInTimePeriod;
+         sumMFV = 0.0;
+         sumVol = 0.0;
+         outReal[outIdx++] = 0.0;
+      } else if( sumVol > 0.0 )
       {
          outReal[outIdx++] = sumMFV / sumVol;
       } else 
@@ -400,20 +445,20 @@ TA_RetCode TA_S_CMF( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_CMF_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_CMF_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_CMF_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double sumMFV;
    double sumVol;
+   int nullRun;
    int mfv_Idx;
    int maxIdx_mfv;
    int cbSize_mfv;
    double *cb_mfv_flow;
-   double *cbMirror_mfv_flow;
    double *cb_mfv_volume;
-   double *cbMirror_mfv_volume;
 };
 
 /* Private function, not in public API. */
@@ -421,9 +466,7 @@ static void TA_CMF_ReleaseImpl( struct TA_CMF_Stream *sp )
 {
    if( !sp ) return;
    if( sp->cb_mfv_flow ) TA_Free( sp->cb_mfv_flow );
-   if( sp->cbMirror_mfv_flow ) TA_Free( sp->cbMirror_mfv_flow );
    if( sp->cb_mfv_volume ) TA_Free( sp->cb_mfv_volume );
-   if( sp->cbMirror_mfv_volume ) TA_Free( sp->cbMirror_mfv_volume );
    TA_Free( sp );
 }
 
@@ -435,9 +478,12 @@ static void TA_CMF_StepImpl( struct TA_CMF_Stream *sp, double inHigh, double inL
    double close;
    double tmp;
    double mfv;
-   double sumMFV = sp->sumMFV;
-   double sumVol = sp->sumVol;
+   int liveVol;
+   double sumMFV;
+   double sumVol;
 
+   sumMFV = sp->sumMFV;
+   sumVol = sp->sumVol;
    sumMFV -= sp->cb_mfv_flow[sp->mfv_Idx];
    sumVol -= sp->cb_mfv_volume[sp->mfv_Idx];
    high = inHigh;
@@ -455,7 +501,15 @@ static void TA_CMF_StepImpl( struct TA_CMF_Stream *sp, double inHigh, double inL
    sp->cb_mfv_volume[sp->mfv_Idx] = inVolume;
    sumMFV += mfv;
    sumVol += inVolume;
-   if( sumVol > 0.0 )
+   liveVol = (fabs(inVolume) <= 0.0) ? 0 : 1;
+   sp->nullRun = (sp->nullRun + 1) & (liveVol - 1);
+   if( TA_UNLIKELY(sp->nullRun >= sp->optInTimePeriod) )
+   {
+      sp->nullRun = sp->optInTimePeriod;
+      sumMFV = 0.0;
+      sumVol = 0.0;
+      *outReal= 0.0;
+   } else if( sumVol > 0.0 )
    {
       *outReal= sumMFV / sumVol;
    } else 
@@ -467,11 +521,12 @@ static void TA_CMF_StepImpl( struct TA_CMF_Stream *sp, double inHigh, double inL
    {
       sp->mfv_Idx = 0;
    }
+   sp->cur_outReal = *outReal;
    sp->sumMFV = sumMFV;
    sp->sumVol = sumVol;
 }
 
-static TA_RetCode TA_CMF_OpenImpl( struct TA_CMF_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_CMF_OpenBody( struct TA_CMF_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_CMF_Stream *sp;
    double local_mfv_flow[50];
@@ -481,29 +536,8 @@ static TA_RetCode TA_CMF_OpenImpl( struct TA_CMF_Stream **stream, const double i
    int mfv_Idx;
    int maxIdx_mfv;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 20;
-   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       double sumMFV = 0.0;
@@ -517,6 +551,8 @@ static TA_RetCode TA_CMF_OpenImpl( struct TA_CMF_Stream **stream, const double i
       int outIdx;
       int i;
       int today;
+      int nullRun = 0;
+      int liveVol;
       /* Both the per-bar money flow volume and the volume that produced it are
        * carried in the circular buffer. Keeping the volume here rather than
        * re-reading inVolume[] at the trailing index is what makes outReal safe to
@@ -573,6 +609,14 @@ static TA_RetCode TA_CMF_OpenImpl( struct TA_CMF_Stream **stream, const double i
       today = startIdx - lookbackTotal;
       sumMFV = 0.0;
       sumVol = 0.0;
+      /* Consecutive zero-volume bars. Once they fill a window both sums are
+       * exactly zero, where add-then-subtract would leave the rounding residue of
+       * the bars that departed, of either sign. The run advances through a mask:
+       * as a select or a product gcc compiles it to a branch that mispredicts on
+       * scattered zero volumes. The test is fabs(v) <= 0.0 rather than == 0.0:
+       * the same result, NaN included, from one flag instead of two.
+       */
+      nullRun = 0;
       for( i = optInTimePeriod; i > 0; i -= 1 )
       {
          high = inHigh[today];
@@ -590,6 +634,8 @@ static TA_RetCode TA_CMF_OpenImpl( struct TA_CMF_Stream **stream, const double i
          mfv_volume[mfv_Idx] = inVolume[today];
          sumMFV += mfv;
          sumVol += inVolume[today];
+         liveVol = (fabs(inVolume[today]) <= 0.0) ? 0 : 1;
+         nullRun = (nullRun + 1) & (liveVol - 1);
          today += 1;
          mfv_Idx++;
          if( mfv_Idx > maxIdx_mfv ) mfv_Idx = 0;
@@ -627,8 +673,16 @@ static TA_RetCode TA_CMF_OpenImpl( struct TA_CMF_Stream **stream, const double i
          mfv_volume[mfv_Idx] = inVolume[today];
          sumMFV += mfv;
          sumVol += inVolume[today];
+         liveVol = (fabs(inVolume[today]) <= 0.0) ? 0 : 1;
+         nullRun = (nullRun + 1) & (liveVol - 1);
          today += 1;
-         if( sumVol > 0.0 )
+         if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
+         {
+            nullRun = optInTimePeriod;
+            sumMFV = 0.0;
+            sumVol = 0.0;
+            outReal[outIdx++ * outStride] = 0.0;
+         } else if( sumVol > 0.0 )
          {
             outReal[outIdx++ * outStride] = sumMFV / sumVol;
          } else 
@@ -643,31 +697,65 @@ static TA_RetCode TA_CMF_OpenImpl( struct TA_CMF_Stream **stream, const double i
 
       /* Capture the live batch state into the handle. */
       sp = (struct TA_CMF_Stream *)TA_Malloc( sizeof(*sp) );
-      if( !sp ) { if( mfv_flow != &local_mfv_flow[0] ) TA_Free( mfv_flow ); if( mfv_volume != &local_mfv_volume[0] ) TA_Free( mfv_volume ); return TA_ALLOC_ERR; }
+      if( !sp ) { if( mfv_flow != &local_mfv_flow[0] ) { TA_Free( mfv_flow ); } if( mfv_volume != &local_mfv_volume[0] ) { TA_Free( mfv_volume ); } return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
       sp->optInTimePeriod = optInTimePeriod;
       sp->sumMFV = sumMFV;
       sp->sumVol = sumVol;
+      sp->nullRun = nullRun;
       sp->mfv_Idx = mfv_Idx;
       sp->maxIdx_mfv = maxIdx_mfv;
       sp->cbSize_mfv = maxIdx_mfv + 1;
-      if( sp->cbSize_mfv < 1 || sp->cbSize_mfv > historyLen + 1 ) { if( mfv_flow != &local_mfv_flow[0] ) TA_Free( mfv_flow ); if( mfv_volume != &local_mfv_volume[0] ) TA_Free( mfv_volume ); TA_CMF_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(315); }
+      if( sp->cbSize_mfv < 1 || sp->cbSize_mfv > historyLen + 1 ) { if( mfv_flow != &local_mfv_flow[0] ) { TA_Free( mfv_flow ); } if( mfv_volume != &local_mfv_volume[0] ) { TA_Free( mfv_volume ); } TA_CMF_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(315); }
       sp->cb_mfv_flow = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_mfv );
-      if( !sp->cb_mfv_flow ) { if( mfv_flow != &local_mfv_flow[0] ) TA_Free( mfv_flow ); if( mfv_volume != &local_mfv_volume[0] ) TA_Free( mfv_volume ); TA_CMF_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->cbMirror_mfv_flow = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_mfv );
-      if( !sp->cbMirror_mfv_flow ) { if( mfv_flow != &local_mfv_flow[0] ) TA_Free( mfv_flow ); if( mfv_volume != &local_mfv_volume[0] ) TA_Free( mfv_volume ); TA_CMF_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+      if( !sp->cb_mfv_flow ) { if( mfv_flow != &local_mfv_flow[0] ) { TA_Free( mfv_flow ); } if( mfv_volume != &local_mfv_volume[0] ) { TA_Free( mfv_volume ); } TA_CMF_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->cb_mfv_flow, mfv_flow, sizeof(double) * (size_t)sp->cbSize_mfv );
       sp->cb_mfv_volume = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_mfv );
-      if( !sp->cb_mfv_volume ) { if( mfv_flow != &local_mfv_flow[0] ) TA_Free( mfv_flow ); if( mfv_volume != &local_mfv_volume[0] ) TA_Free( mfv_volume ); TA_CMF_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->cbMirror_mfv_volume = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_mfv );
-      if( !sp->cbMirror_mfv_volume ) { if( mfv_flow != &local_mfv_flow[0] ) TA_Free( mfv_flow ); if( mfv_volume != &local_mfv_volume[0] ) TA_Free( mfv_volume ); TA_CMF_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+      if( !sp->cb_mfv_volume ) { if( mfv_flow != &local_mfv_flow[0] ) { TA_Free( mfv_flow ); } if( mfv_volume != &local_mfv_volume[0] ) { TA_Free( mfv_volume ); } TA_CMF_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->cb_mfv_volume, mfv_volume, sizeof(double) * (size_t)sp->cbSize_mfv );
-      if( mfv_flow != &local_mfv_flow[0] ) TA_Free( mfv_flow ); if( mfv_volume != &local_mfv_volume[0] ) TA_Free( mfv_volume ); 
+      if( mfv_flow != &local_mfv_flow[0] ) { TA_Free( mfv_flow ); } if( mfv_volume != &local_mfv_volume[0] ) { TA_Free( mfv_volume ); } 
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CMF_OpenFillFrame( struct TA_CMF_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_CMF_OpenBody( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CMF_OpenSinkFrame( struct TA_CMF_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_CMF_OpenBody( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_CMF_OpenImpl( struct TA_CMF_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 20;
+   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_CMF_OpenFillFrame( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_CMF_OpenSinkFrame( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -689,8 +777,7 @@ TA_LIB_API TA_RetCode TA_CMF_Open( TA_CMF_Stream **stream, const double inHigh[]
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
    return TA_CMF_OpenInternal( stream, inHigh, inLow, inClose, inVolume, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -699,8 +786,7 @@ TA_LIB_API TA_RetCode TA_CMF_OpenAndFill( TA_CMF_Stream **stream, const double i
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !inVolume || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inClose || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
    return TA_CMF_OpenAndFillInternal( stream, inHigh, inLow, inClose, inVolume, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -714,40 +800,67 @@ TA_RetCode TA_CMF_OpenAndFillInternal( struct TA_CMF_Stream **stream, const doub
 
 TA_LIB_API TA_RetCode TA_CMF_Update( TA_CMF_Stream *stream, double inHigh, double inLow, double inClose, double inVolume, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
    TA_CMF_StepImpl( stream, inHigh, inLow, inClose, inVolume, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_CMF_Peek( const TA_CMF_Stream *stream, double inHigh, double inLow, double inClose, double inVolume, double *outReal )
 {
-   struct TA_CMF_Stream scratch;
+   const struct TA_CMF_Stream *sp = stream;
+   double high;
+   double low;
+   double close;
+   double tmp;
+   double mfv;
+   int liveVol;
+   int nullRun;
+   double sumMFV;
+   double sumVol;
+   double *cb_mfv_flow;
+   double *cb_mfv_volume;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.cb_mfv_flow = stream->cbMirror_mfv_flow;
-   memcpy( scratch.cb_mfv_flow, stream->cb_mfv_flow, sizeof(double) * (size_t)stream->cbSize_mfv );
-   scratch.cb_mfv_volume = stream->cbMirror_mfv_volume;
-   memcpy( scratch.cb_mfv_volume, stream->cb_mfv_volume, sizeof(double) * (size_t)stream->cbSize_mfv );
-   TA_CMF_StepImpl( &scratch, inHigh, inLow, inClose, inVolume, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_CMF_UpdateAndFill( TA_CMF_Stream *stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inClose || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   nullRun = sp->nullRun;
+   sumMFV = sp->sumMFV;
+   sumVol = sp->sumVol;
+   cb_mfv_flow = sp->cb_mfv_flow;
+   cb_mfv_volume = sp->cb_mfv_volume;
+   sumMFV -= cb_mfv_flow[sp->mfv_Idx];
+   sumVol -= cb_mfv_volume[sp->mfv_Idx];
+   high = inHigh;
+   low = inLow;
+   close = inClose;
+   tmp = high - low;
+   if( tmp > 0.0 )
    {
-      if( !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inClose[i] ) || !TA_IS_FINITE( inVolume[i] ) ) return TA_BAD_PARAM;
-      TA_CMF_StepImpl( stream, inHigh[i], inLow[i], inClose[i], inVolume[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      mfv = (close - low - (high - close)) / tmp * inVolume;
+   } else 
+   {
+      mfv = 0.0;
+   }
+   sumMFV += mfv;
+   sumVol += inVolume;
+   liveVol = (fabs(inVolume) <= 0.0) ? 0 : 1;
+   nullRun = (nullRun + 1) & (liveVol - 1);
+   if( nullRun >= sp->optInTimePeriod )
+   {
+      nullRun = sp->optInTimePeriod;
+      sumMFV = 0.0;
+      sumVol = 0.0;
+      *outReal= 0.0;
+   } else if( sumVol > 0.0 )
+   {
+      *outReal= sumMFV / sumVol;
+   } else 
+   {
+      *outReal= 0.0;
    }
    return TA_SUCCESS;
 }
@@ -755,6 +868,56 @@ TA_LIB_API TA_RetCode TA_CMF_UpdateAndFill( TA_CMF_Stream *stream, const double 
 TA_LIB_API TA_RetCode TA_CMF_Close( TA_CMF_Stream *stream )
 {
    TA_CMF_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CMF_Value( const TA_CMF_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CMF_OutRange( const TA_CMF_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CMF_Advance( TA_CMF_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CMF_Clone( const TA_CMF_Stream *stream, TA_CMF_Stream **clone )
+{
+   struct TA_CMF_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_CMF_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->cb_mfv_flow = NULL;
+   sp->cb_mfv_volume = NULL;
+   if( stream->cb_mfv_flow )
+   { size_t copyN = (size_t)(sp->cbSize_mfv);
+     sp->cb_mfv_flow = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->cb_mfv_flow ) { TA_CMF_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->cb_mfv_flow, stream->cb_mfv_flow, sizeof(double) * copyN ); }
+   if( stream->cb_mfv_volume )
+   { size_t copyN = (size_t)(sp->cbSize_mfv);
+     sp->cb_mfv_volume = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->cb_mfv_volume ) { TA_CMF_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->cb_mfv_volume, stream->cb_mfv_volume, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

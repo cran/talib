@@ -47,21 +47,34 @@
  *  Initial  Name/description
  *  -------------------------------------------------------------------
  *  AC       Angelo Ciceri
+ *  MF       Mario Fortier
+ *  CC       Claude Code (AI assistant)
  *
  *
  * Change history:
  *
- *  MMDDYY BY   Description
+ *  MMDDYY BY     Description
  *  -------------------------------------------------------------------
- *  011505 AC   Creation
+ *  011505 AC     Creation
+ *  100426 MF,CC  Remove the outInteger comment, which misstated the values
+ *  103126 MF,CC  Nest the cheap, selective pre-check conjuncts in an outer if
  */
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("no-split-paths")
+#endif
 
 TA_LIB_API int TA_CDLBREAKAWAY_Lookback( void )
 {
-   int BodyLong_rangeType = TA_Globals->candleSettings[TA_BodyLong].rangeType;
    int BodyLong_avgPeriod = TA_Globals->candleSettings[TA_BodyLong].avgPeriod;
-   double BodyLong_factor = TA_Globals->candleSettings[TA_BodyLong].factor;
    return BodyLong_avgPeriod + 4;
+}
+
+TA_LIB_API int TA_CDLBREAKAWAY_DisplayShift( int outputIdx )
+{
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_CDLBREAKAWAY( int    startIdx,
@@ -83,9 +96,9 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY( int    startIdx,
    int BodyLong_avgPeriod = TA_Globals->candleSettings[TA_BodyLong].avgPeriod;
    double BodyLong_factor = TA_Globals->candleSettings[TA_BodyLong].factor;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inOpen )
@@ -119,6 +132,8 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY( int    startIdx,
       *outNBElement= 0;
       return TA_SUCCESS;
    }
+   if( BodyLong_rangeType == TA_RangeType_RealBody )
+   {
    /* Do the calculation using tight loops. */
    /* Add-up the initial period, except for the last value. */
    BodyLongPeriodTotal = 0;
@@ -126,7 +141,7 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY( int    startIdx,
    i = BodyLongTrailingIdx;
    while( i < startIdx )
    {
-      BodyLongPeriodTotal += TA_CANDLERANGE(BodyLong,i - 4);
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 4);
       i += 1;
    }
    i = startIdx;
@@ -138,20 +153,24 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY( int    startIdx,
     * - fourth candle: black (white) day with lower (higher) high and lower (higher) low than prior candle's
     * - fifth candle: white (black) day that closes inside the gap, erasing the prior 3 days
     * The meaning of "long" is specified with TA_SetCandleSettings
-    * outInteger is positive (1 to 100) when bullish or negative (-1 to -100) when bearish;
-    * the user should consider that breakaway is significant in a trend opposite to the last candle, while this
-    * function does not consider it
     */
    outIdx = 0;
    do
    {
-      if( ((inClose[i - 4] >= inOpen[i - 4]) ? 1 : 0 - 1) == ((inClose[i - 3] >= inOpen[i - 3]) ? 1 : 0 - 1) && /* 1st, 2nd, 4th same color, 5th opposite */
-          ((inClose[i - 3] >= inOpen[i - 3]) ? 1 : 0 - 1) == ((inClose[i - 1] >= inOpen[i - 1]) ? 1 : 0 - 1) &&
-          ((inClose[i - 1] >= inOpen[i - 1]) ? 1 : 0 - 1) == 0 - ((inClose[i] >= inOpen[i]) ? 1 : 0 - 1) &&
-          fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE(BodyLong,BodyLongPeriodTotal,i - 4) && /* 1st long */
-          (((inClose[i - 4] >= inOpen[i - 4]) ? 1 : 0 - 1) == 0 - 1 && ((max(inOpen[i - 3],inClose[i - 3]) < min(inOpen[i - 4],inClose[i - 4])) ? 1 : 0) && inHigh[i - 2] < inHigh[i - 3] && inLow[i - 2] < inLow[i - 3] && inHigh[i - 1] < inHigh[i - 2] && inLow[i - 1] < inLow[i - 2] && inClose[i] > inOpen[i - 3] && inClose[i] < inClose[i - 4] || ((inClose[i - 4] >= inOpen[i - 4]) ? 1 : 0 - 1) == 1 && ((min(inOpen[i - 3],inClose[i - 3]) > max(inOpen[i - 4],inClose[i - 4])) ? 1 : 0) && inHigh[i - 2] > inHigh[i - 3] && inLow[i - 2] > inLow[i - 3] && inHigh[i - 1] > inHigh[i - 2] && inLow[i - 1] > inLow[i - 2] && inClose[i] < inOpen[i - 3] && inClose[i] > inClose[i - 4]) ) /* when 1st is black: 2nd gaps down 3rd has lower high and low than 2nd 4th has lower high and low than 3rd 5th closes inside the gap when 1st is white: 2nd gaps up 3rd has higher high and low than 2nd 4th has higher high and low than 3rd 5th closes inside the gap */
+      if( ((((inClose[i - 4] >= inOpen[i - 4]) == (inClose[i - 3] >= inOpen[i - 3])) + /* 1st, 2nd, 4th same color, 5th opposite */
+          ((inClose[i - 3] >= inOpen[i - 3]) == (inClose[i - 1] >= inOpen[i - 1])) + ((inClose[i - 1] >= inOpen[i - 1]) != (inClose[i] >= inOpen[i]))) == 3) )
       {
-         outInteger[outIdx++] = ((inClose[i] >= inOpen[i]) ? 1 : 0 - 1) * 100;
+         outInteger[outIdx++] = ((((inClose[i] >= inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & /* 1st long */
+             (((!(inClose[i - 4] >= inOpen[i - 4])) & /* when 1st is black: */
+             ((inOpen[i - 3] < inOpen[i - 4]) & (inOpen[i - 3] < inClose[i - 4]) & (inClose[i - 3] < inOpen[i - 4]) & (inClose[i - 3] < inClose[i - 4])) & /* 2nd gaps down */
+             (inHigh[i - 2] < inHigh[i - 3]) & (inLow[i - 2] < inLow[i - 3]) & /* 3rd has lower high and low than 2nd */
+             (inHigh[i - 1] < inHigh[i - 2]) & (inLow[i - 1] < inLow[i - 2]) & /* 4th has lower high and low than 3rd */
+             (inClose[i] > inOpen[i - 3]) & (inClose[i] < inClose[i - 4])) | /* 5th closes inside the gap */
+             ((inClose[i - 4] >= inOpen[i - 4]) &     /* when 1st is white: */
+             ((inOpen[i - 3] > inOpen[i - 4]) & (inOpen[i - 3] > inClose[i - 4]) & (inClose[i - 3] > inOpen[i - 4]) & (inClose[i - 3] > inClose[i - 4])) & /* 2nd gaps up */
+             (inHigh[i - 2] > inHigh[i - 3]) & (inLow[i - 2] > inLow[i - 3]) & /* 3rd has higher high and low than 2nd */
+             (inHigh[i - 1] > inHigh[i - 2]) & (inLow[i - 1] > inLow[i - 2]) & /* 4th has higher high and low than 3rd */
+             (inClose[i] < inOpen[i - 3]) & (inClose[i] > inClose[i - 4])))))); /* 5th closes inside the gap */
       } else 
       {
          outInteger[outIdx++] = 0;
@@ -159,7 +178,7 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY( int    startIdx,
       /* add the current range and subtract the first range: this is done after the pattern recognition
        * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
        */
-      BodyLongPeriodTotal += TA_CANDLERANGE(BodyLong,i - 4) - TA_CANDLERANGE(BodyLong,BodyLongTrailingIdx - 4);
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,BodyLongTrailingIdx - 4);
       i += 1;
       BodyLongTrailingIdx += 1;
    } while( i <= endIdx );
@@ -167,6 +186,172 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY( int    startIdx,
    *outNBElement= outIdx;
    *outBegIdx= startIdx;
    return TA_SUCCESS;
+   }
+   else if( BodyLong_rangeType == TA_RangeType_HighLow )
+   {
+   /* Do the calculation using tight loops. */
+   /* Add-up the initial period, except for the last value. */
+   BodyLongPeriodTotal = 0;
+   BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+   i = BodyLongTrailingIdx;
+   while( i < startIdx )
+   {
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 4);
+      i += 1;
+   }
+   i = startIdx;
+   /* Proceed with the calculation for the requested range.
+    * Must have:
+    * - first candle: long black (white)
+    * - second candle: black (white) day whose body gaps down (up)
+    * - third candle: black or white day with lower (higher) high and lower (higher) low than prior candle's
+    * - fourth candle: black (white) day with lower (higher) high and lower (higher) low than prior candle's
+    * - fifth candle: white (black) day that closes inside the gap, erasing the prior 3 days
+    * The meaning of "long" is specified with TA_SetCandleSettings
+    */
+   outIdx = 0;
+   do
+   {
+      if( ((((inClose[i - 4] >= inOpen[i - 4]) == (inClose[i - 3] >= inOpen[i - 3])) + /* 1st, 2nd, 4th same color, 5th opposite */
+          ((inClose[i - 3] >= inOpen[i - 3]) == (inClose[i - 1] >= inOpen[i - 1])) + ((inClose[i - 1] >= inOpen[i - 1]) != (inClose[i] >= inOpen[i]))) == 3) )
+      {
+         outInteger[outIdx++] = ((((inClose[i] >= inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & /* 1st long */
+             (((!(inClose[i - 4] >= inOpen[i - 4])) & /* when 1st is black: */
+             ((inOpen[i - 3] < inOpen[i - 4]) & (inOpen[i - 3] < inClose[i - 4]) & (inClose[i - 3] < inOpen[i - 4]) & (inClose[i - 3] < inClose[i - 4])) & /* 2nd gaps down */
+             (inHigh[i - 2] < inHigh[i - 3]) & (inLow[i - 2] < inLow[i - 3]) & /* 3rd has lower high and low than 2nd */
+             (inHigh[i - 1] < inHigh[i - 2]) & (inLow[i - 1] < inLow[i - 2]) & /* 4th has lower high and low than 3rd */
+             (inClose[i] > inOpen[i - 3]) & (inClose[i] < inClose[i - 4])) | /* 5th closes inside the gap */
+             ((inClose[i - 4] >= inOpen[i - 4]) &     /* when 1st is white: */
+             ((inOpen[i - 3] > inOpen[i - 4]) & (inOpen[i - 3] > inClose[i - 4]) & (inClose[i - 3] > inOpen[i - 4]) & (inClose[i - 3] > inClose[i - 4])) & /* 2nd gaps up */
+             (inHigh[i - 2] > inHigh[i - 3]) & (inLow[i - 2] > inLow[i - 3]) & /* 3rd has higher high and low than 2nd */
+             (inHigh[i - 1] > inHigh[i - 2]) & (inLow[i - 1] > inLow[i - 2]) & /* 4th has higher high and low than 3rd */
+             (inClose[i] < inOpen[i - 3]) & (inClose[i] > inClose[i - 4])))))); /* 5th closes inside the gap */
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      /* add the current range and subtract the first range: this is done after the pattern recognition
+       * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
+       */
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,BodyLongTrailingIdx - 4);
+      i += 1;
+      BodyLongTrailingIdx += 1;
+   } while( i <= endIdx );
+   /* All done. Indicate the output limits and return. */
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
+   else if( BodyLong_rangeType == TA_RangeType_Shadows )
+   {
+   /* Do the calculation using tight loops. */
+   /* Add-up the initial period, except for the last value. */
+   BodyLongPeriodTotal = 0;
+   BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+   i = BodyLongTrailingIdx;
+   while( i < startIdx )
+   {
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 4);
+      i += 1;
+   }
+   i = startIdx;
+   /* Proceed with the calculation for the requested range.
+    * Must have:
+    * - first candle: long black (white)
+    * - second candle: black (white) day whose body gaps down (up)
+    * - third candle: black or white day with lower (higher) high and lower (higher) low than prior candle's
+    * - fourth candle: black (white) day with lower (higher) high and lower (higher) low than prior candle's
+    * - fifth candle: white (black) day that closes inside the gap, erasing the prior 3 days
+    * The meaning of "long" is specified with TA_SetCandleSettings
+    */
+   outIdx = 0;
+   do
+   {
+      if( ((((inClose[i - 4] >= inOpen[i - 4]) == (inClose[i - 3] >= inOpen[i - 3])) + /* 1st, 2nd, 4th same color, 5th opposite */
+          ((inClose[i - 3] >= inOpen[i - 3]) == (inClose[i - 1] >= inOpen[i - 1])) + ((inClose[i - 1] >= inOpen[i - 1]) != (inClose[i] >= inOpen[i]))) == 3) )
+      {
+         outInteger[outIdx++] = ((((inClose[i] >= inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & /* 1st long */
+             (((!(inClose[i - 4] >= inOpen[i - 4])) & /* when 1st is black: */
+             ((inOpen[i - 3] < inOpen[i - 4]) & (inOpen[i - 3] < inClose[i - 4]) & (inClose[i - 3] < inOpen[i - 4]) & (inClose[i - 3] < inClose[i - 4])) & /* 2nd gaps down */
+             (inHigh[i - 2] < inHigh[i - 3]) & (inLow[i - 2] < inLow[i - 3]) & /* 3rd has lower high and low than 2nd */
+             (inHigh[i - 1] < inHigh[i - 2]) & (inLow[i - 1] < inLow[i - 2]) & /* 4th has lower high and low than 3rd */
+             (inClose[i] > inOpen[i - 3]) & (inClose[i] < inClose[i - 4])) | /* 5th closes inside the gap */
+             ((inClose[i - 4] >= inOpen[i - 4]) &     /* when 1st is white: */
+             ((inOpen[i - 3] > inOpen[i - 4]) & (inOpen[i - 3] > inClose[i - 4]) & (inClose[i - 3] > inOpen[i - 4]) & (inClose[i - 3] > inClose[i - 4])) & /* 2nd gaps up */
+             (inHigh[i - 2] > inHigh[i - 3]) & (inLow[i - 2] > inLow[i - 3]) & /* 3rd has higher high and low than 2nd */
+             (inHigh[i - 1] > inHigh[i - 2]) & (inLow[i - 1] > inLow[i - 2]) & /* 4th has higher high and low than 3rd */
+             (inClose[i] < inOpen[i - 3]) & (inClose[i] > inClose[i - 4])))))); /* 5th closes inside the gap */
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      /* add the current range and subtract the first range: this is done after the pattern recognition
+       * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
+       */
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,BodyLongTrailingIdx - 4);
+      i += 1;
+      BodyLongTrailingIdx += 1;
+   } while( i <= endIdx );
+   /* All done. Indicate the output limits and return. */
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
+   else
+   {
+   /* Do the calculation using tight loops. */
+   /* Add-up the initial period, except for the last value. */
+   BodyLongPeriodTotal = 0;
+   BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+   i = BodyLongTrailingIdx;
+   while( i < startIdx )
+   {
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(BodyLong_rangeType,i - 4);
+      i += 1;
+   }
+   i = startIdx;
+   /* Proceed with the calculation for the requested range.
+    * Must have:
+    * - first candle: long black (white)
+    * - second candle: black (white) day whose body gaps down (up)
+    * - third candle: black or white day with lower (higher) high and lower (higher) low than prior candle's
+    * - fourth candle: black (white) day with lower (higher) high and lower (higher) low than prior candle's
+    * - fifth candle: white (black) day that closes inside the gap, erasing the prior 3 days
+    * The meaning of "long" is specified with TA_SetCandleSettings
+    */
+   outIdx = 0;
+   do
+   {
+      if( ((((inClose[i - 4] >= inOpen[i - 4]) == (inClose[i - 3] >= inOpen[i - 3])) + /* 1st, 2nd, 4th same color, 5th opposite */
+          ((inClose[i - 3] >= inOpen[i - 3]) == (inClose[i - 1] >= inOpen[i - 1])) + ((inClose[i - 1] >= inOpen[i - 1]) != (inClose[i] >= inOpen[i]))) == 3) )
+      {
+         outInteger[outIdx++] = ((((inClose[i] >= inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(BodyLong_rangeType,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & /* 1st long */
+             (((!(inClose[i - 4] >= inOpen[i - 4])) & /* when 1st is black: */
+             ((inOpen[i - 3] < inOpen[i - 4]) & (inOpen[i - 3] < inClose[i - 4]) & (inClose[i - 3] < inOpen[i - 4]) & (inClose[i - 3] < inClose[i - 4])) & /* 2nd gaps down */
+             (inHigh[i - 2] < inHigh[i - 3]) & (inLow[i - 2] < inLow[i - 3]) & /* 3rd has lower high and low than 2nd */
+             (inHigh[i - 1] < inHigh[i - 2]) & (inLow[i - 1] < inLow[i - 2]) & /* 4th has lower high and low than 3rd */
+             (inClose[i] > inOpen[i - 3]) & (inClose[i] < inClose[i - 4])) | /* 5th closes inside the gap */
+             ((inClose[i - 4] >= inOpen[i - 4]) &     /* when 1st is white: */
+             ((inOpen[i - 3] > inOpen[i - 4]) & (inOpen[i - 3] > inClose[i - 4]) & (inClose[i - 3] > inOpen[i - 4]) & (inClose[i - 3] > inClose[i - 4])) & /* 2nd gaps up */
+             (inHigh[i - 2] > inHigh[i - 3]) & (inLow[i - 2] > inLow[i - 3]) & /* 3rd has higher high and low than 2nd */
+             (inHigh[i - 1] > inHigh[i - 2]) & (inLow[i - 1] > inLow[i - 2]) & /* 4th has higher high and low than 3rd */
+             (inClose[i] < inOpen[i - 3]) & (inClose[i] > inClose[i - 4])))))); /* 5th closes inside the gap */
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      /* add the current range and subtract the first range: this is done after the pattern recognition
+       * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
+       */
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(BodyLong_rangeType,i - 4) - TA_CANDLERANGE_OF(BodyLong_rangeType,BodyLongTrailingIdx - 4);
+      i += 1;
+      BodyLongTrailingIdx += 1;
+   } while( i <= endIdx );
+   /* All done. Indicate the output limits and return. */
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
 }
 
 TA_RetCode TA_S_CDLBREAKAWAY( int    startIdx,
@@ -188,9 +373,9 @@ TA_RetCode TA_S_CDLBREAKAWAY( int    startIdx,
    int BodyLong_avgPeriod = TA_Globals->candleSettings[TA_BodyLong].avgPeriod;
    double BodyLong_factor = TA_Globals->candleSettings[TA_BodyLong].factor;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inOpen )
@@ -217,41 +402,132 @@ TA_RetCode TA_S_CDLBREAKAWAY( int    startIdx,
       *outNBElement= 0;
       return TA_SUCCESS;
    }
+   if( BodyLong_rangeType == TA_RangeType_RealBody )
+   {
    BodyLongPeriodTotal = 0;
    BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
    i = BodyLongTrailingIdx;
    while( i < startIdx )
    {
-      BodyLongPeriodTotal += TA_CANDLERANGE(BodyLong,i - 4);
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 4);
       i += 1;
    }
    i = startIdx;
    outIdx = 0;
    do
    {
-      if( (((double)inClose[i - 4] >= (double)inOpen[i - 4]) ? 1 : 0 - 1) == (((double)inClose[i - 3] >= (double)inOpen[i - 3]) ? 1 : 0 - 1) && (((double)inClose[i - 3] >= (double)inOpen[i - 3]) ? 1 : 0 - 1) == (((double)inClose[i - 1] >= (double)inOpen[i - 1]) ? 1 : 0 - 1) && (((double)inClose[i - 1] >= (double)inOpen[i - 1]) ? 1 : 0 - 1) == 0 - (((double)inClose[i] >= (double)inOpen[i]) ? 1 : 0 - 1) && fabs((double)inClose[i - 4] - (double)inOpen[i - 4]) > TA_CANDLEAVERAGE(BodyLong,BodyLongPeriodTotal,i - 4) && ((((double)inClose[i - 4] >= (double)inOpen[i - 4]) ? 1 : 0 - 1) == 0 - 1 && ((max((double)inOpen[i - 3],(double)inClose[i - 3]) < min((double)inOpen[i - 4],(double)inClose[i - 4])) ? 1 : 0) && (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] < (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] < (double)inLow[i - 2] && (double)inClose[i] > (double)inOpen[i - 3] && (double)inClose[i] < (double)inClose[i - 4] || (((double)inClose[i - 4] >= (double)inOpen[i - 4]) ? 1 : 0 - 1) == 1 && ((min((double)inOpen[i - 3],(double)inClose[i - 3]) > max((double)inOpen[i - 4],(double)inClose[i - 4])) ? 1 : 0) && (double)inHigh[i - 2] > (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] > (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (double)inClose[i] < (double)inOpen[i - 3] && (double)inClose[i] > (double)inClose[i - 4]) )
+      if( (((((double)inClose[i - 4] >= (double)inOpen[i - 4]) == ((double)inClose[i - 3] >= (double)inOpen[i - 3])) + (((double)inClose[i - 3] >= (double)inOpen[i - 3]) == ((double)inClose[i - 1] >= (double)inOpen[i - 1])) + (((double)inClose[i - 1] >= (double)inOpen[i - 1]) != ((double)inClose[i] >= (double)inOpen[i]))) == 3) )
       {
-         outInteger[outIdx++] = (((double)inClose[i] >= (double)inOpen[i]) ? 1 : 0 - 1) * 100;
+         outInteger[outIdx++] = (((((double)inClose[i] >= (double)inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs((double)inClose[i - 4] - (double)inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & (((!((double)inClose[i - 4] >= (double)inOpen[i - 4])) & ((double)inOpen[i - 3] < (double)inOpen[i - 4]) & ((double)inOpen[i - 3] < (double)inClose[i - 4]) & ((double)inClose[i - 3] < (double)inOpen[i - 4]) & ((double)inClose[i - 3] < (double)inClose[i - 4]) & ((double)inHigh[i - 2] < (double)inHigh[i - 3]) & ((double)inLow[i - 2] < (double)inLow[i - 3]) & ((double)inHigh[i - 1] < (double)inHigh[i - 2]) & ((double)inLow[i - 1] < (double)inLow[i - 2]) & ((double)inClose[i] > (double)inOpen[i - 3]) & ((double)inClose[i] < (double)inClose[i - 4])) | (((double)inClose[i - 4] >= (double)inOpen[i - 4]) & ((double)inOpen[i - 3] > (double)inOpen[i - 4]) & ((double)inOpen[i - 3] > (double)inClose[i - 4]) & ((double)inClose[i - 3] > (double)inOpen[i - 4]) & ((double)inClose[i - 3] > (double)inClose[i - 4]) & ((double)inHigh[i - 2] > (double)inHigh[i - 3]) & ((double)inLow[i - 2] > (double)inLow[i - 3]) & ((double)inHigh[i - 1] > (double)inHigh[i - 2]) & ((double)inLow[i - 1] > (double)inLow[i - 2]) & ((double)inClose[i] < (double)inOpen[i - 3]) & ((double)inClose[i] > (double)inClose[i - 4]))))));
       } else 
       {
          outInteger[outIdx++] = 0;
       }
-      BodyLongPeriodTotal += TA_CANDLERANGE(BodyLong,i - 4) - TA_CANDLERANGE(BodyLong,BodyLongTrailingIdx - 4);
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,BodyLongTrailingIdx - 4);
       i += 1;
       BodyLongTrailingIdx += 1;
    } while( i <= endIdx );
    *outNBElement= outIdx;
    *outBegIdx= startIdx;
    return TA_SUCCESS;
+   }
+   else if( BodyLong_rangeType == TA_RangeType_HighLow )
+   {
+   BodyLongPeriodTotal = 0;
+   BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+   i = BodyLongTrailingIdx;
+   while( i < startIdx )
+   {
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 4);
+      i += 1;
+   }
+   i = startIdx;
+   outIdx = 0;
+   do
+   {
+      if( (((((double)inClose[i - 4] >= (double)inOpen[i - 4]) == ((double)inClose[i - 3] >= (double)inOpen[i - 3])) + (((double)inClose[i - 3] >= (double)inOpen[i - 3]) == ((double)inClose[i - 1] >= (double)inOpen[i - 1])) + (((double)inClose[i - 1] >= (double)inOpen[i - 1]) != ((double)inClose[i] >= (double)inOpen[i]))) == 3) )
+      {
+         outInteger[outIdx++] = (((((double)inClose[i] >= (double)inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs((double)inClose[i - 4] - (double)inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & (((!((double)inClose[i - 4] >= (double)inOpen[i - 4])) & ((double)inOpen[i - 3] < (double)inOpen[i - 4]) & ((double)inOpen[i - 3] < (double)inClose[i - 4]) & ((double)inClose[i - 3] < (double)inOpen[i - 4]) & ((double)inClose[i - 3] < (double)inClose[i - 4]) & ((double)inHigh[i - 2] < (double)inHigh[i - 3]) & ((double)inLow[i - 2] < (double)inLow[i - 3]) & ((double)inHigh[i - 1] < (double)inHigh[i - 2]) & ((double)inLow[i - 1] < (double)inLow[i - 2]) & ((double)inClose[i] > (double)inOpen[i - 3]) & ((double)inClose[i] < (double)inClose[i - 4])) | (((double)inClose[i - 4] >= (double)inOpen[i - 4]) & ((double)inOpen[i - 3] > (double)inOpen[i - 4]) & ((double)inOpen[i - 3] > (double)inClose[i - 4]) & ((double)inClose[i - 3] > (double)inOpen[i - 4]) & ((double)inClose[i - 3] > (double)inClose[i - 4]) & ((double)inHigh[i - 2] > (double)inHigh[i - 3]) & ((double)inLow[i - 2] > (double)inLow[i - 3]) & ((double)inHigh[i - 1] > (double)inHigh[i - 2]) & ((double)inLow[i - 1] > (double)inLow[i - 2]) & ((double)inClose[i] < (double)inOpen[i - 3]) & ((double)inClose[i] > (double)inClose[i - 4]))))));
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,BodyLongTrailingIdx - 4);
+      i += 1;
+      BodyLongTrailingIdx += 1;
+   } while( i <= endIdx );
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
+   else if( BodyLong_rangeType == TA_RangeType_Shadows )
+   {
+   BodyLongPeriodTotal = 0;
+   BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+   i = BodyLongTrailingIdx;
+   while( i < startIdx )
+   {
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 4);
+      i += 1;
+   }
+   i = startIdx;
+   outIdx = 0;
+   do
+   {
+      if( (((((double)inClose[i - 4] >= (double)inOpen[i - 4]) == ((double)inClose[i - 3] >= (double)inOpen[i - 3])) + (((double)inClose[i - 3] >= (double)inOpen[i - 3]) == ((double)inClose[i - 1] >= (double)inOpen[i - 1])) + (((double)inClose[i - 1] >= (double)inOpen[i - 1]) != ((double)inClose[i] >= (double)inOpen[i]))) == 3) )
+      {
+         outInteger[outIdx++] = (((((double)inClose[i] >= (double)inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs((double)inClose[i - 4] - (double)inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & (((!((double)inClose[i - 4] >= (double)inOpen[i - 4])) & ((double)inOpen[i - 3] < (double)inOpen[i - 4]) & ((double)inOpen[i - 3] < (double)inClose[i - 4]) & ((double)inClose[i - 3] < (double)inOpen[i - 4]) & ((double)inClose[i - 3] < (double)inClose[i - 4]) & ((double)inHigh[i - 2] < (double)inHigh[i - 3]) & ((double)inLow[i - 2] < (double)inLow[i - 3]) & ((double)inHigh[i - 1] < (double)inHigh[i - 2]) & ((double)inLow[i - 1] < (double)inLow[i - 2]) & ((double)inClose[i] > (double)inOpen[i - 3]) & ((double)inClose[i] < (double)inClose[i - 4])) | (((double)inClose[i - 4] >= (double)inOpen[i - 4]) & ((double)inOpen[i - 3] > (double)inOpen[i - 4]) & ((double)inOpen[i - 3] > (double)inClose[i - 4]) & ((double)inClose[i - 3] > (double)inOpen[i - 4]) & ((double)inClose[i - 3] > (double)inClose[i - 4]) & ((double)inHigh[i - 2] > (double)inHigh[i - 3]) & ((double)inLow[i - 2] > (double)inLow[i - 3]) & ((double)inHigh[i - 1] > (double)inHigh[i - 2]) & ((double)inLow[i - 1] > (double)inLow[i - 2]) & ((double)inClose[i] < (double)inOpen[i - 3]) & ((double)inClose[i] > (double)inClose[i - 4]))))));
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,BodyLongTrailingIdx - 4);
+      i += 1;
+      BodyLongTrailingIdx += 1;
+   } while( i <= endIdx );
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
+   else
+   {
+   BodyLongPeriodTotal = 0;
+   BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+   i = BodyLongTrailingIdx;
+   while( i < startIdx )
+   {
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(BodyLong_rangeType,i - 4);
+      i += 1;
+   }
+   i = startIdx;
+   outIdx = 0;
+   do
+   {
+      if( (((((double)inClose[i - 4] >= (double)inOpen[i - 4]) == ((double)inClose[i - 3] >= (double)inOpen[i - 3])) + (((double)inClose[i - 3] >= (double)inOpen[i - 3]) == ((double)inClose[i - 1] >= (double)inOpen[i - 1])) + (((double)inClose[i - 1] >= (double)inOpen[i - 1]) != ((double)inClose[i] >= (double)inOpen[i]))) == 3) )
+      {
+         outInteger[outIdx++] = (((((double)inClose[i] >= (double)inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs((double)inClose[i - 4] - (double)inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(BodyLong_rangeType,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & (((!((double)inClose[i - 4] >= (double)inOpen[i - 4])) & ((double)inOpen[i - 3] < (double)inOpen[i - 4]) & ((double)inOpen[i - 3] < (double)inClose[i - 4]) & ((double)inClose[i - 3] < (double)inOpen[i - 4]) & ((double)inClose[i - 3] < (double)inClose[i - 4]) & ((double)inHigh[i - 2] < (double)inHigh[i - 3]) & ((double)inLow[i - 2] < (double)inLow[i - 3]) & ((double)inHigh[i - 1] < (double)inHigh[i - 2]) & ((double)inLow[i - 1] < (double)inLow[i - 2]) & ((double)inClose[i] > (double)inOpen[i - 3]) & ((double)inClose[i] < (double)inClose[i - 4])) | (((double)inClose[i - 4] >= (double)inOpen[i - 4]) & ((double)inOpen[i - 3] > (double)inOpen[i - 4]) & ((double)inOpen[i - 3] > (double)inClose[i - 4]) & ((double)inClose[i - 3] > (double)inOpen[i - 4]) & ((double)inClose[i - 3] > (double)inClose[i - 4]) & ((double)inHigh[i - 2] > (double)inHigh[i - 3]) & ((double)inLow[i - 2] > (double)inLow[i - 3]) & ((double)inHigh[i - 1] > (double)inHigh[i - 2]) & ((double)inLow[i - 1] > (double)inLow[i - 2]) & ((double)inClose[i] < (double)inOpen[i - 3]) & ((double)inClose[i] > (double)inClose[i - 4]))))));
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      BodyLongPeriodTotal += TA_CANDLERANGE_OF(BodyLong_rangeType,i - 4) - TA_CANDLERANGE_OF(BodyLong_rangeType,BodyLongTrailingIdx - 4);
+      i += 1;
+      BodyLongTrailingIdx += 1;
+   } while( i <= endIdx );
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
 }
 
 /**** Streaming API *****/
 
 struct TA_CDLBREAKAWAY_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_CDLBREAKAWAY_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_CDLBREAKAWAY_Value). */
+   int cur_outInteger;
    double BodyLongPeriodTotal;
    double lag1_inOpen;
    double lag2_inOpen;
@@ -273,7 +549,6 @@ struct TA_CDLBREAKAWAY_Stream {
    int ringCap_BodyLongTrailingIdx;
    int ringLag_BodyLongTrailingIdx;
    double *ring_BodyLongTrailingIdx_derived;
-   double *ringMirror_BodyLongTrailingIdx_derived;
 };
 
 /* Private function, not in public API. */
@@ -281,21 +556,42 @@ static void TA_CDLBREAKAWAY_ReleaseImpl( struct TA_CDLBREAKAWAY_Stream *sp )
 {
    if( !sp ) return;
    if( sp->ring_BodyLongTrailingIdx_derived ) TA_Free( sp->ring_BodyLongTrailingIdx_derived );
-   if( sp->ringMirror_BodyLongTrailingIdx_derived ) TA_Free( sp->ringMirror_BodyLongTrailingIdx_derived );
    TA_Free( sp );
 }
 
 /* Private function, not in public API. */
 static void TA_CDLBREAKAWAY_StepImpl( struct TA_CDLBREAKAWAY_Stream *sp, double inOpen, double inHigh, double inLow, double inClose, int *outInteger )
 {
+   int ringPosL_BodyLongTrailingIdx;
+
    sp->ring_BodyLongTrailingIdx_derived[sp->ringPos_BodyLongTrailingIdx] = TA_STREAM_CANDLERANGE(BodyLong,inOpen,inHigh,inLow,inClose);
-   if( ((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : 0 - 1) == ((sp->lag3_inClose >= sp->lag3_inOpen) ? 1 : 0 - 1) && /* 1st, 2nd, 4th same color, 5th opposite */
-       ((sp->lag3_inClose >= sp->lag3_inOpen) ? 1 : 0 - 1) == ((sp->lag1_inClose >= sp->lag1_inOpen) ? 1 : 0 - 1) &&
-       ((sp->lag1_inClose >= sp->lag1_inOpen) ? 1 : 0 - 1) == 0 - ((inClose >= inOpen) ? 1 : 0 - 1) &&
-       fabs(sp->lag4_inClose - sp->lag4_inOpen) > TA_STREAM_CANDLEAVERAGE(BodyLong,sp->BodyLongPeriodTotal,sp->lag4_inOpen,sp->lag4_inHigh,sp->lag4_inLow,sp->lag4_inClose) && /* 1st long */
-       (((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : 0 - 1) == 0 - 1 && ((max(sp->lag3_inOpen,sp->lag3_inClose) < min(sp->lag4_inOpen,sp->lag4_inClose)) ? 1 : 0) && sp->lag2_inHigh < sp->lag3_inHigh && sp->lag2_inLow < sp->lag3_inLow && sp->lag1_inHigh < sp->lag2_inHigh && sp->lag1_inLow < sp->lag2_inLow && inClose > sp->lag3_inOpen && inClose < sp->lag4_inClose || ((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : 0 - 1) == 1 && ((min(sp->lag3_inOpen,sp->lag3_inClose) > max(sp->lag4_inOpen,sp->lag4_inClose)) ? 1 : 0) && sp->lag2_inHigh > sp->lag3_inHigh && sp->lag2_inLow > sp->lag3_inLow && sp->lag1_inHigh > sp->lag2_inHigh && sp->lag1_inLow > sp->lag2_inLow && inClose < sp->lag3_inOpen && inClose > sp->lag4_inClose) ) /* when 1st is black: 2nd gaps down 3rd has lower high and low than 2nd 4th has lower high and low than 3rd 5th closes inside the gap when 1st is white: 2nd gaps up 3rd has higher high and low than 2nd 4th has higher high and low than 3rd 5th closes inside the gap */
+   if( ((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : -1) == ((sp->lag3_inClose >= sp->lag3_inOpen) ? 1 : -1) && /* 1st, 2nd, 4th same color, 5th opposite */
+       ((sp->lag3_inClose >= sp->lag3_inOpen) ? 1 : -1) == ((sp->lag1_inClose >= sp->lag1_inOpen) ? 1 : -1) &&
+       ((sp->lag1_inClose >= sp->lag1_inOpen) ? 1 : -1) == -((inClose >= inOpen) ? 1 : -1) )
    {
-      *outInteger= ((inClose >= inOpen) ? 1 : 0 - 1) * 100;
+      if( fabs(sp->lag4_inClose - sp->lag4_inOpen) > TA_STREAM_CANDLEAVERAGE(BodyLong,sp->BodyLongPeriodTotal,sp->lag4_inOpen,sp->lag4_inHigh,sp->lag4_inLow,sp->lag4_inClose) && /* 1st long */
+          ((((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : -1) == -1 && /* when 1st is black: */
+            ((max(sp->lag3_inOpen,sp->lag3_inClose) < min(sp->lag4_inOpen,sp->lag4_inClose)) ? 1 : 0) && /* 2nd gaps down */
+            sp->lag2_inHigh < sp->lag3_inHigh &&
+            sp->lag2_inLow < sp->lag3_inLow &&                        /* 3rd has lower high and low than 2nd */
+            sp->lag1_inHigh < sp->lag2_inHigh &&
+            sp->lag1_inLow < sp->lag2_inLow &&                        /* 4th has lower high and low than 3rd */
+            inClose > sp->lag3_inOpen &&
+            inClose < sp->lag4_inClose) ||                            /* 5th closes inside the gap */
+           (((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : -1) == 1 &&  /* when 1st is white: */
+            ((min(sp->lag3_inOpen,sp->lag3_inClose) > max(sp->lag4_inOpen,sp->lag4_inClose)) ? 1 : 0) && /* 2nd gaps up */
+            sp->lag2_inHigh > sp->lag3_inHigh &&
+            sp->lag2_inLow > sp->lag3_inLow &&                        /* 3rd has higher high and low than 2nd */
+            sp->lag1_inHigh > sp->lag2_inHigh &&
+            sp->lag1_inLow > sp->lag2_inLow &&                        /* 4th has higher high and low than 3rd */
+            inClose < sp->lag3_inOpen &&
+            inClose > sp->lag4_inClose)) )                            /* 5th closes inside the gap */
+      {
+         *outInteger= ((inClose >= inOpen) ? 1 : -1) * 100;
+      } else 
+      {
+         *outInteger= 0;
+      }
    } else 
    {
       *outInteger= 0;
@@ -304,6 +600,7 @@ static void TA_CDLBREAKAWAY_StepImpl( struct TA_CDLBREAKAWAY_Stream *sp, double 
     * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
     */
    sp->BodyLongPeriodTotal += TA_STREAM_CANDLERANGE(BodyLong,sp->lag4_inOpen,sp->lag4_inHigh,sp->lag4_inLow,sp->lag4_inClose) - sp->ring_BodyLongTrailingIdx_derived[(sp->ringPos_BodyLongTrailingIdx + sp->ringCap_BodyLongTrailingIdx - sp->ringLag_BodyLongTrailingIdx - 4) % sp->ringCap_BodyLongTrailingIdx];
+   sp->cur_outInteger = *outInteger;
    sp->lag4_inOpen = sp->lag3_inOpen;
    sp->lag3_inOpen = sp->lag2_inOpen;
    sp->lag2_inOpen = sp->lag1_inOpen;
@@ -320,39 +617,26 @@ static void TA_CDLBREAKAWAY_StepImpl( struct TA_CDLBREAKAWAY_Stream *sp, double 
    sp->lag3_inClose = sp->lag2_inClose;
    sp->lag2_inClose = sp->lag1_inClose;
    sp->lag1_inClose = inClose;
-   sp->ringPos_BodyLongTrailingIdx = sp->ringPos_BodyLongTrailingIdx + 1;
-   if( sp->ringPos_BodyLongTrailingIdx >= sp->ringCap_BodyLongTrailingIdx )
+   ringPosL_BodyLongTrailingIdx = sp->ringPos_BodyLongTrailingIdx;
+   ringPosL_BodyLongTrailingIdx = ringPosL_BodyLongTrailingIdx + 1;
+   if( ringPosL_BodyLongTrailingIdx >= sp->ringCap_BodyLongTrailingIdx )
    {
-      sp->ringPos_BodyLongTrailingIdx = 0;
+      ringPosL_BodyLongTrailingIdx = 0;
    }
+   sp->ringPos_BodyLongTrailingIdx = ringPosL_BodyLongTrailingIdx;
 }
 
-static TA_RetCode TA_CDLBREAKAWAY_OpenImpl( struct TA_CDLBREAKAWAY_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_CDLBREAKAWAY_OpenBody( struct TA_CDLBREAKAWAY_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
 {
    struct TA_CDLBREAKAWAY_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
+      int BodyLong_rangeType = TA_Globals->candleSettings[TA_BodyLong].rangeType;
       int BodyLong_avgPeriod = TA_Globals->candleSettings[TA_BodyLong].avgPeriod;
+      double BodyLong_factor = TA_Globals->candleSettings[TA_BodyLong].factor;
       double BodyLongPeriodTotal = 0.0;
       int i;
       int outIdx;
@@ -376,6 +660,8 @@ static TA_RetCode TA_CDLBREAKAWAY_OpenImpl( struct TA_CDLBREAKAWAY_Stream **stre
          *outNBElement= 0;
          return TA_INSUFFICIENT_HISTORY;
       }
+      if( BodyLong_rangeType == TA_RangeType_RealBody )
+      {
       /* Do the calculation using tight loops. */
       /* Add-up the initial period, except for the last value. */
       BodyLongPeriodTotal = 0;
@@ -383,7 +669,7 @@ static TA_RetCode TA_CDLBREAKAWAY_OpenImpl( struct TA_CDLBREAKAWAY_Stream **stre
       i = BodyLongTrailingIdx;
       while( i < startIdx )
       {
-         BodyLongPeriodTotal += TA_CANDLERANGE(BodyLong,i - 4);
+         BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 4);
          i += 1;
       }
       i = startIdx;
@@ -395,20 +681,24 @@ static TA_RetCode TA_CDLBREAKAWAY_OpenImpl( struct TA_CDLBREAKAWAY_Stream **stre
        * - fourth candle: black (white) day with lower (higher) high and lower (higher) low than prior candle's
        * - fifth candle: white (black) day that closes inside the gap, erasing the prior 3 days
        * The meaning of "long" is specified with TA_SetCandleSettings
-       * outInteger is positive (1 to 100) when bullish or negative (-1 to -100) when bearish;
-       * the user should consider that breakaway is significant in a trend opposite to the last candle, while this
-       * function does not consider it
        */
       outIdx = 0;
       do
       {
-         if( ((inClose[i - 4] >= inOpen[i - 4]) ? 1 : 0 - 1) == ((inClose[i - 3] >= inOpen[i - 3]) ? 1 : 0 - 1) && /* 1st, 2nd, 4th same color, 5th opposite */
-             ((inClose[i - 3] >= inOpen[i - 3]) ? 1 : 0 - 1) == ((inClose[i - 1] >= inOpen[i - 1]) ? 1 : 0 - 1) &&
-             ((inClose[i - 1] >= inOpen[i - 1]) ? 1 : 0 - 1) == 0 - ((inClose[i] >= inOpen[i]) ? 1 : 0 - 1) &&
-             fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE(BodyLong,BodyLongPeriodTotal,i - 4) && /* 1st long */
-             (((inClose[i - 4] >= inOpen[i - 4]) ? 1 : 0 - 1) == 0 - 1 && ((max(inOpen[i - 3],inClose[i - 3]) < min(inOpen[i - 4],inClose[i - 4])) ? 1 : 0) && inHigh[i - 2] < inHigh[i - 3] && inLow[i - 2] < inLow[i - 3] && inHigh[i - 1] < inHigh[i - 2] && inLow[i - 1] < inLow[i - 2] && inClose[i] > inOpen[i - 3] && inClose[i] < inClose[i - 4] || ((inClose[i - 4] >= inOpen[i - 4]) ? 1 : 0 - 1) == 1 && ((min(inOpen[i - 3],inClose[i - 3]) > max(inOpen[i - 4],inClose[i - 4])) ? 1 : 0) && inHigh[i - 2] > inHigh[i - 3] && inLow[i - 2] > inLow[i - 3] && inHigh[i - 1] > inHigh[i - 2] && inLow[i - 1] > inLow[i - 2] && inClose[i] < inOpen[i - 3] && inClose[i] > inClose[i - 4]) ) /* when 1st is black: 2nd gaps down 3rd has lower high and low than 2nd 4th has lower high and low than 3rd 5th closes inside the gap when 1st is white: 2nd gaps up 3rd has higher high and low than 2nd 4th has higher high and low than 3rd 5th closes inside the gap */
+         if( ((((inClose[i - 4] >= inOpen[i - 4]) == (inClose[i - 3] >= inOpen[i - 3])) + /* 1st, 2nd, 4th same color, 5th opposite */
+             ((inClose[i - 3] >= inOpen[i - 3]) == (inClose[i - 1] >= inOpen[i - 1])) + ((inClose[i - 1] >= inOpen[i - 1]) != (inClose[i] >= inOpen[i]))) == 3) )
          {
-            outInteger[outIdx++ * outStride] = ((inClose[i] >= inOpen[i]) ? 1 : 0 - 1) * 100;
+            outInteger[outIdx++ * outStride] = ((((inClose[i] >= inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & /* 1st long */
+                (((!(inClose[i - 4] >= inOpen[i - 4])) & /* when 1st is black: */
+                ((inOpen[i - 3] < inOpen[i - 4]) & (inOpen[i - 3] < inClose[i - 4]) & (inClose[i - 3] < inOpen[i - 4]) & (inClose[i - 3] < inClose[i - 4])) & /* 2nd gaps down */
+                (inHigh[i - 2] < inHigh[i - 3]) & (inLow[i - 2] < inLow[i - 3]) & /* 3rd has lower high and low than 2nd */
+                (inHigh[i - 1] < inHigh[i - 2]) & (inLow[i - 1] < inLow[i - 2]) & /* 4th has lower high and low than 3rd */
+                (inClose[i] > inOpen[i - 3]) & (inClose[i] < inClose[i - 4])) | /* 5th closes inside the gap */
+                ((inClose[i - 4] >= inOpen[i - 4]) &     /* when 1st is white: */
+                ((inOpen[i - 3] > inOpen[i - 4]) & (inOpen[i - 3] > inClose[i - 4]) & (inClose[i - 3] > inOpen[i - 4]) & (inClose[i - 3] > inClose[i - 4])) & /* 2nd gaps up */
+                (inHigh[i - 2] > inHigh[i - 3]) & (inLow[i - 2] > inLow[i - 3]) & /* 3rd has higher high and low than 2nd */
+                (inHigh[i - 1] > inHigh[i - 2]) & (inLow[i - 1] > inLow[i - 2]) & /* 4th has higher high and low than 3rd */
+                (inClose[i] < inOpen[i - 3]) & (inClose[i] > inClose[i - 4])))))); /* 5th closes inside the gap */
          } else 
          {
             outInteger[outIdx++ * outStride] = 0;
@@ -416,7 +706,7 @@ static TA_RetCode TA_CDLBREAKAWAY_OpenImpl( struct TA_CDLBREAKAWAY_Stream **stre
          /* add the current range and subtract the first range: this is done after the pattern recognition
           * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
           */
-         BodyLongPeriodTotal += TA_CANDLERANGE(BodyLong,i - 4) - TA_CANDLERANGE(BodyLong,BodyLongTrailingIdx - 4);
+         BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,BodyLongTrailingIdx - 4);
          i += 1;
          BodyLongTrailingIdx += 1;
       } while( i <= endIdx );
@@ -435,8 +725,6 @@ static TA_RetCode TA_CDLBREAKAWAY_OpenImpl( struct TA_CDLBREAKAWAY_Stream **stre
       { size_t allocN = (size_t)(sp->ringCap_BodyLongTrailingIdx > 0 ? sp->ringCap_BodyLongTrailingIdx : 1);
         sp->ring_BodyLongTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_BodyLongTrailingIdx_derived ) { TA_CDLBREAKAWAY_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_BodyLongTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_BodyLongTrailingIdx_derived ) { TA_CDLBREAKAWAY_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         { int fillJ;
           for( fillJ = historyLen - sp->ringCap_BodyLongTrailingIdx; fillJ < historyLen; fillJ++ )
              sp->ring_BodyLongTrailingIdx_derived[fillJ % sp->ringCap_BodyLongTrailingIdx] = TA_STREAM_CANDLERANGE(BodyLong,inOpen[fillJ],inHigh[fillJ],inLow[fillJ],inClose[fillJ]);
@@ -461,9 +749,322 @@ static TA_RetCode TA_CDLBREAKAWAY_OpenImpl( struct TA_CDLBREAKAWAY_Stream **stre
       sp->lag4_inClose = inClose[historyLen - 4];
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
+      }
+      else if( BodyLong_rangeType == TA_RangeType_HighLow )
+      {
+      /* Do the calculation using tight loops. */
+      /* Add-up the initial period, except for the last value. */
+      BodyLongPeriodTotal = 0;
+      BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+      i = BodyLongTrailingIdx;
+      while( i < startIdx )
+      {
+         BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 4);
+         i += 1;
+      }
+      i = startIdx;
+      /* Proceed with the calculation for the requested range.
+       * Must have:
+       * - first candle: long black (white)
+       * - second candle: black (white) day whose body gaps down (up)
+       * - third candle: black or white day with lower (higher) high and lower (higher) low than prior candle's
+       * - fourth candle: black (white) day with lower (higher) high and lower (higher) low than prior candle's
+       * - fifth candle: white (black) day that closes inside the gap, erasing the prior 3 days
+       * The meaning of "long" is specified with TA_SetCandleSettings
+       */
+      outIdx = 0;
+      do
+      {
+         if( ((((inClose[i - 4] >= inOpen[i - 4]) == (inClose[i - 3] >= inOpen[i - 3])) + /* 1st, 2nd, 4th same color, 5th opposite */
+             ((inClose[i - 3] >= inOpen[i - 3]) == (inClose[i - 1] >= inOpen[i - 1])) + ((inClose[i - 1] >= inOpen[i - 1]) != (inClose[i] >= inOpen[i]))) == 3) )
+         {
+            outInteger[outIdx++ * outStride] = ((((inClose[i] >= inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & /* 1st long */
+                (((!(inClose[i - 4] >= inOpen[i - 4])) & /* when 1st is black: */
+                ((inOpen[i - 3] < inOpen[i - 4]) & (inOpen[i - 3] < inClose[i - 4]) & (inClose[i - 3] < inOpen[i - 4]) & (inClose[i - 3] < inClose[i - 4])) & /* 2nd gaps down */
+                (inHigh[i - 2] < inHigh[i - 3]) & (inLow[i - 2] < inLow[i - 3]) & /* 3rd has lower high and low than 2nd */
+                (inHigh[i - 1] < inHigh[i - 2]) & (inLow[i - 1] < inLow[i - 2]) & /* 4th has lower high and low than 3rd */
+                (inClose[i] > inOpen[i - 3]) & (inClose[i] < inClose[i - 4])) | /* 5th closes inside the gap */
+                ((inClose[i - 4] >= inOpen[i - 4]) &     /* when 1st is white: */
+                ((inOpen[i - 3] > inOpen[i - 4]) & (inOpen[i - 3] > inClose[i - 4]) & (inClose[i - 3] > inOpen[i - 4]) & (inClose[i - 3] > inClose[i - 4])) & /* 2nd gaps up */
+                (inHigh[i - 2] > inHigh[i - 3]) & (inLow[i - 2] > inLow[i - 3]) & /* 3rd has higher high and low than 2nd */
+                (inHigh[i - 1] > inHigh[i - 2]) & (inLow[i - 1] > inLow[i - 2]) & /* 4th has higher high and low than 3rd */
+                (inClose[i] < inOpen[i - 3]) & (inClose[i] > inClose[i - 4])))))); /* 5th closes inside the gap */
+         } else 
+         {
+            outInteger[outIdx++ * outStride] = 0;
+         }
+         /* add the current range and subtract the first range: this is done after the pattern recognition
+          * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
+          */
+         BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,BodyLongTrailingIdx - 4);
+         i += 1;
+         BodyLongTrailingIdx += 1;
+      } while( i <= endIdx );
+      /* All done. Indicate the output limits and return. */
+      *outNBElement= outIdx;
+      *outBegIdx= startIdx;
+
+      /* Capture the live batch state into the handle. */
+      sp = (struct TA_CDLBREAKAWAY_Stream *)TA_Malloc( sizeof(*sp) );
+      if( !sp ) { return TA_ALLOC_ERR; }
+      memset( sp, 0, sizeof(*sp) );
+      sp->BodyLongPeriodTotal = BodyLongPeriodTotal;
+      sp->ringLag_BodyLongTrailingIdx = (int)(i - BodyLongTrailingIdx);
+      sp->ringCap_BodyLongTrailingIdx = sp->ringLag_BodyLongTrailingIdx + 5;
+      if( sp->ringLag_BodyLongTrailingIdx < 0 || sp->ringCap_BodyLongTrailingIdx > historyLen ) { TA_CDLBREAKAWAY_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(217); }
+      { size_t allocN = (size_t)(sp->ringCap_BodyLongTrailingIdx > 0 ? sp->ringCap_BodyLongTrailingIdx : 1);
+        sp->ring_BodyLongTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
+        if( !sp->ring_BodyLongTrailingIdx_derived ) { TA_CDLBREAKAWAY_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+        { int fillJ;
+          for( fillJ = historyLen - sp->ringCap_BodyLongTrailingIdx; fillJ < historyLen; fillJ++ )
+             sp->ring_BodyLongTrailingIdx_derived[fillJ % sp->ringCap_BodyLongTrailingIdx] = TA_STREAM_CANDLERANGE(BodyLong,inOpen[fillJ],inHigh[fillJ],inLow[fillJ],inClose[fillJ]);
+        }
+      }
+      sp->ringPos_BodyLongTrailingIdx = historyLen % sp->ringCap_BodyLongTrailingIdx;
+      sp->lag1_inOpen = inOpen[historyLen - 1];
+      sp->lag2_inOpen = inOpen[historyLen - 2];
+      sp->lag3_inOpen = inOpen[historyLen - 3];
+      sp->lag4_inOpen = inOpen[historyLen - 4];
+      sp->lag1_inHigh = inHigh[historyLen - 1];
+      sp->lag2_inHigh = inHigh[historyLen - 2];
+      sp->lag3_inHigh = inHigh[historyLen - 3];
+      sp->lag4_inHigh = inHigh[historyLen - 4];
+      sp->lag1_inLow = inLow[historyLen - 1];
+      sp->lag2_inLow = inLow[historyLen - 2];
+      sp->lag3_inLow = inLow[historyLen - 3];
+      sp->lag4_inLow = inLow[historyLen - 4];
+      sp->lag1_inClose = inClose[historyLen - 1];
+      sp->lag2_inClose = inClose[historyLen - 2];
+      sp->lag3_inClose = inClose[historyLen - 3];
+      sp->lag4_inClose = inClose[historyLen - 4];
+      sp->outRangeBegIdx = *outBegIdx;
+      sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
+      *stream = sp;
+      return TA_SUCCESS;
+      }
+      else if( BodyLong_rangeType == TA_RangeType_Shadows )
+      {
+      /* Do the calculation using tight loops. */
+      /* Add-up the initial period, except for the last value. */
+      BodyLongPeriodTotal = 0;
+      BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+      i = BodyLongTrailingIdx;
+      while( i < startIdx )
+      {
+         BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 4);
+         i += 1;
+      }
+      i = startIdx;
+      /* Proceed with the calculation for the requested range.
+       * Must have:
+       * - first candle: long black (white)
+       * - second candle: black (white) day whose body gaps down (up)
+       * - third candle: black or white day with lower (higher) high and lower (higher) low than prior candle's
+       * - fourth candle: black (white) day with lower (higher) high and lower (higher) low than prior candle's
+       * - fifth candle: white (black) day that closes inside the gap, erasing the prior 3 days
+       * The meaning of "long" is specified with TA_SetCandleSettings
+       */
+      outIdx = 0;
+      do
+      {
+         if( ((((inClose[i - 4] >= inOpen[i - 4]) == (inClose[i - 3] >= inOpen[i - 3])) + /* 1st, 2nd, 4th same color, 5th opposite */
+             ((inClose[i - 3] >= inOpen[i - 3]) == (inClose[i - 1] >= inOpen[i - 1])) + ((inClose[i - 1] >= inOpen[i - 1]) != (inClose[i] >= inOpen[i]))) == 3) )
+         {
+            outInteger[outIdx++ * outStride] = ((((inClose[i] >= inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & /* 1st long */
+                (((!(inClose[i - 4] >= inOpen[i - 4])) & /* when 1st is black: */
+                ((inOpen[i - 3] < inOpen[i - 4]) & (inOpen[i - 3] < inClose[i - 4]) & (inClose[i - 3] < inOpen[i - 4]) & (inClose[i - 3] < inClose[i - 4])) & /* 2nd gaps down */
+                (inHigh[i - 2] < inHigh[i - 3]) & (inLow[i - 2] < inLow[i - 3]) & /* 3rd has lower high and low than 2nd */
+                (inHigh[i - 1] < inHigh[i - 2]) & (inLow[i - 1] < inLow[i - 2]) & /* 4th has lower high and low than 3rd */
+                (inClose[i] > inOpen[i - 3]) & (inClose[i] < inClose[i - 4])) | /* 5th closes inside the gap */
+                ((inClose[i - 4] >= inOpen[i - 4]) &     /* when 1st is white: */
+                ((inOpen[i - 3] > inOpen[i - 4]) & (inOpen[i - 3] > inClose[i - 4]) & (inClose[i - 3] > inOpen[i - 4]) & (inClose[i - 3] > inClose[i - 4])) & /* 2nd gaps up */
+                (inHigh[i - 2] > inHigh[i - 3]) & (inLow[i - 2] > inLow[i - 3]) & /* 3rd has higher high and low than 2nd */
+                (inHigh[i - 1] > inHigh[i - 2]) & (inLow[i - 1] > inLow[i - 2]) & /* 4th has higher high and low than 3rd */
+                (inClose[i] < inOpen[i - 3]) & (inClose[i] > inClose[i - 4])))))); /* 5th closes inside the gap */
+         } else 
+         {
+            outInteger[outIdx++ * outStride] = 0;
+         }
+         /* add the current range and subtract the first range: this is done after the pattern recognition
+          * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
+          */
+         BodyLongPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 4) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,BodyLongTrailingIdx - 4);
+         i += 1;
+         BodyLongTrailingIdx += 1;
+      } while( i <= endIdx );
+      /* All done. Indicate the output limits and return. */
+      *outNBElement= outIdx;
+      *outBegIdx= startIdx;
+
+      /* Capture the live batch state into the handle. */
+      sp = (struct TA_CDLBREAKAWAY_Stream *)TA_Malloc( sizeof(*sp) );
+      if( !sp ) { return TA_ALLOC_ERR; }
+      memset( sp, 0, sizeof(*sp) );
+      sp->BodyLongPeriodTotal = BodyLongPeriodTotal;
+      sp->ringLag_BodyLongTrailingIdx = (int)(i - BodyLongTrailingIdx);
+      sp->ringCap_BodyLongTrailingIdx = sp->ringLag_BodyLongTrailingIdx + 5;
+      if( sp->ringLag_BodyLongTrailingIdx < 0 || sp->ringCap_BodyLongTrailingIdx > historyLen ) { TA_CDLBREAKAWAY_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(217); }
+      { size_t allocN = (size_t)(sp->ringCap_BodyLongTrailingIdx > 0 ? sp->ringCap_BodyLongTrailingIdx : 1);
+        sp->ring_BodyLongTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
+        if( !sp->ring_BodyLongTrailingIdx_derived ) { TA_CDLBREAKAWAY_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+        { int fillJ;
+          for( fillJ = historyLen - sp->ringCap_BodyLongTrailingIdx; fillJ < historyLen; fillJ++ )
+             sp->ring_BodyLongTrailingIdx_derived[fillJ % sp->ringCap_BodyLongTrailingIdx] = TA_STREAM_CANDLERANGE(BodyLong,inOpen[fillJ],inHigh[fillJ],inLow[fillJ],inClose[fillJ]);
+        }
+      }
+      sp->ringPos_BodyLongTrailingIdx = historyLen % sp->ringCap_BodyLongTrailingIdx;
+      sp->lag1_inOpen = inOpen[historyLen - 1];
+      sp->lag2_inOpen = inOpen[historyLen - 2];
+      sp->lag3_inOpen = inOpen[historyLen - 3];
+      sp->lag4_inOpen = inOpen[historyLen - 4];
+      sp->lag1_inHigh = inHigh[historyLen - 1];
+      sp->lag2_inHigh = inHigh[historyLen - 2];
+      sp->lag3_inHigh = inHigh[historyLen - 3];
+      sp->lag4_inHigh = inHigh[historyLen - 4];
+      sp->lag1_inLow = inLow[historyLen - 1];
+      sp->lag2_inLow = inLow[historyLen - 2];
+      sp->lag3_inLow = inLow[historyLen - 3];
+      sp->lag4_inLow = inLow[historyLen - 4];
+      sp->lag1_inClose = inClose[historyLen - 1];
+      sp->lag2_inClose = inClose[historyLen - 2];
+      sp->lag3_inClose = inClose[historyLen - 3];
+      sp->lag4_inClose = inClose[historyLen - 4];
+      sp->outRangeBegIdx = *outBegIdx;
+      sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
+      *stream = sp;
+      return TA_SUCCESS;
+      }
+      else
+      {
+      /* Do the calculation using tight loops. */
+      /* Add-up the initial period, except for the last value. */
+      BodyLongPeriodTotal = 0;
+      BodyLongTrailingIdx = startIdx - BodyLong_avgPeriod;
+      i = BodyLongTrailingIdx;
+      while( i < startIdx )
+      {
+         BodyLongPeriodTotal += TA_CANDLERANGE_OF(BodyLong_rangeType,i - 4);
+         i += 1;
+      }
+      i = startIdx;
+      /* Proceed with the calculation for the requested range.
+       * Must have:
+       * - first candle: long black (white)
+       * - second candle: black (white) day whose body gaps down (up)
+       * - third candle: black or white day with lower (higher) high and lower (higher) low than prior candle's
+       * - fourth candle: black (white) day with lower (higher) high and lower (higher) low than prior candle's
+       * - fifth candle: white (black) day that closes inside the gap, erasing the prior 3 days
+       * The meaning of "long" is specified with TA_SetCandleSettings
+       */
+      outIdx = 0;
+      do
+      {
+         if( ((((inClose[i - 4] >= inOpen[i - 4]) == (inClose[i - 3] >= inOpen[i - 3])) + /* 1st, 2nd, 4th same color, 5th opposite */
+             ((inClose[i - 3] >= inOpen[i - 3]) == (inClose[i - 1] >= inOpen[i - 1])) + ((inClose[i - 1] >= inOpen[i - 1]) != (inClose[i] >= inOpen[i]))) == 3) )
+         {
+            outInteger[outIdx++ * outStride] = ((((inClose[i] >= inOpen[i]) ? 1 : -1) * 100) & -(int)(((fabs(inClose[i - 4] - inOpen[i - 4]) > TA_CANDLEAVERAGE_OF(BodyLong_rangeType,BodyLong_avgPeriod,BodyLong_factor,BodyLongPeriodTotal,i - 4)) & /* 1st long */
+                (((!(inClose[i - 4] >= inOpen[i - 4])) & /* when 1st is black: */
+                ((inOpen[i - 3] < inOpen[i - 4]) & (inOpen[i - 3] < inClose[i - 4]) & (inClose[i - 3] < inOpen[i - 4]) & (inClose[i - 3] < inClose[i - 4])) & /* 2nd gaps down */
+                (inHigh[i - 2] < inHigh[i - 3]) & (inLow[i - 2] < inLow[i - 3]) & /* 3rd has lower high and low than 2nd */
+                (inHigh[i - 1] < inHigh[i - 2]) & (inLow[i - 1] < inLow[i - 2]) & /* 4th has lower high and low than 3rd */
+                (inClose[i] > inOpen[i - 3]) & (inClose[i] < inClose[i - 4])) | /* 5th closes inside the gap */
+                ((inClose[i - 4] >= inOpen[i - 4]) &     /* when 1st is white: */
+                ((inOpen[i - 3] > inOpen[i - 4]) & (inOpen[i - 3] > inClose[i - 4]) & (inClose[i - 3] > inOpen[i - 4]) & (inClose[i - 3] > inClose[i - 4])) & /* 2nd gaps up */
+                (inHigh[i - 2] > inHigh[i - 3]) & (inLow[i - 2] > inLow[i - 3]) & /* 3rd has higher high and low than 2nd */
+                (inHigh[i - 1] > inHigh[i - 2]) & (inLow[i - 1] > inLow[i - 2]) & /* 4th has higher high and low than 3rd */
+                (inClose[i] < inOpen[i - 3]) & (inClose[i] > inClose[i - 4])))))); /* 5th closes inside the gap */
+         } else 
+         {
+            outInteger[outIdx++ * outStride] = 0;
+         }
+         /* add the current range and subtract the first range: this is done after the pattern recognition
+          * when avgPeriod is not 0, that means "compare with the previous candles" (it excludes the current candle)
+          */
+         BodyLongPeriodTotal += TA_CANDLERANGE_OF(BodyLong_rangeType,i - 4) - TA_CANDLERANGE_OF(BodyLong_rangeType,BodyLongTrailingIdx - 4);
+         i += 1;
+         BodyLongTrailingIdx += 1;
+      } while( i <= endIdx );
+      /* All done. Indicate the output limits and return. */
+      *outNBElement= outIdx;
+      *outBegIdx= startIdx;
+
+      /* Capture the live batch state into the handle. */
+      sp = (struct TA_CDLBREAKAWAY_Stream *)TA_Malloc( sizeof(*sp) );
+      if( !sp ) { return TA_ALLOC_ERR; }
+      memset( sp, 0, sizeof(*sp) );
+      sp->BodyLongPeriodTotal = BodyLongPeriodTotal;
+      sp->ringLag_BodyLongTrailingIdx = (int)(i - BodyLongTrailingIdx);
+      sp->ringCap_BodyLongTrailingIdx = sp->ringLag_BodyLongTrailingIdx + 5;
+      if( sp->ringLag_BodyLongTrailingIdx < 0 || sp->ringCap_BodyLongTrailingIdx > historyLen ) { TA_CDLBREAKAWAY_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(217); }
+      { size_t allocN = (size_t)(sp->ringCap_BodyLongTrailingIdx > 0 ? sp->ringCap_BodyLongTrailingIdx : 1);
+        sp->ring_BodyLongTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
+        if( !sp->ring_BodyLongTrailingIdx_derived ) { TA_CDLBREAKAWAY_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+        { int fillJ;
+          for( fillJ = historyLen - sp->ringCap_BodyLongTrailingIdx; fillJ < historyLen; fillJ++ )
+             sp->ring_BodyLongTrailingIdx_derived[fillJ % sp->ringCap_BodyLongTrailingIdx] = TA_STREAM_CANDLERANGE(BodyLong,inOpen[fillJ],inHigh[fillJ],inLow[fillJ],inClose[fillJ]);
+        }
+      }
+      sp->ringPos_BodyLongTrailingIdx = historyLen % sp->ringCap_BodyLongTrailingIdx;
+      sp->lag1_inOpen = inOpen[historyLen - 1];
+      sp->lag2_inOpen = inOpen[historyLen - 2];
+      sp->lag3_inOpen = inOpen[historyLen - 3];
+      sp->lag4_inOpen = inOpen[historyLen - 4];
+      sp->lag1_inHigh = inHigh[historyLen - 1];
+      sp->lag2_inHigh = inHigh[historyLen - 2];
+      sp->lag3_inHigh = inHigh[historyLen - 3];
+      sp->lag4_inHigh = inHigh[historyLen - 4];
+      sp->lag1_inLow = inLow[historyLen - 1];
+      sp->lag2_inLow = inLow[historyLen - 2];
+      sp->lag3_inLow = inLow[historyLen - 3];
+      sp->lag4_inLow = inLow[historyLen - 4];
+      sp->lag1_inClose = inClose[historyLen - 1];
+      sp->lag2_inClose = inClose[historyLen - 2];
+      sp->lag3_inClose = inClose[historyLen - 3];
+      sp->lag4_inClose = inClose[historyLen - 4];
+      sp->outRangeBegIdx = *outBegIdx;
+      sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
+      *stream = sp;
+      return TA_SUCCESS;
+      }
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CDLBREAKAWAY_OpenFillFrame( struct TA_CDLBREAKAWAY_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[] )
+{
+   return TA_CDLBREAKAWAY_OpenBody( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CDLBREAKAWAY_OpenSinkFrame( struct TA_CDLBREAKAWAY_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[] )
+{
+   int sink_outInteger = 0;
+   TA_RetCode retCode = TA_CDLBREAKAWAY_OpenBody( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, &sink_outInteger, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outInteger ) *outInteger = sink_outInteger;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_CDLBREAKAWAY_OpenImpl( struct TA_CDLBREAKAWAY_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_CDLBREAKAWAY_OpenFillFrame( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger ) : TA_CDLBREAKAWAY_OpenSinkFrame( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger );
 }
 
 /* Private function, not in public API. */
@@ -485,8 +1086,7 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_Open( TA_CDLBREAKAWAY_Stream **stream, con
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
    return TA_CDLBREAKAWAY_OpenInternal( stream, inOpen, inHigh, inLow, inClose, 0, historyLen, outInteger );
 }
@@ -495,8 +1095,7 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_OpenAndFill( TA_CDLBREAKAWAY_Stream **stre
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inOpen || !inHigh || !inLow || !inClose || !outBegIdx || !outNBElement || !outInteger ) return TA_BAD_PARAM;
    if( (const void *)outInteger == (const void *)inOpen || (const void *)outInteger == (const void *)inHigh || (const void *)outInteger == (const void *)inLow || (const void *)outInteger == (const void *)inClose ) return TA_BAD_PARAM;
    return TA_CDLBREAKAWAY_OpenAndFillInternal( stream, inOpen, inHigh, inLow, inClose, 0, historyLen, outBegIdx, outNBElement, outInteger );
@@ -510,38 +1109,52 @@ TA_RetCode TA_CDLBREAKAWAY_OpenAndFillInternal( struct TA_CDLBREAKAWAY_Stream **
 
 TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_Update( TA_CDLBREAKAWAY_Stream *stream, double inOpen, double inHigh, double inLow, double inClose, int *outInteger )
 {
-   if( !stream || !outInteger ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outInteger ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inOpen ) || !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
    TA_CDLBREAKAWAY_StepImpl( stream, inOpen, inHigh, inLow, inClose, outInteger );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_Peek( const TA_CDLBREAKAWAY_Stream *stream, double inOpen, double inHigh, double inLow, double inClose, int *outInteger )
 {
-   struct TA_CDLBREAKAWAY_Stream scratch;
+   const struct TA_CDLBREAKAWAY_Stream *sp = stream;
 
    if( !stream || !outInteger ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inOpen ) || !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.ring_BodyLongTrailingIdx_derived = stream->ringMirror_BodyLongTrailingIdx_derived;
-   memcpy( scratch.ring_BodyLongTrailingIdx_derived, stream->ring_BodyLongTrailingIdx_derived, sizeof(double) * (size_t)(stream->ringCap_BodyLongTrailingIdx > 0 ? stream->ringCap_BodyLongTrailingIdx : 1) );
-   TA_CDLBREAKAWAY_StepImpl( &scratch, inOpen, inHigh, inLow, inClose, outInteger );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_UpdateAndFill( TA_CDLBREAKAWAY_Stream *stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int barCount, int outInteger[] )
-{
-   int i;
-
-   if( !stream || !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outInteger == (const void *)inOpen || (const void *)outInteger == (const void *)inHigh || (const void *)outInteger == (const void *)inLow || (const void *)outInteger == (const void *)inClose ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   if( ((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : -1) == ((sp->lag3_inClose >= sp->lag3_inOpen) ? 1 : -1) && /* 1st, 2nd, 4th same color, 5th opposite */
+       ((sp->lag3_inClose >= sp->lag3_inOpen) ? 1 : -1) == ((sp->lag1_inClose >= sp->lag1_inOpen) ? 1 : -1) &&
+       ((sp->lag1_inClose >= sp->lag1_inOpen) ? 1 : -1) == -((inClose >= inOpen) ? 1 : -1) )
    {
-      if( !TA_IS_FINITE( inOpen[i] ) || !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inClose[i] ) ) return TA_BAD_PARAM;
-      TA_CDLBREAKAWAY_StepImpl( stream, inOpen[i], inHigh[i], inLow[i], inClose[i], &outInteger[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      if( fabs(sp->lag4_inClose - sp->lag4_inOpen) > TA_STREAM_CANDLEAVERAGE(BodyLong,sp->BodyLongPeriodTotal,sp->lag4_inOpen,sp->lag4_inHigh,sp->lag4_inLow,sp->lag4_inClose) && /* 1st long */
+          ((((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : -1) == -1 && /* when 1st is black: */
+            ((max(sp->lag3_inOpen,sp->lag3_inClose) < min(sp->lag4_inOpen,sp->lag4_inClose)) ? 1 : 0) && /* 2nd gaps down */
+            sp->lag2_inHigh < sp->lag3_inHigh &&
+            sp->lag2_inLow < sp->lag3_inLow &&                        /* 3rd has lower high and low than 2nd */
+            sp->lag1_inHigh < sp->lag2_inHigh &&
+            sp->lag1_inLow < sp->lag2_inLow &&                        /* 4th has lower high and low than 3rd */
+            inClose > sp->lag3_inOpen &&
+            inClose < sp->lag4_inClose) ||                            /* 5th closes inside the gap */
+           (((sp->lag4_inClose >= sp->lag4_inOpen) ? 1 : -1) == 1 &&  /* when 1st is white: */
+            ((min(sp->lag3_inOpen,sp->lag3_inClose) > max(sp->lag4_inOpen,sp->lag4_inClose)) ? 1 : 0) && /* 2nd gaps up */
+            sp->lag2_inHigh > sp->lag3_inHigh &&
+            sp->lag2_inLow > sp->lag3_inLow &&                        /* 3rd has higher high and low than 2nd */
+            sp->lag1_inHigh > sp->lag2_inHigh &&
+            sp->lag1_inLow > sp->lag2_inLow &&                        /* 4th has higher high and low than 3rd */
+            inClose < sp->lag3_inOpen &&
+            inClose > sp->lag4_inClose)) )                            /* 5th closes inside the gap */
+      {
+         *outInteger= ((inClose >= inOpen) ? 1 : -1) * 100;
+      } else 
+      {
+         *outInteger= 0;
+      }
+   } else 
+   {
+      *outInteger= 0;
    }
    return TA_SUCCESS;
 }
@@ -549,6 +1162,50 @@ TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_UpdateAndFill( TA_CDLBREAKAWAY_Stream *str
 TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_Close( TA_CDLBREAKAWAY_Stream *stream )
 {
    TA_CDLBREAKAWAY_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_Value( const TA_CDLBREAKAWAY_Stream *stream, int *outInteger )
+{
+   if( !stream || !outInteger ) return TA_BAD_PARAM;
+   *outInteger = stream->cur_outInteger;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_OutRange( const TA_CDLBREAKAWAY_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_Advance( TA_CDLBREAKAWAY_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLBREAKAWAY_Clone( const TA_CDLBREAKAWAY_Stream *stream, TA_CDLBREAKAWAY_Stream **clone )
+{
+   struct TA_CDLBREAKAWAY_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_CDLBREAKAWAY_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->ring_BodyLongTrailingIdx_derived = NULL;
+   if( stream->ring_BodyLongTrailingIdx_derived )
+   { size_t copyN = (size_t)(sp->ringCap_BodyLongTrailingIdx > 0 ? sp->ringCap_BodyLongTrailingIdx : 1);
+     sp->ring_BodyLongTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_BodyLongTrailingIdx_derived ) { TA_CDLBREAKAWAY_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_BodyLongTrailingIdx_derived, stream->ring_BodyLongTrailingIdx_derived, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

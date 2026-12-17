@@ -61,6 +61,7 @@
  *                signal line and the histogram in a single lockstep
  *                pass (bit-exact, no temporary buffers).
  *  080926 MF,CC  Explicit no-smoothing signal at a signal period of 1.
+ *  112726 MF,CC  Seed on the first bar under TA_EMAVariation_FIRST_BAR_SEED (#622).
  */
 
 TA_LIB_API int TA_MACD_Lookback( int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod )
@@ -96,6 +97,15 @@ TA_LIB_API int TA_MACD_Lookback( int optInFastPeriod, int optInSlowPeriod, int o
    return TA_EMA_Lookback(optInSlowPeriod) + TA_EMA_Lookback(optInSignalPeriod);
 }
 
+TA_LIB_API int TA_MACD_DisplayShift( int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, int outputIdx )
+{
+   if( TA_MACD_Lookback( optInFastPeriod, optInSlowPeriod, optInSignalPeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 3 )
+      return INT_MIN;
+   return 0;
+}
+
 TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_MACD( int    startIdx,
                                int    endIdx,
@@ -117,16 +127,21 @@ TA_LIB_API TA_RetCode TA_MACD( int    startIdx,
    double slowK;
    double fastK;
    double signalK;
+   double slowBeta;
+   double fastBeta;
+   double signalBeta;
    int i;
    int today;
    int outIdx;
    int tempInteger;
    int lookbackTotal;
    int lookbackSignal;
+   int lookbackSlow;
+   int fastToday;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
@@ -164,41 +179,54 @@ TA_LIB_API TA_RetCode TA_MACD( int    startIdx,
       optInSlowPeriod = optInFastPeriod;
       optInFastPeriod = tempInteger;
    }
-   /* Catch special case for fix 26/12 MACD.
-    * Use hardcoded k values matching the original algorithm.
+   /* The fixed 26/12 MACD: k of 0.075 and 0.15, as near as a pair summing
+    * to exactly 1.0 comes.
     */
    if( optInSlowPeriod == 0 )
    {
       /* Fix 26 */
       optInSlowPeriod = 26;
-      slowK = 0.075;
+      slowBeta = 1.0 - 0.075;
    } else 
    {
-      slowK = 2.0 / (double)(optInSlowPeriod + 1);
+      slowBeta = (double)(optInSlowPeriod - 1) / (double)(optInSlowPeriod + 1);
+   }
+   slowK = 1.0 - slowBeta;
+   if( slowBeta < 0.5 )
+   {
+      slowBeta = 1.0 - slowK;
    }
    if( optInFastPeriod == 0 )
    {
       /* Fix 12 */
       optInFastPeriod = 12;
-      fastK = 0.15;
+      fastBeta = 1.0 - 0.15;
    } else 
    {
-      fastK = 2.0 / (double)(optInFastPeriod + 1);
+      fastBeta = (double)(optInFastPeriod - 1) / (double)(optInFastPeriod + 1);
+   }
+   fastK = 1.0 - fastBeta;
+   if( fastBeta < 0.5 )
+   {
+      fastBeta = 1.0 - fastK;
    }
    /* A signal period of 1 disables signal-line smoothing: the signal IS the
-    * MACD line and the histogram is exactly zero. signalK is then exactly
-    * 1.0, so the recursion below reduces to (x-prev)+prev -- which returns x
-    * only while consecutive MACD-line values stay within a factor of two of
-    * each other. The MACD line oscillates through zero, so it leaves that
-    * window on ordinary data; hence the explicit arm at each step.
+    * MACD line and the histogram is exactly zero. The recursion
+    * below, at a k of 1.0 and a beta of 0.0, does not keep the sign of a
+    * -0.0 line value; hence the explicit arm at each step.
     */
-   signalK = 2.0 / (double)(optInSignalPeriod + 1);
+   signalBeta = (double)(optInSignalPeriod - 1) / (double)(optInSignalPeriod + 1);
+   signalK = 1.0 - signalBeta;
+   if( signalBeta < 0.5 )
+   {
+      signalBeta = 1.0 - signalK;
+   }
    lookbackSignal = TA_EMA_Lookback(optInSignalPeriod);
    /* Move up the start index if there is not
     * enough initial data.
     */
-   lookbackTotal = lookbackSignal;
-   lookbackTotal += TA_EMA_Lookback(optInSlowPeriod);
+   lookbackSlow = TA_EMA_Lookback(optInSlowPeriod);
+   lookbackTotal = lookbackSignal + lookbackSlow;
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -217,53 +245,74 @@ TA_LIB_API TA_RetCode TA_MACD( int    startIdx,
     *
     * The arithmetic order below is the bit-exactness contract
     * (do not reorder or fuse operations):
-    *  - EMA recursion: ((x-prev)*k)+prev.
-    *  - Default compatibility: each EMA is seeded with the sum of
-    *    its first 'period' inputs, accumulated from 0.0 in input
-    *    order, divided by the period. The fast and slow seed
-    *    windows end on the same bar. The signal EMA is seeded the
-    *    same way from the first 'signal period' MACD-line values.
-    *  - Metastock compatibility: the fast and slow EMA are seeded
-    *    from inReal[0], the signal EMA from the first MACD-line
-    *    value.
-    * Output alignment is identical for all compatibility modes;
-    * only the seed values differ.
+    *  - EMA recursion: k*x + beta*prev, with ema.c's k and beta.
+    *  - Each EMA's default seed is the sum of its first 'period'
+    *    inputs, accumulated from 0.0 in input order, divided by
+    *    the period. The signal EMA's is formed the same way from the
+    *    first 'signal period' MACD-line values.
     *
     * In-place (an output == inReal) is supported: outputs at
     * [outIdx] are written only after inReal[startIdx+outIdx] was
     * read.
     */
-   if( TA_GLOBALS_COMPATIBILITY == TA_COMPATIBILITY_DEFAULT )
+   /* The first-bar seed does not move with startIdx: both price EMA
+    * start on inReal[0], the signal EMA on the first MACD-line value of
+    * the call.
+    */
+   if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+   {
+      prevFast = inReal[0];
+      prevSlow = inReal[0];
+      today = 1;
+      while( today <= startIdx - lookbackSignal )
+      {
+         tempReal = inReal[today++];
+         prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
+      }
+      macdValue = prevFast - prevSlow;
+      prevSignal = macdValue;
+   } else 
    {
       /* Seed each price EMA with a simple average of its first
-       * 'period' price bars. The fast window is the tail of the
-       * slow window: consume the leading slow-only bars first,
-       * then accumulate both over the shared bars.
+       * 'period' price bars, each window placed by that EMA's own
+       * lookback, so that the line is TA_EMA(fast) - TA_EMA(slow) bit
+       * for bit. The slow EMA then runs alone to the end of the fast
+       * window.
+       *
+       * ema_lookback(n) - n must never decrease as n grows: a fast
+       * window ending before the slow one would skip bars of the fast
+       * EMA, and one starting before it would read below the lookback.
        */
       today = startIdx - lookbackTotal;
       tempReal = 0.0;
-      i = optInSlowPeriod - optInFastPeriod;
+      i = optInSlowPeriod;
       while( i-- > 0 )
       {
          tempReal += inReal[today++];
       }
+      prevSlow = tempReal / optInSlowPeriod;
+      fastToday = startIdx - lookbackTotal + (lookbackSlow - TA_EMA_Lookback(optInFastPeriod));
       prevFast = 0.0;
       i = optInFastPeriod;
       while( i-- > 0 )
       {
-         prevFast += inReal[today];
-         tempReal += inReal[today++];
+         prevFast += inReal[fastToday++];
       }
-      prevSlow = tempReal / optInSlowPeriod;
       prevFast = prevFast / optInFastPeriod;
+      while( today < fastToday )
+      {
+         tempReal = inReal[today++];
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
+      }
       /* Advance both EMA through their unstable period, up to the
        * first MACD-line bar.
        */
       while( today <= startIdx - lookbackSignal )
       {
          tempReal = inReal[today++];
-         prevFast = fma(tempReal - prevFast, fastK, prevFast);
-         prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+         prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
       }
       macdValue = prevFast - prevSlow;
       /* Seed the signal EMA with a simple average of the first
@@ -276,30 +325,12 @@ TA_LIB_API TA_RetCode TA_MACD( int    startIdx,
       while( i-- > 0 )
       {
          tempReal = inReal[today++];
-         prevFast = fma(tempReal - prevFast, fastK, prevFast);
-         prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+         prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
          macdValue = prevFast - prevSlow;
          prevSignal += macdValue;
       }
       prevSignal = prevSignal / optInSignalPeriod;
-   } else 
-   {
-      /* Metastock/Tradestation: seed the fast and slow EMA with
-       * inReal[0], advance them in lockstep up to the first
-       * MACD-line bar, then seed the signal EMA with the first
-       * MACD-line value.
-       */
-      prevFast = inReal[0];
-      prevSlow = inReal[0];
-      today = 1;
-      while( today <= startIdx - lookbackSignal )
-      {
-         tempReal = inReal[today++];
-         prevFast = fma(tempReal - prevFast, fastK, prevFast);
-         prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
-      }
-      macdValue = prevFast - prevSlow;
-      prevSignal = macdValue;
    }
    /* Advance everything in lockstep through the unstable period
     * of the signal EMA, up to the first output bar.
@@ -307,15 +338,15 @@ TA_LIB_API TA_RetCode TA_MACD( int    startIdx,
    while( today <= startIdx )
    {
       tempReal = inReal[today++];
-      prevFast = fma(tempReal - prevFast, fastK, prevFast);
-      prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+      prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+      prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
       macdValue = prevFast - prevSlow;
       if( optInSignalPeriod == 1 )
       {
          prevSignal = macdValue;
       } else 
       {
-         prevSignal = fma(macdValue - prevSignal, signalK, prevSignal);
+         prevSignal = fma(signalBeta, prevSignal, signalK * macdValue);
       }
    }
    /* Stable zone: keep advancing in lockstep and write the three
@@ -328,15 +359,15 @@ TA_LIB_API TA_RetCode TA_MACD( int    startIdx,
    while( today <= endIdx )
    {
       tempReal = inReal[today++];
-      prevFast = fma(tempReal - prevFast, fastK, prevFast);
-      prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+      prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+      prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
       macdValue = prevFast - prevSlow;
       if( optInSignalPeriod == 1 )
       {
          prevSignal = macdValue;
       } else 
       {
-         prevSignal = fma(macdValue - prevSignal, signalK, prevSignal);
+         prevSignal = fma(signalBeta, prevSignal, signalK * macdValue);
       }
       outMACD[outIdx] = macdValue;
       outMACDSignal[outIdx] = prevSignal;
@@ -370,16 +401,21 @@ TA_RetCode TA_S_MACD( int    startIdx,
    double slowK;
    double fastK;
    double signalK;
+   double slowBeta;
+   double fastBeta;
+   double signalBeta;
    int i;
    int today;
    int outIdx;
    int tempInteger;
    int lookbackTotal;
    int lookbackSignal;
+   int lookbackSlow;
+   int fastToday;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
@@ -416,23 +452,38 @@ TA_RetCode TA_S_MACD( int    startIdx,
    if( optInSlowPeriod == 0 )
    {
       optInSlowPeriod = 26;
-      slowK = 0.075;
+      slowBeta = 1.0 - 0.075;
    } else 
    {
-      slowK = 2.0 / (double)(optInSlowPeriod + 1);
+      slowBeta = (double)(optInSlowPeriod - 1) / (double)(optInSlowPeriod + 1);
+   }
+   slowK = 1.0 - slowBeta;
+   if( slowBeta < 0.5 )
+   {
+      slowBeta = 1.0 - slowK;
    }
    if( optInFastPeriod == 0 )
    {
       optInFastPeriod = 12;
-      fastK = 0.15;
+      fastBeta = 1.0 - 0.15;
    } else 
    {
-      fastK = 2.0 / (double)(optInFastPeriod + 1);
+      fastBeta = (double)(optInFastPeriod - 1) / (double)(optInFastPeriod + 1);
    }
-   signalK = 2.0 / (double)(optInSignalPeriod + 1);
+   fastK = 1.0 - fastBeta;
+   if( fastBeta < 0.5 )
+   {
+      fastBeta = 1.0 - fastK;
+   }
+   signalBeta = (double)(optInSignalPeriod - 1) / (double)(optInSignalPeriod + 1);
+   signalK = 1.0 - signalBeta;
+   if( signalBeta < 0.5 )
+   {
+      signalBeta = 1.0 - signalK;
+   }
    lookbackSignal = TA_EMA_Lookback(optInSignalPeriod);
-   lookbackTotal = lookbackSignal;
-   lookbackTotal += TA_EMA_Lookback(optInSlowPeriod);
+   lookbackSlow = TA_EMA_Lookback(optInSlowPeriod);
+   lookbackTotal = lookbackSignal + lookbackSlow;
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -443,29 +494,47 @@ TA_RetCode TA_S_MACD( int    startIdx,
       *outNBElement= 0;
       return TA_SUCCESS;
    }
-   if( TA_GLOBALS_COMPATIBILITY == TA_COMPATIBILITY_DEFAULT )
+   if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+   {
+      prevFast = (double)inReal[0];
+      prevSlow = (double)inReal[0];
+      today = 1;
+      while( today <= startIdx - lookbackSignal )
+      {
+         tempReal = (double)inReal[today++];
+         prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
+      }
+      macdValue = prevFast - prevSlow;
+      prevSignal = macdValue;
+   } else 
    {
       today = startIdx - lookbackTotal;
       tempReal = 0.0;
-      i = optInSlowPeriod - optInFastPeriod;
+      i = optInSlowPeriod;
       while( i-- > 0 )
       {
          tempReal += (double)inReal[today++];
       }
+      prevSlow = tempReal / optInSlowPeriod;
+      fastToday = startIdx - lookbackTotal + (lookbackSlow - TA_EMA_Lookback(optInFastPeriod));
       prevFast = 0.0;
       i = optInFastPeriod;
       while( i-- > 0 )
       {
-         prevFast += (double)inReal[today];
-         tempReal += (double)inReal[today++];
+         prevFast += (double)inReal[fastToday++];
       }
-      prevSlow = tempReal / optInSlowPeriod;
       prevFast = prevFast / optInFastPeriod;
+      while( today < fastToday )
+      {
+         tempReal = (double)inReal[today++];
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
+      }
       while( today <= startIdx - lookbackSignal )
       {
          tempReal = (double)inReal[today++];
-         prevFast = fma(tempReal - prevFast, fastK, prevFast);
-         prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+         prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
       }
       macdValue = prevFast - prevSlow;
       prevSignal = 0.0;
@@ -474,38 +543,25 @@ TA_RetCode TA_S_MACD( int    startIdx,
       while( i-- > 0 )
       {
          tempReal = (double)inReal[today++];
-         prevFast = fma(tempReal - prevFast, fastK, prevFast);
-         prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+         prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
          macdValue = prevFast - prevSlow;
          prevSignal += macdValue;
       }
       prevSignal = prevSignal / optInSignalPeriod;
-   } else 
-   {
-      prevFast = (double)inReal[0];
-      prevSlow = (double)inReal[0];
-      today = 1;
-      while( today <= startIdx - lookbackSignal )
-      {
-         tempReal = (double)inReal[today++];
-         prevFast = fma(tempReal - prevFast, fastK, prevFast);
-         prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
-      }
-      macdValue = prevFast - prevSlow;
-      prevSignal = macdValue;
    }
    while( today <= startIdx )
    {
       tempReal = (double)inReal[today++];
-      prevFast = fma(tempReal - prevFast, fastK, prevFast);
-      prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+      prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+      prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
       macdValue = prevFast - prevSlow;
       if( optInSignalPeriod == 1 )
       {
          prevSignal = macdValue;
       } else 
       {
-         prevSignal = fma(macdValue - prevSignal, signalK, prevSignal);
+         prevSignal = fma(signalBeta, prevSignal, signalK * macdValue);
       }
    }
    outMACD[0] = macdValue;
@@ -515,15 +571,15 @@ TA_RetCode TA_S_MACD( int    startIdx,
    while( today <= endIdx )
    {
       tempReal = (double)inReal[today++];
-      prevFast = fma(tempReal - prevFast, fastK, prevFast);
-      prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+      prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+      prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
       macdValue = prevFast - prevSlow;
       if( optInSignalPeriod == 1 )
       {
          prevSignal = macdValue;
       } else 
       {
-         prevSignal = fma(macdValue - prevSignal, signalK, prevSignal);
+         prevSignal = fma(signalBeta, prevSignal, signalK * macdValue);
       }
       outMACD[outIdx] = macdValue;
       outMACDSignal[outIdx] = prevSignal;
@@ -538,56 +594,64 @@ TA_RetCode TA_S_MACD( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_MACD_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_MACD_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_MACD_Value). */
+   double cur_outMACD;
+   double cur_outMACDSignal;
+   double cur_outMACDHist;
    int optInFastPeriod;
    int optInSlowPeriod;
    int optInSignalPeriod;
    double prevFast;
    double prevSlow;
    double prevSignal;
+   double pad_0;
    double slowK;
    double fastK;
    double signalK;
+   double slowBeta;
+   double fastBeta;
+   double signalBeta;
 };
 
 /* Private function, not in public API. */
-static void TA_MACD_StepImpl( struct TA_MACD_Stream *sp, double inReal, double *outMACD, double *outMACDSignal, double *outMACDHist )
+static TA_FMA_STEP_INLINE void TA_MACD_StepImpl( struct TA_MACD_Stream *sp, double inReal, double *outMACD, double *outMACDSignal, double *outMACDHist )
 {
    double macdValue;
    double tempReal;
-   double prevSignal = sp->prevSignal;
+   double prevSignal;
 
+   prevSignal = sp->prevSignal;
    tempReal = inReal;
-   sp->prevFast = fma(tempReal - sp->prevFast, sp->fastK, sp->prevFast);
-   sp->prevSlow = fma(tempReal - sp->prevSlow, sp->slowK, sp->prevSlow);
+   sp->prevFast = fma(sp->fastBeta, sp->prevFast, sp->fastK * tempReal);
+   sp->prevSlow = fma(sp->slowBeta, sp->prevSlow, sp->slowK * tempReal);
    macdValue = sp->prevFast - sp->prevSlow;
    if( sp->optInSignalPeriod == 1 )
    {
       prevSignal = macdValue;
    } else 
    {
-      prevSignal = fma(macdValue - prevSignal, sp->signalK, prevSignal);
+      prevSignal = fma(sp->signalBeta, prevSignal, sp->signalK * macdValue);
    }
    *outMACD= macdValue;
    *outMACDSignal= prevSignal;
    *outMACDHist= macdValue - prevSignal;
+   sp->cur_outMACD = *outMACD;
+   sp->cur_outMACDSignal = *outMACDSignal;
+   sp->cur_outMACDHist = *outMACDHist;
    sp->prevSignal = prevSignal;
 }
 
-static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, int *outBegIdx, int *outNBElement, double outMACD[], double outMACDSignal[], double outMACDHist[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, int *outBegIdx, int *outNBElement, double outMACD[], double outMACDSignal[], double outMACDHist[], int outStride )
 {
    struct TA_MACD_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outMACD || !outMACDSignal || !outMACDHist ) return TA_BAD_PARAM;
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
       optInFastPeriod = 12;
@@ -601,7 +665,7 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
       optInSignalPeriod = 9;
    else if( (int)optInSignalPeriod < 1 || (int)optInSignalPeriod > 100000 )
       return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -609,9 +673,6 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       double prevFast = 0.0;
@@ -622,12 +683,17 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
       double slowK = 0.0;
       double fastK = 0.0;
       double signalK = 0.0;
+      double slowBeta = 0.0;
+      double fastBeta = 0.0;
+      double signalBeta = 0.0;
       int i;
       int today;
       int outIdx;
       int tempInteger;
       int lookbackTotal;
       int lookbackSignal;
+      int lookbackSlow;
+      int fastToday;
       /* Make sure slow is really slower than
        * the fast period! if not, swap...
        */
@@ -638,41 +704,54 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
          optInSlowPeriod = optInFastPeriod;
          optInFastPeriod = tempInteger;
       }
-      /* Catch special case for fix 26/12 MACD.
-       * Use hardcoded k values matching the original algorithm.
+      /* The fixed 26/12 MACD: k of 0.075 and 0.15, as near as a pair summing
+       * to exactly 1.0 comes.
        */
       if( optInSlowPeriod == 0 )
       {
          /* Fix 26 */
          optInSlowPeriod = 26;
-         slowK = 0.075;
+         slowBeta = 1.0 - 0.075;
       } else 
       {
-         slowK = 2.0 / (double)(optInSlowPeriod + 1);
+         slowBeta = (double)(optInSlowPeriod - 1) / (double)(optInSlowPeriod + 1);
+      }
+      slowK = 1.0 - slowBeta;
+      if( slowBeta < 0.5 )
+      {
+         slowBeta = 1.0 - slowK;
       }
       if( optInFastPeriod == 0 )
       {
          /* Fix 12 */
          optInFastPeriod = 12;
-         fastK = 0.15;
+         fastBeta = 1.0 - 0.15;
       } else 
       {
-         fastK = 2.0 / (double)(optInFastPeriod + 1);
+         fastBeta = (double)(optInFastPeriod - 1) / (double)(optInFastPeriod + 1);
+      }
+      fastK = 1.0 - fastBeta;
+      if( fastBeta < 0.5 )
+      {
+         fastBeta = 1.0 - fastK;
       }
       /* A signal period of 1 disables signal-line smoothing: the signal IS the
-       * MACD line and the histogram is exactly zero. signalK is then exactly
-       * 1.0, so the recursion below reduces to (x-prev)+prev -- which returns x
-       * only while consecutive MACD-line values stay within a factor of two of
-       * each other. The MACD line oscillates through zero, so it leaves that
-       * window on ordinary data; hence the explicit arm at each step.
+       * MACD line and the histogram is exactly zero. The recursion
+       * below, at a k of 1.0 and a beta of 0.0, does not keep the sign of a
+       * -0.0 line value; hence the explicit arm at each step.
        */
-      signalK = 2.0 / (double)(optInSignalPeriod + 1);
+      signalBeta = (double)(optInSignalPeriod - 1) / (double)(optInSignalPeriod + 1);
+      signalK = 1.0 - signalBeta;
+      if( signalBeta < 0.5 )
+      {
+         signalBeta = 1.0 - signalK;
+      }
       lookbackSignal = TA_EMA_Lookback(optInSignalPeriod);
       /* Move up the start index if there is not
        * enough initial data.
        */
-      lookbackTotal = lookbackSignal;
-      lookbackTotal += TA_EMA_Lookback(optInSlowPeriod);
+      lookbackSlow = TA_EMA_Lookback(optInSlowPeriod);
+      lookbackTotal = lookbackSignal + lookbackSlow;
       if( startIdx < lookbackTotal )
       {
          startIdx = lookbackTotal;
@@ -691,53 +770,74 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
        *
        * The arithmetic order below is the bit-exactness contract
        * (do not reorder or fuse operations):
-       *  - EMA recursion: ((x-prev)*k)+prev.
-       *  - Default compatibility: each EMA is seeded with the sum of
-       *    its first 'period' inputs, accumulated from 0.0 in input
-       *    order, divided by the period. The fast and slow seed
-       *    windows end on the same bar. The signal EMA is seeded the
-       *    same way from the first 'signal period' MACD-line values.
-       *  - Metastock compatibility: the fast and slow EMA are seeded
-       *    from inReal[0], the signal EMA from the first MACD-line
-       *    value.
-       * Output alignment is identical for all compatibility modes;
-       * only the seed values differ.
+       *  - EMA recursion: k*x + beta*prev, with ema.c's k and beta.
+       *  - Each EMA's default seed is the sum of its first 'period'
+       *    inputs, accumulated from 0.0 in input order, divided by
+       *    the period. The signal EMA's is formed the same way from the
+       *    first 'signal period' MACD-line values.
        *
        * In-place (an output == inReal) is supported: outputs at
        * [outIdx] are written only after inReal[startIdx+outIdx] was
        * read.
        */
-      if( TA_GLOBALS_COMPATIBILITY == TA_COMPATIBILITY_DEFAULT )
+      /* The first-bar seed does not move with startIdx: both price EMA
+       * start on inReal[0], the signal EMA on the first MACD-line value of
+       * the call.
+       */
+      if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+      {
+         prevFast = inReal[0];
+         prevSlow = inReal[0];
+         today = 1;
+         while( today <= startIdx - lookbackSignal )
+         {
+            tempReal = inReal[today++];
+            prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+            prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
+         }
+         macdValue = prevFast - prevSlow;
+         prevSignal = macdValue;
+      } else 
       {
          /* Seed each price EMA with a simple average of its first
-          * 'period' price bars. The fast window is the tail of the
-          * slow window: consume the leading slow-only bars first,
-          * then accumulate both over the shared bars.
+          * 'period' price bars, each window placed by that EMA's own
+          * lookback, so that the line is TA_EMA(fast) - TA_EMA(slow) bit
+          * for bit. The slow EMA then runs alone to the end of the fast
+          * window.
+          *
+          * ema_lookback(n) - n must never decrease as n grows: a fast
+          * window ending before the slow one would skip bars of the fast
+          * EMA, and one starting before it would read below the lookback.
           */
          today = startIdx - lookbackTotal;
          tempReal = 0.0;
-         i = optInSlowPeriod - optInFastPeriod;
+         i = optInSlowPeriod;
          while( i-- > 0 )
          {
             tempReal += inReal[today++];
          }
+         prevSlow = tempReal / optInSlowPeriod;
+         fastToday = startIdx - lookbackTotal + (lookbackSlow - TA_EMA_Lookback(optInFastPeriod));
          prevFast = 0.0;
          i = optInFastPeriod;
          while( i-- > 0 )
          {
-            prevFast += inReal[today];
-            tempReal += inReal[today++];
+            prevFast += inReal[fastToday++];
          }
-         prevSlow = tempReal / optInSlowPeriod;
          prevFast = prevFast / optInFastPeriod;
+         while( today < fastToday )
+         {
+            tempReal = inReal[today++];
+            prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
+         }
          /* Advance both EMA through their unstable period, up to the
           * first MACD-line bar.
           */
          while( today <= startIdx - lookbackSignal )
          {
             tempReal = inReal[today++];
-            prevFast = fma(tempReal - prevFast, fastK, prevFast);
-            prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+            prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+            prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
          }
          macdValue = prevFast - prevSlow;
          /* Seed the signal EMA with a simple average of the first
@@ -750,30 +850,12 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
          while( i-- > 0 )
          {
             tempReal = inReal[today++];
-            prevFast = fma(tempReal - prevFast, fastK, prevFast);
-            prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+            prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+            prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
             macdValue = prevFast - prevSlow;
             prevSignal += macdValue;
          }
          prevSignal = prevSignal / optInSignalPeriod;
-      } else 
-      {
-         /* Metastock/Tradestation: seed the fast and slow EMA with
-          * inReal[0], advance them in lockstep up to the first
-          * MACD-line bar, then seed the signal EMA with the first
-          * MACD-line value.
-          */
-         prevFast = inReal[0];
-         prevSlow = inReal[0];
-         today = 1;
-         while( today <= startIdx - lookbackSignal )
-         {
-            tempReal = inReal[today++];
-            prevFast = fma(tempReal - prevFast, fastK, prevFast);
-            prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
-         }
-         macdValue = prevFast - prevSlow;
-         prevSignal = macdValue;
       }
       /* Advance everything in lockstep through the unstable period
        * of the signal EMA, up to the first output bar.
@@ -781,15 +863,15 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
       while( today <= startIdx )
       {
          tempReal = inReal[today++];
-         prevFast = fma(tempReal - prevFast, fastK, prevFast);
-         prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+         prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
          macdValue = prevFast - prevSlow;
          if( optInSignalPeriod == 1 )
          {
             prevSignal = macdValue;
          } else 
          {
-            prevSignal = fma(macdValue - prevSignal, signalK, prevSignal);
+            prevSignal = fma(signalBeta, prevSignal, signalK * macdValue);
          }
       }
       /* Stable zone: keep advancing in lockstep and write the three
@@ -802,15 +884,15 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
       while( today <= endIdx )
       {
          tempReal = inReal[today++];
-         prevFast = fma(tempReal - prevFast, fastK, prevFast);
-         prevSlow = fma(tempReal - prevSlow, slowK, prevSlow);
+         prevFast = fma(fastBeta, prevFast, fastK * tempReal);
+         prevSlow = fma(slowBeta, prevSlow, slowK * tempReal);
          macdValue = prevFast - prevSlow;
          if( optInSignalPeriod == 1 )
          {
             prevSignal = macdValue;
          } else 
          {
-            prevSignal = fma(macdValue - prevSignal, signalK, prevSignal);
+            prevSignal = fma(signalBeta, prevSignal, signalK * macdValue);
          }
          outMACD[outIdx * outStride] = macdValue;
          outMACDSignal[outIdx * outStride] = prevSignal;
@@ -834,15 +916,30 @@ static TA_RetCode TA_MACD_OpenImpl( struct TA_MACD_Stream **stream, const double
       sp->slowK = slowK;
       sp->fastK = fastK;
       sp->signalK = signalK;
+      sp->slowBeta = slowBeta;
+      sp->fastBeta = fastBeta;
+      sp->signalBeta = signalBeta;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outMACD = outMACD[(*outNBElement - 1) * outStride];
+      sp->cur_outMACDSignal = outMACDSignal[(*outNBElement - 1) * outStride];
+      sp->cur_outMACDHist = outMACDHist[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_MACD_OpenInternal( struct TA_MACD_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, double *outMACD, double *outMACDSignal, double *outMACDHist )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_MACD_OpenImplFma( struct TA_MACD_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, int *outBegIdx, int *outNBElement, double outMACD[], double outMACDSignal[], double outMACDHist[], int outStride )
+{
+   return TA_MACD_OpenImpl( stream, inReal, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outBegIdx, outNBElement, outMACD, outMACDSignal, outMACDHist, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_MACD_OpenImplPlain( struct TA_MACD_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, int *outBegIdx, int *outNBElement, double outMACD[], double outMACDSignal[], double outMACDHist[], int outStride )
+{
+   return TA_MACD_OpenImpl( stream, inReal, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outBegIdx, outNBElement, outMACD, outMACDSignal, outMACDHist, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_MACD_OpenSinkFma( struct TA_MACD_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, double *outMACD, double *outMACDSignal, double *outMACDHist )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -860,22 +957,39 @@ TA_RetCode TA_MACD_OpenInternal( struct TA_MACD_Stream **stream, const double in
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_MACD_OpenInternal( struct TA_MACD_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, double *outMACD, double *outMACDSignal, double *outMACDHist )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outMACD = 0.0;
+   double sink_outMACDSignal = 0.0;
+   double sink_outMACDHist = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_MACD_OpenImplFma( stream, inReal, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, &dummyBegIdx, &dummyNBElement, &sink_outMACD, &sink_outMACDSignal, &sink_outMACDHist, 0 ) : TA_MACD_OpenImplPlain( stream, inReal, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, &dummyBegIdx, &dummyNBElement, &sink_outMACD, &sink_outMACDSignal, &sink_outMACDHist, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outMACD = sink_outMACD;
+      *outMACDSignal = sink_outMACDSignal;
+      *outMACDHist = sink_outMACDHist;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_MACD_Open( TA_MACD_Stream **stream, const double inReal[], int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, double *outMACD, double *outMACDSignal, double *outMACDHist )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outMACD || !outMACDSignal || !outMACDHist ) return TA_BAD_PARAM;
-   return TA_MACD_OpenInternal( stream, inReal, 0, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outMACD, outMACDSignal, outMACDHist );
+   return TA_FMA_AVAILABLE ? TA_MACD_OpenSinkFma( stream, inReal, 0, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outMACD, outMACDSignal, outMACDHist ) : TA_MACD_OpenInternal( stream, inReal, 0, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outMACD, outMACDSignal, outMACDHist );
 }
 
 TA_LIB_API TA_RetCode TA_MACD_OpenAndFill( TA_MACD_Stream **stream, const double inReal[], int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, int *outBegIdx, int *outNBElement, double outMACD[], double outMACDSignal[], double outMACDHist[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outMACD || !outMACDSignal || !outMACDHist ) return TA_BAD_PARAM;
    if( (const void *)outMACD == (const void *)inReal || (const void *)outMACDSignal == (const void *)inReal || (const void *)outMACDHist == (const void *)inReal || (const void *)outMACD == (const void *)outMACDSignal || (const void *)outMACD == (const void *)outMACDHist || (const void *)outMACDSignal == (const void *)outMACDHist ) return TA_BAD_PARAM;
    return TA_MACD_OpenAndFillInternal( stream, inReal, 0, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outBegIdx, outNBElement, outMACD, outMACDSignal, outMACDHist );
@@ -884,48 +998,97 @@ TA_LIB_API TA_RetCode TA_MACD_OpenAndFill( TA_MACD_Stream **stream, const double
 /* Private function, not in public API. */
 TA_RetCode TA_MACD_OpenAndFillInternal( struct TA_MACD_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int optInSignalPeriod, int *outBegIdx, int *outNBElement, double outMACD[], double outMACDSignal[], double outMACDHist[] )
 {
-   return TA_MACD_OpenImpl( stream, inReal, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outBegIdx, outNBElement, outMACD, outMACDSignal, outMACDHist, 1 );
+   return TA_FMA_AVAILABLE ? TA_MACD_OpenImplFma( stream, inReal, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outBegIdx, outNBElement, outMACD, outMACDSignal, outMACDHist, 1 ) : TA_MACD_OpenImplPlain( stream, inReal, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInSignalPeriod, outBegIdx, outNBElement, outMACD, outMACDSignal, outMACDHist, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_MACD_Update( TA_MACD_Stream *stream, double inReal, double *outMACD, double *outMACDSignal, double *outMACDHist )
 {
-   if( !stream || !outMACD || !outMACDSignal || !outMACDHist ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outMACD || !outMACDSignal || !outMACDHist ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_MACD_StepImpl( stream, inReal, outMACD, outMACDSignal, outMACDHist );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_MACD_Peek( const TA_MACD_Stream *stream, double inReal, double *outMACD, double *outMACDSignal, double *outMACDHist )
 {
-   struct TA_MACD_Stream scratch;
+   const struct TA_MACD_Stream *sp = stream;
+   double macdValue;
+   double tempReal;
+   double prevFast;
+   double prevSignal;
+   double prevSlow;
 
    if( !stream || !outMACD || !outMACDSignal || !outMACDHist ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_MACD_StepImpl( &scratch, inReal, outMACD, outMACDSignal, outMACDHist );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_MACD_UpdateAndFill( TA_MACD_Stream *stream, const double inReal[], int barCount, double outMACD[], double outMACDSignal[], double outMACDHist[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outMACD || !outMACDSignal || !outMACDHist ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outMACD == (const void *)inReal || (const void *)outMACDSignal == (const void *)inReal || (const void *)outMACDHist == (const void *)inReal || (const void *)outMACD == (const void *)outMACDSignal || (const void *)outMACD == (const void *)outMACDHist || (const void *)outMACDSignal == (const void *)outMACDHist ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   prevFast = sp->prevFast;
+   prevSignal = sp->prevSignal;
+   prevSlow = sp->prevSlow;
+   tempReal = inReal;
+   prevFast = fma(sp->fastBeta, prevFast, sp->fastK * tempReal);
+   prevSlow = fma(sp->slowBeta, prevSlow, sp->slowK * tempReal);
+   macdValue = prevFast - prevSlow;
+   if( sp->optInSignalPeriod == 1 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_MACD_StepImpl( stream, inReal[i], &outMACD[i], &outMACDSignal[i], &outMACDHist[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      prevSignal = macdValue;
+   } else 
+   {
+      prevSignal = fma(sp->signalBeta, prevSignal, sp->signalK * macdValue);
    }
+   *outMACD= macdValue;
+   *outMACDSignal= prevSignal;
+   *outMACDHist= macdValue - prevSignal;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_MACD_Close( TA_MACD_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MACD_Value( const TA_MACD_Stream *stream, double *outMACD, double *outMACDSignal, double *outMACDHist )
+{
+   if( !stream || !outMACD || !outMACDSignal || !outMACDHist ) return TA_BAD_PARAM;
+   *outMACD = stream->cur_outMACD;
+   *outMACDSignal = stream->cur_outMACDSignal;
+   *outMACDHist = stream->cur_outMACDHist;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MACD_OutRange( const TA_MACD_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MACD_Advance( TA_MACD_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MACD_Clone( const TA_MACD_Stream *stream, TA_MACD_Stream **clone )
+{
+   struct TA_MACD_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_MACD_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

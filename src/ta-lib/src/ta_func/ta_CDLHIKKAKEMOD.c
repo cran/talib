@@ -53,21 +53,31 @@
  *
  * Change history:
  *
- *  MMDDYY BY   Description
+ *  MMDDYY BY     Description
  *  -------------------------------------------------------------------
- *  122605 AC   Creation
- *  071226 MF,CC Streaming-friendly rewrite: carry the confirmation state
- *               (countdown + cached 3rd-candle high/low) instead of the absolute
- *               bar index, so the per-bar logic reads no cursor. Bit-identical
- *               batch results (verified vs v0.6.4).
+ *  122605 AC     Creation
+ *  071226 MF,CC  Streaming-friendly rewrite: carry the confirmation state
+ *                (countdown + cached 3rd-candle high/low) instead of the absolute
+ *                bar index, so the per-bar logic reads no cursor. Bit-identical
+ *                batch results (verified vs v0.6.4).
+ *  100426 MF,CC  Remove the outInteger comment, which misstated the values
  */
+
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC optimize("no-split-paths")
+#endif
 
 TA_LIB_API int TA_CDLHIKKAKEMOD_Lookback( void )
 {
-   int Near_rangeType = TA_Globals->candleSettings[TA_Near].rangeType;
    int Near_avgPeriod = TA_Globals->candleSettings[TA_Near].avgPeriod;
-   double Near_factor = TA_Globals->candleSettings[TA_Near].factor;
    return max(1,Near_avgPeriod) + 5;
+}
+
+TA_LIB_API int TA_CDLHIKKAKEMOD_DisplayShift( int outputIdx )
+{
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD( int    startIdx,
@@ -93,9 +103,9 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD( int    startIdx,
    int Near_avgPeriod = TA_Globals->candleSettings[TA_Near].avgPeriod;
    double Near_factor = TA_Globals->candleSettings[TA_Near].factor;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inOpen )
@@ -133,6 +143,8 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD( int    startIdx,
       *outNBElement= 0;
       return TA_SUCCESS;
    }
+   if( Near_rangeType == TA_RangeType_RealBody )
+   {
    /* Do the calculation using tight loops. */
    /* Add-up the initial period, except for the last value. */
    NearPeriodTotal = 0;
@@ -140,7 +152,7 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD( int    startIdx,
    i = NearTrailingIdx;
    while( i < startIdx - 3 )
    {
-      NearPeriodTotal += TA_CANDLERANGE(Near,i - 2);
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2);
       i += 1;
    }
    patternCount = 0;
@@ -155,18 +167,26 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD( int    startIdx,
           inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
           inHigh[i - 1] < inHigh[i - 2] &&
           inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
-          (inHigh[i] < inHigh[i - 1] && inLow[i] < inLow[i - 1] && inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2) || inHigh[i] > inHigh[i - 1] && inLow[i] > inLow[i - 1] && inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2)) ) /* (bull) 4th: lower high and lower low (bull) 2nd: close near the low (bear) 4th: higher high and higher low (bull) 2nd: close near the top */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+            inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+            inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
       {
-         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : 0 - 1);
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
          patternHigh = inHigh[i - 1];
          patternLow = inLow[i - 1];
          patternCount = 4;
       } else if( patternCount > 0 &&
-          (patternResult > 0 && inClose[i] > patternHigh || patternResult < 0 && inClose[i] < patternLow) ) /* search for confirmation if modified hikkake was no more than 3 bars ago close higher than the high of 3rd close lower than the low of 3rd */
+          ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+            inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+           (patternResult < 0 &&
+            inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
       {
          patternCount = 0;
       }
-      NearPeriodTotal += TA_CANDLERANGE(Near,i - 2) - TA_CANDLERANGE(Near,NearTrailingIdx - 2);
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,NearTrailingIdx - 2);
       NearTrailingIdx += 1;
       if( patternCount > 0 )
       {
@@ -181,15 +201,8 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD( int    startIdx,
     * - second candle: candle with range less than first candle and close near the bottom (near the top)
     * - third candle: lower high and higher low than 2nd
     * - fourth candle: lower high and lower low (higher high and higher low) than 3rd
-    * outInteger[hikkake bar] is positive (1 to 100) or negative (-1 to -100) meaning bullish or bearish hikkake
     * Confirmation could come in the next 3 days with:
     * - a day that closes higher than the high (lower than the low) of the 3rd candle
-    * outInteger[confirmationbar] is equal to 100 + the bullish hikkake result or -100 - the bearish hikkake result
-    * Note: if confirmation and a new hikkake come at the same bar, only the new hikkake is reported (the new hikkake
-    * overwrites the confirmation of the old hikkake);
-    * the user should consider that modified hikkake is a reversal pattern, while hikkake could be both a reversal
-    * or a continuation pattern, so bullish (bearish) modified hikkake is significant when appearing in a downtrend
-    * (uptrend)
     */
    outIdx = 0;
    do
@@ -198,23 +211,31 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD( int    startIdx,
           inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
           inHigh[i - 1] < inHigh[i - 2] &&
           inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
-          (inHigh[i] < inHigh[i - 1] && inLow[i] < inLow[i - 1] && inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2) || inHigh[i] > inHigh[i - 1] && inLow[i] > inLow[i - 1] && inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2)) ) /* (bull) 4th: lower high and lower low (bull) 2nd: close near the low (bear) 4th: higher high and higher low (bull) 2nd: close near the top */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+            inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+            inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
       {
-         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : 0 - 1);
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
          patternHigh = inHigh[i - 1];
          patternLow = inLow[i - 1];
          patternCount = 4;
          outInteger[outIdx++] = patternResult;
       } else if( patternCount > 0 &&
-          (patternResult > 0 && inClose[i] > patternHigh || patternResult < 0 && inClose[i] < patternLow) ) /* search for confirmation if modified hikkake was no more than 3 bars ago close higher than the high of 3rd close lower than the low of 3rd */
+          ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+            inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+           (patternResult < 0 &&
+            inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
       {
-         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : 0 - 1);
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
          patternCount = 0;
       } else 
       {
          outInteger[outIdx++] = 0;
       }
-      NearPeriodTotal += TA_CANDLERANGE(Near,i - 2) - TA_CANDLERANGE(Near,NearTrailingIdx - 2);
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,NearTrailingIdx - 2);
       NearTrailingIdx += 1;
       if( patternCount > 0 )
       {
@@ -226,6 +247,322 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD( int    startIdx,
    *outNBElement= outIdx;
    *outBegIdx= startIdx;
    return TA_SUCCESS;
+   }
+   else if( Near_rangeType == TA_RangeType_HighLow )
+   {
+   /* Do the calculation using tight loops. */
+   /* Add-up the initial period, except for the last value. */
+   NearPeriodTotal = 0;
+   NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+   i = NearTrailingIdx;
+   while( i < startIdx - 3 )
+   {
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2);
+      i += 1;
+   }
+   patternCount = 0;
+   patternResult = 0;
+   patternHigh = 0.0;
+   patternLow = 0.0;
+   i = startIdx - 3;
+   while( i < startIdx )
+   {
+      /* copy here the pattern recognition code below */
+      if( inHigh[i - 2] < inHigh[i - 3] &&
+          inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+          inHigh[i - 1] < inHigh[i - 2] &&
+          inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+            inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+            inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+      {
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+         patternHigh = inHigh[i - 1];
+         patternLow = inLow[i - 1];
+         patternCount = 4;
+      } else if( patternCount > 0 &&
+          ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+            inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+           (patternResult < 0 &&
+            inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+      {
+         patternCount = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   }
+   i = startIdx;
+   /* Proceed with the calculation for the requested range.
+    * Must have:
+    * - first candle
+    * - second candle: candle with range less than first candle and close near the bottom (near the top)
+    * - third candle: lower high and higher low than 2nd
+    * - fourth candle: lower high and lower low (higher high and higher low) than 3rd
+    * Confirmation could come in the next 3 days with:
+    * - a day that closes higher than the high (lower than the low) of the 3rd candle
+    */
+   outIdx = 0;
+   do
+   {
+      if( inHigh[i - 2] < inHigh[i - 3] &&
+          inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+          inHigh[i - 1] < inHigh[i - 2] &&
+          inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+            inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+            inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+      {
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+         patternHigh = inHigh[i - 1];
+         patternLow = inLow[i - 1];
+         patternCount = 4;
+         outInteger[outIdx++] = patternResult;
+      } else if( patternCount > 0 &&
+          ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+            inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+           (patternResult < 0 &&
+            inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+      {
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+         patternCount = 0;
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   } while( i <= endIdx );
+   /* All done. Indicate the output limits and return. */
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
+   else if( Near_rangeType == TA_RangeType_Shadows )
+   {
+   /* Do the calculation using tight loops. */
+   /* Add-up the initial period, except for the last value. */
+   NearPeriodTotal = 0;
+   NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+   i = NearTrailingIdx;
+   while( i < startIdx - 3 )
+   {
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2);
+      i += 1;
+   }
+   patternCount = 0;
+   patternResult = 0;
+   patternHigh = 0.0;
+   patternLow = 0.0;
+   i = startIdx - 3;
+   while( i < startIdx )
+   {
+      /* copy here the pattern recognition code below */
+      if( inHigh[i - 2] < inHigh[i - 3] &&
+          inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+          inHigh[i - 1] < inHigh[i - 2] &&
+          inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+            inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+            inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+      {
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+         patternHigh = inHigh[i - 1];
+         patternLow = inLow[i - 1];
+         patternCount = 4;
+      } else if( patternCount > 0 &&
+          ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+            inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+           (patternResult < 0 &&
+            inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+      {
+         patternCount = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   }
+   i = startIdx;
+   /* Proceed with the calculation for the requested range.
+    * Must have:
+    * - first candle
+    * - second candle: candle with range less than first candle and close near the bottom (near the top)
+    * - third candle: lower high and higher low than 2nd
+    * - fourth candle: lower high and lower low (higher high and higher low) than 3rd
+    * Confirmation could come in the next 3 days with:
+    * - a day that closes higher than the high (lower than the low) of the 3rd candle
+    */
+   outIdx = 0;
+   do
+   {
+      if( inHigh[i - 2] < inHigh[i - 3] &&
+          inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+          inHigh[i - 1] < inHigh[i - 2] &&
+          inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+            inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+            inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+      {
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+         patternHigh = inHigh[i - 1];
+         patternLow = inLow[i - 1];
+         patternCount = 4;
+         outInteger[outIdx++] = patternResult;
+      } else if( patternCount > 0 &&
+          ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+            inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+           (patternResult < 0 &&
+            inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+      {
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+         patternCount = 0;
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   } while( i <= endIdx );
+   /* All done. Indicate the output limits and return. */
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
+   else
+   {
+   /* Do the calculation using tight loops. */
+   /* Add-up the initial period, except for the last value. */
+   NearPeriodTotal = 0;
+   NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+   i = NearTrailingIdx;
+   while( i < startIdx - 3 )
+   {
+      NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2);
+      i += 1;
+   }
+   patternCount = 0;
+   patternResult = 0;
+   patternHigh = 0.0;
+   patternLow = 0.0;
+   i = startIdx - 3;
+   while( i < startIdx )
+   {
+      /* copy here the pattern recognition code below */
+      if( inHigh[i - 2] < inHigh[i - 3] &&
+          inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+          inHigh[i - 1] < inHigh[i - 2] &&
+          inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+            inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+            inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+      {
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+         patternHigh = inHigh[i - 1];
+         patternLow = inLow[i - 1];
+         patternCount = 4;
+      } else if( patternCount > 0 &&
+          ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+            inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+           (patternResult < 0 &&
+            inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+      {
+         patternCount = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2) - TA_CANDLERANGE_OF(Near_rangeType,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   }
+   i = startIdx;
+   /* Proceed with the calculation for the requested range.
+    * Must have:
+    * - first candle
+    * - second candle: candle with range less than first candle and close near the bottom (near the top)
+    * - third candle: lower high and higher low than 2nd
+    * - fourth candle: lower high and lower low (higher high and higher low) than 3rd
+    * Confirmation could come in the next 3 days with:
+    * - a day that closes higher than the high (lower than the low) of the 3rd candle
+    */
+   outIdx = 0;
+   do
+   {
+      if( inHigh[i - 2] < inHigh[i - 3] &&
+          inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+          inHigh[i - 1] < inHigh[i - 2] &&
+          inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+            inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+            inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+      {
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+         patternHigh = inHigh[i - 1];
+         patternLow = inLow[i - 1];
+         patternCount = 4;
+         outInteger[outIdx++] = patternResult;
+      } else if( patternCount > 0 &&
+          ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+            inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+           (patternResult < 0 &&
+            inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+      {
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+         patternCount = 0;
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2) - TA_CANDLERANGE_OF(Near_rangeType,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   } while( i <= endIdx );
+   /* All done. Indicate the output limits and return. */
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
 }
 
 TA_RetCode TA_S_CDLHIKKAKEMOD( int    startIdx,
@@ -251,9 +588,9 @@ TA_RetCode TA_S_CDLHIKKAKEMOD( int    startIdx,
    int Near_avgPeriod = TA_Globals->candleSettings[TA_Near].avgPeriod;
    double Near_factor = TA_Globals->candleSettings[TA_Near].factor;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inOpen )
@@ -280,12 +617,14 @@ TA_RetCode TA_S_CDLHIKKAKEMOD( int    startIdx,
       *outNBElement= 0;
       return TA_SUCCESS;
    }
+   if( Near_rangeType == TA_RangeType_RealBody )
+   {
    NearPeriodTotal = 0;
    NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
    i = NearTrailingIdx;
    while( i < startIdx - 3 )
    {
-      NearPeriodTotal += TA_CANDLERANGE(Near,i - 2);
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2);
       i += 1;
    }
    patternCount = 0;
@@ -295,17 +634,17 @@ TA_RetCode TA_S_CDLHIKKAKEMOD( int    startIdx,
    i = startIdx - 3;
    while( i < startIdx )
    {
-      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && ((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2) || (double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2)) )
+      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) )
       {
-         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : 0 - 1);
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
          patternHigh = (double)inHigh[i - 1];
          patternLow = (double)inLow[i - 1];
          patternCount = 4;
-      } else if( patternCount > 0 && (patternResult > 0 && (double)inClose[i] > patternHigh || patternResult < 0 && (double)inClose[i] < patternLow) )
+      } else if( patternCount > 0 && ((patternResult > 0 && (double)inClose[i] > patternHigh) || (patternResult < 0 && (double)inClose[i] < patternLow)) )
       {
          patternCount = 0;
       }
-      NearPeriodTotal += TA_CANDLERANGE(Near,i - 2) - TA_CANDLERANGE(Near,NearTrailingIdx - 2);
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,NearTrailingIdx - 2);
       NearTrailingIdx += 1;
       if( patternCount > 0 )
       {
@@ -317,22 +656,22 @@ TA_RetCode TA_S_CDLHIKKAKEMOD( int    startIdx,
    outIdx = 0;
    do
    {
-      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && ((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2) || (double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2)) )
+      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) )
       {
-         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : 0 - 1);
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
          patternHigh = (double)inHigh[i - 1];
          patternLow = (double)inLow[i - 1];
          patternCount = 4;
          outInteger[outIdx++] = patternResult;
-      } else if( patternCount > 0 && (patternResult > 0 && (double)inClose[i] > patternHigh || patternResult < 0 && (double)inClose[i] < patternLow) )
+      } else if( patternCount > 0 && ((patternResult > 0 && (double)inClose[i] > patternHigh) || (patternResult < 0 && (double)inClose[i] < patternLow)) )
       {
-         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : 0 - 1);
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
          patternCount = 0;
       } else 
       {
          outInteger[outIdx++] = 0;
       }
-      NearPeriodTotal += TA_CANDLERANGE(Near,i - 2) - TA_CANDLERANGE(Near,NearTrailingIdx - 2);
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,NearTrailingIdx - 2);
       NearTrailingIdx += 1;
       if( patternCount > 0 )
       {
@@ -343,15 +682,215 @@ TA_RetCode TA_S_CDLHIKKAKEMOD( int    startIdx,
    *outNBElement= outIdx;
    *outBegIdx= startIdx;
    return TA_SUCCESS;
+   }
+   else if( Near_rangeType == TA_RangeType_HighLow )
+   {
+   NearPeriodTotal = 0;
+   NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+   i = NearTrailingIdx;
+   while( i < startIdx - 3 )
+   {
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2);
+      i += 1;
+   }
+   patternCount = 0;
+   patternResult = 0;
+   patternHigh = 0.0;
+   patternLow = 0.0;
+   i = startIdx - 3;
+   while( i < startIdx )
+   {
+      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) )
+      {
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
+         patternHigh = (double)inHigh[i - 1];
+         patternLow = (double)inLow[i - 1];
+         patternCount = 4;
+      } else if( patternCount > 0 && ((patternResult > 0 && (double)inClose[i] > patternHigh) || (patternResult < 0 && (double)inClose[i] < patternLow)) )
+      {
+         patternCount = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   }
+   i = startIdx;
+   outIdx = 0;
+   do
+   {
+      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) )
+      {
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
+         patternHigh = (double)inHigh[i - 1];
+         patternLow = (double)inLow[i - 1];
+         patternCount = 4;
+         outInteger[outIdx++] = patternResult;
+      } else if( patternCount > 0 && ((patternResult > 0 && (double)inClose[i] > patternHigh) || (patternResult < 0 && (double)inClose[i] < patternLow)) )
+      {
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+         patternCount = 0;
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   } while( i <= endIdx );
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
+   else if( Near_rangeType == TA_RangeType_Shadows )
+   {
+   NearPeriodTotal = 0;
+   NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+   i = NearTrailingIdx;
+   while( i < startIdx - 3 )
+   {
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2);
+      i += 1;
+   }
+   patternCount = 0;
+   patternResult = 0;
+   patternHigh = 0.0;
+   patternLow = 0.0;
+   i = startIdx - 3;
+   while( i < startIdx )
+   {
+      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) )
+      {
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
+         patternHigh = (double)inHigh[i - 1];
+         patternLow = (double)inLow[i - 1];
+         patternCount = 4;
+      } else if( patternCount > 0 && ((patternResult > 0 && (double)inClose[i] > patternHigh) || (patternResult < 0 && (double)inClose[i] < patternLow)) )
+      {
+         patternCount = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   }
+   i = startIdx;
+   outIdx = 0;
+   do
+   {
+      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) )
+      {
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
+         patternHigh = (double)inHigh[i - 1];
+         patternLow = (double)inLow[i - 1];
+         patternCount = 4;
+         outInteger[outIdx++] = patternResult;
+      } else if( patternCount > 0 && ((patternResult > 0 && (double)inClose[i] > patternHigh) || (patternResult < 0 && (double)inClose[i] < patternLow)) )
+      {
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+         patternCount = 0;
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   } while( i <= endIdx );
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
+   else
+   {
+   NearPeriodTotal = 0;
+   NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+   i = NearTrailingIdx;
+   while( i < startIdx - 3 )
+   {
+      NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2);
+      i += 1;
+   }
+   patternCount = 0;
+   patternResult = 0;
+   patternHigh = 0.0;
+   patternLow = 0.0;
+   i = startIdx - 3;
+   while( i < startIdx )
+   {
+      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) )
+      {
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
+         patternHigh = (double)inHigh[i - 1];
+         patternLow = (double)inLow[i - 1];
+         patternCount = 4;
+      } else if( patternCount > 0 && ((patternResult > 0 && (double)inClose[i] > patternHigh) || (patternResult < 0 && (double)inClose[i] < patternLow)) )
+      {
+         patternCount = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2) - TA_CANDLERANGE_OF(Near_rangeType,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   }
+   i = startIdx;
+   outIdx = 0;
+   do
+   {
+      if( (double)inHigh[i - 2] < (double)inHigh[i - 3] && (double)inLow[i - 2] > (double)inLow[i - 3] && (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] && (double)inClose[i - 2] <= (double)inLow[i - 2] + TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1] && (double)inClose[i - 2] >= (double)inHigh[i - 2] - TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) )
+      {
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
+         patternHigh = (double)inHigh[i - 1];
+         patternLow = (double)inLow[i - 1];
+         patternCount = 4;
+         outInteger[outIdx++] = patternResult;
+      } else if( patternCount > 0 && ((patternResult > 0 && (double)inClose[i] > patternHigh) || (patternResult < 0 && (double)inClose[i] < patternLow)) )
+      {
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+         patternCount = 0;
+      } else 
+      {
+         outInteger[outIdx++] = 0;
+      }
+      NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2) - TA_CANDLERANGE_OF(Near_rangeType,NearTrailingIdx - 2);
+      NearTrailingIdx += 1;
+      if( patternCount > 0 )
+      {
+         patternCount -= 1;
+      }
+      i += 1;
+   } while( i <= endIdx );
+   *outNBElement= outIdx;
+   *outBegIdx= startIdx;
+   return TA_SUCCESS;
+   }
 }
 
 /**** Streaming API *****/
 
 struct TA_CDLHIKKAKEMOD_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_CDLHIKKAKEMOD_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_CDLHIKKAKEMOD_Value). */
+   int cur_outInteger;
    double NearPeriodTotal;
    int patternResult;
    int patternCount;
@@ -371,7 +910,6 @@ struct TA_CDLHIKKAKEMOD_Stream {
    int ringCap_NearTrailingIdx;
    int ringLag_NearTrailingIdx;
    double *ring_NearTrailingIdx_derived;
-   double *ringMirror_NearTrailingIdx_derived;
 };
 
 /* Private function, not in public API. */
@@ -379,29 +917,38 @@ static void TA_CDLHIKKAKEMOD_ReleaseImpl( struct TA_CDLHIKKAKEMOD_Stream *sp )
 {
    if( !sp ) return;
    if( sp->ring_NearTrailingIdx_derived ) TA_Free( sp->ring_NearTrailingIdx_derived );
-   if( sp->ringMirror_NearTrailingIdx_derived ) TA_Free( sp->ringMirror_NearTrailingIdx_derived );
    TA_Free( sp );
 }
 
 /* Private function, not in public API. */
 static void TA_CDLHIKKAKEMOD_StepImpl( struct TA_CDLHIKKAKEMOD_Stream *sp, double inOpen, double inHigh, double inLow, double inClose, int *outInteger )
 {
+   int ringPosL_NearTrailingIdx;
+
    sp->ring_NearTrailingIdx_derived[sp->ringPos_NearTrailingIdx] = TA_STREAM_CANDLERANGE(Near,inOpen,inHigh,inLow,inClose);
    if( sp->lag2_inHigh < sp->lag3_inHigh &&
        sp->lag2_inLow > sp->lag3_inLow &&   /* 2nd: lower high and higher low than 1st */
        sp->lag1_inHigh < sp->lag2_inHigh &&
        sp->lag1_inLow > sp->lag2_inLow &&   /* 3rd: lower high and higher low than 2nd */
-       (inHigh < sp->lag1_inHigh && inLow < sp->lag1_inLow && sp->lag2_inClose <= sp->lag2_inLow + TA_STREAM_CANDLEAVERAGE(Near,sp->NearPeriodTotal,sp->lag2_inOpen,sp->lag2_inHigh,sp->lag2_inLow,sp->lag2_inClose) || inHigh > sp->lag1_inHigh && inLow > sp->lag1_inLow && sp->lag2_inClose >= sp->lag2_inHigh - TA_STREAM_CANDLEAVERAGE(Near,sp->NearPeriodTotal,sp->lag2_inOpen,sp->lag2_inHigh,sp->lag2_inLow,sp->lag2_inClose)) ) /* (bull) 4th: lower high and lower low (bull) 2nd: close near the low (bear) 4th: higher high and higher low (bull) 2nd: close near the top */
+       ((inHigh < sp->lag1_inHigh &&
+         inLow < sp->lag1_inLow &&          /* (bull) 4th: lower high and lower low */
+         sp->lag2_inClose <= sp->lag2_inLow + TA_STREAM_CANDLEAVERAGE(Near,sp->NearPeriodTotal,sp->lag2_inOpen,sp->lag2_inHigh,sp->lag2_inLow,sp->lag2_inClose)) || /* (bull) 2nd: close near the low */
+        (inHigh > sp->lag1_inHigh &&
+         inLow > sp->lag1_inLow &&          /* (bear) 4th: higher high and higher low */
+         sp->lag2_inClose >= sp->lag2_inHigh - TA_STREAM_CANDLEAVERAGE(Near,sp->NearPeriodTotal,sp->lag2_inOpen,sp->lag2_inHigh,sp->lag2_inLow,sp->lag2_inClose))) ) /* (bull) 2nd: close near the top */
    {
-      sp->patternResult = 100 * ((inHigh < sp->lag1_inHigh) ? 1 : 0 - 1);
+      sp->patternResult = 100 * ((inHigh < sp->lag1_inHigh) ? 1 : -1);
       sp->patternHigh = sp->lag1_inHigh;
       sp->patternLow = sp->lag1_inLow;
       sp->patternCount = 4;
       *outInteger= sp->patternResult;
    } else if( sp->patternCount > 0 &&
-       (sp->patternResult > 0 && inClose > sp->patternHigh || sp->patternResult < 0 && inClose < sp->patternLow) ) /* search for confirmation if modified hikkake was no more than 3 bars ago close higher than the high of 3rd close lower than the low of 3rd */
+       ((sp->patternResult > 0 &&      /* search for confirmation if modified hikkake was no more than 3 bars ago */
+         inClose > sp->patternHigh) || /* close higher than the high of 3rd */
+        (sp->patternResult < 0 &&
+         inClose < sp->patternLow)) )  /* close lower than the low of 3rd */
    {
-      *outInteger= sp->patternResult + 100 * ((sp->patternResult > 0) ? 1 : 0 - 1);
+      *outInteger= sp->patternResult + 100 * ((sp->patternResult > 0) ? 1 : -1);
       sp->patternCount = 0;
    } else 
    {
@@ -412,6 +959,7 @@ static void TA_CDLHIKKAKEMOD_StepImpl( struct TA_CDLHIKKAKEMOD_Stream *sp, doubl
    {
       sp->patternCount -= 1;
    }
+   sp->cur_outInteger = *outInteger;
    sp->lag2_inOpen = sp->lag1_inOpen;
    sp->lag1_inOpen = inOpen;
    sp->lag3_inHigh = sp->lag2_inHigh;
@@ -422,39 +970,26 @@ static void TA_CDLHIKKAKEMOD_StepImpl( struct TA_CDLHIKKAKEMOD_Stream *sp, doubl
    sp->lag1_inLow = inLow;
    sp->lag2_inClose = sp->lag1_inClose;
    sp->lag1_inClose = inClose;
-   sp->ringPos_NearTrailingIdx = sp->ringPos_NearTrailingIdx + 1;
-   if( sp->ringPos_NearTrailingIdx >= sp->ringCap_NearTrailingIdx )
+   ringPosL_NearTrailingIdx = sp->ringPos_NearTrailingIdx;
+   ringPosL_NearTrailingIdx = ringPosL_NearTrailingIdx + 1;
+   if( ringPosL_NearTrailingIdx >= sp->ringCap_NearTrailingIdx )
    {
-      sp->ringPos_NearTrailingIdx = 0;
+      ringPosL_NearTrailingIdx = 0;
    }
+   sp->ringPos_NearTrailingIdx = ringPosL_NearTrailingIdx;
 }
 
-static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_CDLHIKKAKEMOD_OpenBody( struct TA_CDLHIKKAKEMOD_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
 {
    struct TA_CDLHIKKAKEMOD_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
+      int Near_rangeType = TA_Globals->candleSettings[TA_Near].rangeType;
       int Near_avgPeriod = TA_Globals->candleSettings[TA_Near].avgPeriod;
+      double Near_factor = TA_Globals->candleSettings[TA_Near].factor;
       double NearPeriodTotal = 0.0;
       int i;
       int outIdx;
@@ -486,6 +1021,8 @@ static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **st
          *outNBElement= 0;
          return TA_INSUFFICIENT_HISTORY;
       }
+      if( Near_rangeType == TA_RangeType_RealBody )
+      {
       /* Do the calculation using tight loops. */
       /* Add-up the initial period, except for the last value. */
       NearPeriodTotal = 0;
@@ -493,7 +1030,7 @@ static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **st
       i = NearTrailingIdx;
       while( i < startIdx - 3 )
       {
-         NearPeriodTotal += TA_CANDLERANGE(Near,i - 2);
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2);
          i += 1;
       }
       patternCount = 0;
@@ -508,18 +1045,26 @@ static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **st
              inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
              inHigh[i - 1] < inHigh[i - 2] &&
              inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
-             (inHigh[i] < inHigh[i - 1] && inLow[i] < inLow[i - 1] && inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2) || inHigh[i] > inHigh[i - 1] && inLow[i] > inLow[i - 1] && inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2)) ) /* (bull) 4th: lower high and lower low (bull) 2nd: close near the low (bear) 4th: higher high and higher low (bull) 2nd: close near the top */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+               inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+               inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
          {
-            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : 0 - 1);
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
             patternHigh = inHigh[i - 1];
             patternLow = inLow[i - 1];
             patternCount = 4;
          } else if( patternCount > 0 &&
-             (patternResult > 0 && inClose[i] > patternHigh || patternResult < 0 && inClose[i] < patternLow) ) /* search for confirmation if modified hikkake was no more than 3 bars ago close higher than the high of 3rd close lower than the low of 3rd */
+             ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+               inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+              (patternResult < 0 &&
+               inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
          {
             patternCount = 0;
          }
-         NearPeriodTotal += TA_CANDLERANGE(Near,i - 2) - TA_CANDLERANGE(Near,NearTrailingIdx - 2);
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,NearTrailingIdx - 2);
          NearTrailingIdx += 1;
          if( patternCount > 0 )
          {
@@ -534,15 +1079,8 @@ static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **st
        * - second candle: candle with range less than first candle and close near the bottom (near the top)
        * - third candle: lower high and higher low than 2nd
        * - fourth candle: lower high and lower low (higher high and higher low) than 3rd
-       * outInteger[hikkake bar] is positive (1 to 100) or negative (-1 to -100) meaning bullish or bearish hikkake
        * Confirmation could come in the next 3 days with:
        * - a day that closes higher than the high (lower than the low) of the 3rd candle
-       * outInteger[confirmationbar] is equal to 100 + the bullish hikkake result or -100 - the bearish hikkake result
-       * Note: if confirmation and a new hikkake come at the same bar, only the new hikkake is reported (the new hikkake
-       * overwrites the confirmation of the old hikkake);
-       * the user should consider that modified hikkake is a reversal pattern, while hikkake could be both a reversal
-       * or a continuation pattern, so bullish (bearish) modified hikkake is significant when appearing in a downtrend
-       * (uptrend)
        */
       outIdx = 0;
       do
@@ -551,23 +1089,31 @@ static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **st
              inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
              inHigh[i - 1] < inHigh[i - 2] &&
              inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
-             (inHigh[i] < inHigh[i - 1] && inLow[i] < inLow[i - 1] && inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2) || inHigh[i] > inHigh[i - 1] && inLow[i] > inLow[i - 1] && inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE(Near,NearPeriodTotal,i - 2)) ) /* (bull) 4th: lower high and lower low (bull) 2nd: close near the low (bear) 4th: higher high and higher low (bull) 2nd: close near the top */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+               inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+               inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_RealBody,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
          {
-            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : 0 - 1);
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
             patternHigh = inHigh[i - 1];
             patternLow = inLow[i - 1];
             patternCount = 4;
             outInteger[outIdx++ * outStride] = patternResult;
          } else if( patternCount > 0 &&
-             (patternResult > 0 && inClose[i] > patternHigh || patternResult < 0 && inClose[i] < patternLow) ) /* search for confirmation if modified hikkake was no more than 3 bars ago close higher than the high of 3rd close lower than the low of 3rd */
+             ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+               inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+              (patternResult < 0 &&
+               inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
          {
-            outInteger[outIdx++ * outStride] = patternResult + 100 * ((patternResult > 0) ? 1 : 0 - 1);
+            outInteger[outIdx++ * outStride] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
             patternCount = 0;
          } else 
          {
             outInteger[outIdx++ * outStride] = 0;
          }
-         NearPeriodTotal += TA_CANDLERANGE(Near,i - 2) - TA_CANDLERANGE(Near,NearTrailingIdx - 2);
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_RealBody,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_RealBody,NearTrailingIdx - 2);
          NearTrailingIdx += 1;
          if( patternCount > 0 )
          {
@@ -594,8 +1140,6 @@ static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **st
       { size_t allocN = (size_t)(sp->ringCap_NearTrailingIdx > 0 ? sp->ringCap_NearTrailingIdx : 1);
         sp->ring_NearTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_NearTrailingIdx_derived ) { TA_CDLHIKKAKEMOD_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_NearTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_NearTrailingIdx_derived ) { TA_CDLHIKKAKEMOD_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         { int fillJ;
           for( fillJ = historyLen - sp->ringCap_NearTrailingIdx; fillJ < historyLen; fillJ++ )
              sp->ring_NearTrailingIdx_derived[fillJ % sp->ringCap_NearTrailingIdx] = TA_STREAM_CANDLERANGE(Near,inOpen[fillJ],inHigh[fillJ],inLow[fillJ],inClose[fillJ]);
@@ -614,9 +1158,466 @@ static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **st
       sp->lag2_inClose = inClose[historyLen - 2];
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
+      }
+      else if( Near_rangeType == TA_RangeType_HighLow )
+      {
+      /* Do the calculation using tight loops. */
+      /* Add-up the initial period, except for the last value. */
+      NearPeriodTotal = 0;
+      NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+      i = NearTrailingIdx;
+      while( i < startIdx - 3 )
+      {
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2);
+         i += 1;
+      }
+      patternCount = 0;
+      patternResult = 0;
+      patternHigh = 0.0;
+      patternLow = 0.0;
+      i = startIdx - 3;
+      while( i < startIdx )
+      {
+         /* copy here the pattern recognition code below */
+         if( inHigh[i - 2] < inHigh[i - 3] &&
+             inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+             inHigh[i - 1] < inHigh[i - 2] &&
+             inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+               inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+               inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+         {
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+            patternHigh = inHigh[i - 1];
+            patternLow = inLow[i - 1];
+            patternCount = 4;
+         } else if( patternCount > 0 &&
+             ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+               inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+              (patternResult < 0 &&
+               inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+         {
+            patternCount = 0;
+         }
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,NearTrailingIdx - 2);
+         NearTrailingIdx += 1;
+         if( patternCount > 0 )
+         {
+            patternCount -= 1;
+         }
+         i += 1;
+      }
+      i = startIdx;
+      /* Proceed with the calculation for the requested range.
+       * Must have:
+       * - first candle
+       * - second candle: candle with range less than first candle and close near the bottom (near the top)
+       * - third candle: lower high and higher low than 2nd
+       * - fourth candle: lower high and lower low (higher high and higher low) than 3rd
+       * Confirmation could come in the next 3 days with:
+       * - a day that closes higher than the high (lower than the low) of the 3rd candle
+       */
+      outIdx = 0;
+      do
+      {
+         if( inHigh[i - 2] < inHigh[i - 3] &&
+             inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+             inHigh[i - 1] < inHigh[i - 2] &&
+             inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+               inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+               inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_HighLow,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+         {
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+            patternHigh = inHigh[i - 1];
+            patternLow = inLow[i - 1];
+            patternCount = 4;
+            outInteger[outIdx++ * outStride] = patternResult;
+         } else if( patternCount > 0 &&
+             ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+               inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+              (patternResult < 0 &&
+               inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+         {
+            outInteger[outIdx++ * outStride] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+            patternCount = 0;
+         } else 
+         {
+            outInteger[outIdx++ * outStride] = 0;
+         }
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_HighLow,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_HighLow,NearTrailingIdx - 2);
+         NearTrailingIdx += 1;
+         if( patternCount > 0 )
+         {
+            patternCount -= 1;
+         }
+         i += 1;
+      } while( i <= endIdx );
+      /* All done. Indicate the output limits and return. */
+      *outNBElement= outIdx;
+      *outBegIdx= startIdx;
+
+      /* Capture the live batch state into the handle. */
+      sp = (struct TA_CDLHIKKAKEMOD_Stream *)TA_Malloc( sizeof(*sp) );
+      if( !sp ) { return TA_ALLOC_ERR; }
+      memset( sp, 0, sizeof(*sp) );
+      sp->NearPeriodTotal = NearPeriodTotal;
+      sp->patternResult = patternResult;
+      sp->patternCount = patternCount;
+      sp->patternHigh = patternHigh;
+      sp->patternLow = patternLow;
+      sp->ringLag_NearTrailingIdx = (int)(i - NearTrailingIdx);
+      sp->ringCap_NearTrailingIdx = sp->ringLag_NearTrailingIdx + 3;
+      if( sp->ringLag_NearTrailingIdx < 0 || sp->ringCap_NearTrailingIdx > historyLen ) { TA_CDLHIKKAKEMOD_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(252); }
+      { size_t allocN = (size_t)(sp->ringCap_NearTrailingIdx > 0 ? sp->ringCap_NearTrailingIdx : 1);
+        sp->ring_NearTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
+        if( !sp->ring_NearTrailingIdx_derived ) { TA_CDLHIKKAKEMOD_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+        { int fillJ;
+          for( fillJ = historyLen - sp->ringCap_NearTrailingIdx; fillJ < historyLen; fillJ++ )
+             sp->ring_NearTrailingIdx_derived[fillJ % sp->ringCap_NearTrailingIdx] = TA_STREAM_CANDLERANGE(Near,inOpen[fillJ],inHigh[fillJ],inLow[fillJ],inClose[fillJ]);
+        }
+      }
+      sp->ringPos_NearTrailingIdx = historyLen % sp->ringCap_NearTrailingIdx;
+      sp->lag1_inOpen = inOpen[historyLen - 1];
+      sp->lag2_inOpen = inOpen[historyLen - 2];
+      sp->lag1_inHigh = inHigh[historyLen - 1];
+      sp->lag2_inHigh = inHigh[historyLen - 2];
+      sp->lag3_inHigh = inHigh[historyLen - 3];
+      sp->lag1_inLow = inLow[historyLen - 1];
+      sp->lag2_inLow = inLow[historyLen - 2];
+      sp->lag3_inLow = inLow[historyLen - 3];
+      sp->lag1_inClose = inClose[historyLen - 1];
+      sp->lag2_inClose = inClose[historyLen - 2];
+      sp->outRangeBegIdx = *outBegIdx;
+      sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
+      *stream = sp;
+      return TA_SUCCESS;
+      }
+      else if( Near_rangeType == TA_RangeType_Shadows )
+      {
+      /* Do the calculation using tight loops. */
+      /* Add-up the initial period, except for the last value. */
+      NearPeriodTotal = 0;
+      NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+      i = NearTrailingIdx;
+      while( i < startIdx - 3 )
+      {
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2);
+         i += 1;
+      }
+      patternCount = 0;
+      patternResult = 0;
+      patternHigh = 0.0;
+      patternLow = 0.0;
+      i = startIdx - 3;
+      while( i < startIdx )
+      {
+         /* copy here the pattern recognition code below */
+         if( inHigh[i - 2] < inHigh[i - 3] &&
+             inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+             inHigh[i - 1] < inHigh[i - 2] &&
+             inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+               inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+               inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+         {
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+            patternHigh = inHigh[i - 1];
+            patternLow = inLow[i - 1];
+            patternCount = 4;
+         } else if( patternCount > 0 &&
+             ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+               inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+              (patternResult < 0 &&
+               inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+         {
+            patternCount = 0;
+         }
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,NearTrailingIdx - 2);
+         NearTrailingIdx += 1;
+         if( patternCount > 0 )
+         {
+            patternCount -= 1;
+         }
+         i += 1;
+      }
+      i = startIdx;
+      /* Proceed with the calculation for the requested range.
+       * Must have:
+       * - first candle
+       * - second candle: candle with range less than first candle and close near the bottom (near the top)
+       * - third candle: lower high and higher low than 2nd
+       * - fourth candle: lower high and lower low (higher high and higher low) than 3rd
+       * Confirmation could come in the next 3 days with:
+       * - a day that closes higher than the high (lower than the low) of the 3rd candle
+       */
+      outIdx = 0;
+      do
+      {
+         if( inHigh[i - 2] < inHigh[i - 3] &&
+             inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+             inHigh[i - 1] < inHigh[i - 2] &&
+             inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+               inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+               inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(TA_RangeType_Shadows,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+         {
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+            patternHigh = inHigh[i - 1];
+            patternLow = inLow[i - 1];
+            patternCount = 4;
+            outInteger[outIdx++ * outStride] = patternResult;
+         } else if( patternCount > 0 &&
+             ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+               inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+              (patternResult < 0 &&
+               inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+         {
+            outInteger[outIdx++ * outStride] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+            patternCount = 0;
+         } else 
+         {
+            outInteger[outIdx++ * outStride] = 0;
+         }
+         NearPeriodTotal += TA_CANDLERANGE_OF(TA_RangeType_Shadows,i - 2) - TA_CANDLERANGE_OF(TA_RangeType_Shadows,NearTrailingIdx - 2);
+         NearTrailingIdx += 1;
+         if( patternCount > 0 )
+         {
+            patternCount -= 1;
+         }
+         i += 1;
+      } while( i <= endIdx );
+      /* All done. Indicate the output limits and return. */
+      *outNBElement= outIdx;
+      *outBegIdx= startIdx;
+
+      /* Capture the live batch state into the handle. */
+      sp = (struct TA_CDLHIKKAKEMOD_Stream *)TA_Malloc( sizeof(*sp) );
+      if( !sp ) { return TA_ALLOC_ERR; }
+      memset( sp, 0, sizeof(*sp) );
+      sp->NearPeriodTotal = NearPeriodTotal;
+      sp->patternResult = patternResult;
+      sp->patternCount = patternCount;
+      sp->patternHigh = patternHigh;
+      sp->patternLow = patternLow;
+      sp->ringLag_NearTrailingIdx = (int)(i - NearTrailingIdx);
+      sp->ringCap_NearTrailingIdx = sp->ringLag_NearTrailingIdx + 3;
+      if( sp->ringLag_NearTrailingIdx < 0 || sp->ringCap_NearTrailingIdx > historyLen ) { TA_CDLHIKKAKEMOD_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(252); }
+      { size_t allocN = (size_t)(sp->ringCap_NearTrailingIdx > 0 ? sp->ringCap_NearTrailingIdx : 1);
+        sp->ring_NearTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
+        if( !sp->ring_NearTrailingIdx_derived ) { TA_CDLHIKKAKEMOD_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+        { int fillJ;
+          for( fillJ = historyLen - sp->ringCap_NearTrailingIdx; fillJ < historyLen; fillJ++ )
+             sp->ring_NearTrailingIdx_derived[fillJ % sp->ringCap_NearTrailingIdx] = TA_STREAM_CANDLERANGE(Near,inOpen[fillJ],inHigh[fillJ],inLow[fillJ],inClose[fillJ]);
+        }
+      }
+      sp->ringPos_NearTrailingIdx = historyLen % sp->ringCap_NearTrailingIdx;
+      sp->lag1_inOpen = inOpen[historyLen - 1];
+      sp->lag2_inOpen = inOpen[historyLen - 2];
+      sp->lag1_inHigh = inHigh[historyLen - 1];
+      sp->lag2_inHigh = inHigh[historyLen - 2];
+      sp->lag3_inHigh = inHigh[historyLen - 3];
+      sp->lag1_inLow = inLow[historyLen - 1];
+      sp->lag2_inLow = inLow[historyLen - 2];
+      sp->lag3_inLow = inLow[historyLen - 3];
+      sp->lag1_inClose = inClose[historyLen - 1];
+      sp->lag2_inClose = inClose[historyLen - 2];
+      sp->outRangeBegIdx = *outBegIdx;
+      sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
+      *stream = sp;
+      return TA_SUCCESS;
+      }
+      else
+      {
+      /* Do the calculation using tight loops. */
+      /* Add-up the initial period, except for the last value. */
+      NearPeriodTotal = 0;
+      NearTrailingIdx = startIdx - 3 - Near_avgPeriod;
+      i = NearTrailingIdx;
+      while( i < startIdx - 3 )
+      {
+         NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2);
+         i += 1;
+      }
+      patternCount = 0;
+      patternResult = 0;
+      patternHigh = 0.0;
+      patternLow = 0.0;
+      i = startIdx - 3;
+      while( i < startIdx )
+      {
+         /* copy here the pattern recognition code below */
+         if( inHigh[i - 2] < inHigh[i - 3] &&
+             inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+             inHigh[i - 1] < inHigh[i - 2] &&
+             inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+               inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+               inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+         {
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+            patternHigh = inHigh[i - 1];
+            patternLow = inLow[i - 1];
+            patternCount = 4;
+         } else if( patternCount > 0 &&
+             ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+               inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+              (patternResult < 0 &&
+               inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+         {
+            patternCount = 0;
+         }
+         NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2) - TA_CANDLERANGE_OF(Near_rangeType,NearTrailingIdx - 2);
+         NearTrailingIdx += 1;
+         if( patternCount > 0 )
+         {
+            patternCount -= 1;
+         }
+         i += 1;
+      }
+      i = startIdx;
+      /* Proceed with the calculation for the requested range.
+       * Must have:
+       * - first candle
+       * - second candle: candle with range less than first candle and close near the bottom (near the top)
+       * - third candle: lower high and higher low than 2nd
+       * - fourth candle: lower high and lower low (higher high and higher low) than 3rd
+       * Confirmation could come in the next 3 days with:
+       * - a day that closes higher than the high (lower than the low) of the 3rd candle
+       */
+      outIdx = 0;
+      do
+      {
+         if( inHigh[i - 2] < inHigh[i - 3] &&
+             inLow[i - 2] > inLow[i - 3] &&   /* 2nd: lower high and higher low than 1st */
+             inHigh[i - 1] < inHigh[i - 2] &&
+             inLow[i - 1] > inLow[i - 2] &&   /* 3rd: lower high and higher low than 2nd */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1] &&     /* (bull) 4th: lower high and lower low */
+               inClose[i - 2] <= inLow[i - 2] + TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2)) || /* (bull) 2nd: close near the low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1] &&     /* (bear) 4th: higher high and higher low */
+               inClose[i - 2] >= inHigh[i - 2] - TA_CANDLEAVERAGE_OF(Near_rangeType,Near_avgPeriod,Near_factor,NearPeriodTotal,i - 2))) ) /* (bull) 2nd: close near the top */
+         {
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
+            patternHigh = inHigh[i - 1];
+            patternLow = inLow[i - 1];
+            patternCount = 4;
+            outInteger[outIdx++ * outStride] = patternResult;
+         } else if( patternCount > 0 &&
+             ((patternResult > 0 &&         /* search for confirmation if modified hikkake was no more than 3 bars ago */
+               inClose[i] > patternHigh) || /* close higher than the high of 3rd */
+              (patternResult < 0 &&
+               inClose[i] < patternLow)) )  /* close lower than the low of 3rd */
+         {
+            outInteger[outIdx++ * outStride] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+            patternCount = 0;
+         } else 
+         {
+            outInteger[outIdx++ * outStride] = 0;
+         }
+         NearPeriodTotal += TA_CANDLERANGE_OF(Near_rangeType,i - 2) - TA_CANDLERANGE_OF(Near_rangeType,NearTrailingIdx - 2);
+         NearTrailingIdx += 1;
+         if( patternCount > 0 )
+         {
+            patternCount -= 1;
+         }
+         i += 1;
+      } while( i <= endIdx );
+      /* All done. Indicate the output limits and return. */
+      *outNBElement= outIdx;
+      *outBegIdx= startIdx;
+
+      /* Capture the live batch state into the handle. */
+      sp = (struct TA_CDLHIKKAKEMOD_Stream *)TA_Malloc( sizeof(*sp) );
+      if( !sp ) { return TA_ALLOC_ERR; }
+      memset( sp, 0, sizeof(*sp) );
+      sp->NearPeriodTotal = NearPeriodTotal;
+      sp->patternResult = patternResult;
+      sp->patternCount = patternCount;
+      sp->patternHigh = patternHigh;
+      sp->patternLow = patternLow;
+      sp->ringLag_NearTrailingIdx = (int)(i - NearTrailingIdx);
+      sp->ringCap_NearTrailingIdx = sp->ringLag_NearTrailingIdx + 3;
+      if( sp->ringLag_NearTrailingIdx < 0 || sp->ringCap_NearTrailingIdx > historyLen ) { TA_CDLHIKKAKEMOD_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(252); }
+      { size_t allocN = (size_t)(sp->ringCap_NearTrailingIdx > 0 ? sp->ringCap_NearTrailingIdx : 1);
+        sp->ring_NearTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * allocN );
+        if( !sp->ring_NearTrailingIdx_derived ) { TA_CDLHIKKAKEMOD_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+        { int fillJ;
+          for( fillJ = historyLen - sp->ringCap_NearTrailingIdx; fillJ < historyLen; fillJ++ )
+             sp->ring_NearTrailingIdx_derived[fillJ % sp->ringCap_NearTrailingIdx] = TA_STREAM_CANDLERANGE(Near,inOpen[fillJ],inHigh[fillJ],inLow[fillJ],inClose[fillJ]);
+        }
+      }
+      sp->ringPos_NearTrailingIdx = historyLen % sp->ringCap_NearTrailingIdx;
+      sp->lag1_inOpen = inOpen[historyLen - 1];
+      sp->lag2_inOpen = inOpen[historyLen - 2];
+      sp->lag1_inHigh = inHigh[historyLen - 1];
+      sp->lag2_inHigh = inHigh[historyLen - 2];
+      sp->lag3_inHigh = inHigh[historyLen - 3];
+      sp->lag1_inLow = inLow[historyLen - 1];
+      sp->lag2_inLow = inLow[historyLen - 2];
+      sp->lag3_inLow = inLow[historyLen - 3];
+      sp->lag1_inClose = inClose[historyLen - 1];
+      sp->lag2_inClose = inClose[historyLen - 2];
+      sp->outRangeBegIdx = *outBegIdx;
+      sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
+      *stream = sp;
+      return TA_SUCCESS;
+      }
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CDLHIKKAKEMOD_OpenFillFrame( struct TA_CDLHIKKAKEMOD_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[] )
+{
+   return TA_CDLHIKKAKEMOD_OpenBody( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CDLHIKKAKEMOD_OpenSinkFrame( struct TA_CDLHIKKAKEMOD_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[] )
+{
+   int sink_outInteger = 0;
+   TA_RetCode retCode = TA_CDLHIKKAKEMOD_OpenBody( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, &sink_outInteger, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outInteger ) *outInteger = sink_outInteger;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_CDLHIKKAKEMOD_OpenImpl( struct TA_CDLHIKKAKEMOD_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_CDLHIKKAKEMOD_OpenFillFrame( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger ) : TA_CDLHIKKAKEMOD_OpenSinkFrame( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger );
 }
 
 /* Private function, not in public API. */
@@ -638,8 +1639,7 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_Open( TA_CDLHIKKAKEMOD_Stream **stream, c
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
    return TA_CDLHIKKAKEMOD_OpenInternal( stream, inOpen, inHigh, inLow, inClose, 0, historyLen, outInteger );
 }
@@ -648,8 +1648,7 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_OpenAndFill( TA_CDLHIKKAKEMOD_Stream **st
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inOpen || !inHigh || !inLow || !inClose || !outBegIdx || !outNBElement || !outInteger ) return TA_BAD_PARAM;
    if( (const void *)outInteger == (const void *)inOpen || (const void *)outInteger == (const void *)inHigh || (const void *)outInteger == (const void *)inLow || (const void *)outInteger == (const void *)inClose ) return TA_BAD_PARAM;
    return TA_CDLHIKKAKEMOD_OpenAndFillInternal( stream, inOpen, inHigh, inLow, inClose, 0, historyLen, outBegIdx, outNBElement, outInteger );
@@ -663,38 +1662,57 @@ TA_RetCode TA_CDLHIKKAKEMOD_OpenAndFillInternal( struct TA_CDLHIKKAKEMOD_Stream 
 
 TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_Update( TA_CDLHIKKAKEMOD_Stream *stream, double inOpen, double inHigh, double inLow, double inClose, int *outInteger )
 {
-   if( !stream || !outInteger ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outInteger ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inOpen ) || !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
    TA_CDLHIKKAKEMOD_StepImpl( stream, inOpen, inHigh, inLow, inClose, outInteger );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_Peek( const TA_CDLHIKKAKEMOD_Stream *stream, double inOpen, double inHigh, double inLow, double inClose, int *outInteger )
 {
-   struct TA_CDLHIKKAKEMOD_Stream scratch;
+   const struct TA_CDLHIKKAKEMOD_Stream *sp = stream;
+   int patternCount;
+   double patternHigh;
+   double patternLow;
+   int patternResult;
 
    if( !stream || !outInteger ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inOpen ) || !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.ring_NearTrailingIdx_derived = stream->ringMirror_NearTrailingIdx_derived;
-   memcpy( scratch.ring_NearTrailingIdx_derived, stream->ring_NearTrailingIdx_derived, sizeof(double) * (size_t)(stream->ringCap_NearTrailingIdx > 0 ? stream->ringCap_NearTrailingIdx : 1) );
-   TA_CDLHIKKAKEMOD_StepImpl( &scratch, inOpen, inHigh, inLow, inClose, outInteger );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_UpdateAndFill( TA_CDLHIKKAKEMOD_Stream *stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int barCount, int outInteger[] )
-{
-   int i;
-
-   if( !stream || !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outInteger == (const void *)inOpen || (const void *)outInteger == (const void *)inHigh || (const void *)outInteger == (const void *)inLow || (const void *)outInteger == (const void *)inClose ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   patternCount = sp->patternCount;
+   patternHigh = sp->patternHigh;
+   patternLow = sp->patternLow;
+   patternResult = sp->patternResult;
+   if( sp->lag2_inHigh < sp->lag3_inHigh &&
+       sp->lag2_inLow > sp->lag3_inLow &&   /* 2nd: lower high and higher low than 1st */
+       sp->lag1_inHigh < sp->lag2_inHigh &&
+       sp->lag1_inLow > sp->lag2_inLow &&   /* 3rd: lower high and higher low than 2nd */
+       ((inHigh < sp->lag1_inHigh &&
+         inLow < sp->lag1_inLow &&          /* (bull) 4th: lower high and lower low */
+         sp->lag2_inClose <= sp->lag2_inLow + TA_STREAM_CANDLEAVERAGE(Near,sp->NearPeriodTotal,sp->lag2_inOpen,sp->lag2_inHigh,sp->lag2_inLow,sp->lag2_inClose)) || /* (bull) 2nd: close near the low */
+        (inHigh > sp->lag1_inHigh &&
+         inLow > sp->lag1_inLow &&          /* (bear) 4th: higher high and higher low */
+         sp->lag2_inClose >= sp->lag2_inHigh - TA_STREAM_CANDLEAVERAGE(Near,sp->NearPeriodTotal,sp->lag2_inOpen,sp->lag2_inHigh,sp->lag2_inLow,sp->lag2_inClose))) ) /* (bull) 2nd: close near the top */
    {
-      if( !TA_IS_FINITE( inOpen[i] ) || !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inClose[i] ) ) return TA_BAD_PARAM;
-      TA_CDLHIKKAKEMOD_StepImpl( stream, inOpen[i], inHigh[i], inLow[i], inClose[i], &outInteger[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      patternResult = 100 * ((inHigh < sp->lag1_inHigh) ? 1 : -1);
+      patternHigh = sp->lag1_inHigh;
+      patternLow = sp->lag1_inLow;
+      patternCount = 4;
+      *outInteger= patternResult;
+   } else if( patternCount > 0 &&
+       ((patternResult > 0 &&      /* search for confirmation if modified hikkake was no more than 3 bars ago */
+         inClose > patternHigh) || /* close higher than the high of 3rd */
+        (patternResult < 0 &&
+         inClose < patternLow)) )  /* close lower than the low of 3rd */
+   {
+      *outInteger= patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+      patternCount = 0;
+   } else 
+   {
+      *outInteger= 0;
    }
    return TA_SUCCESS;
 }
@@ -702,6 +1720,50 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_UpdateAndFill( TA_CDLHIKKAKEMOD_Stream *s
 TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_Close( TA_CDLHIKKAKEMOD_Stream *stream )
 {
    TA_CDLHIKKAKEMOD_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_Value( const TA_CDLHIKKAKEMOD_Stream *stream, int *outInteger )
+{
+   if( !stream || !outInteger ) return TA_BAD_PARAM;
+   *outInteger = stream->cur_outInteger;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_OutRange( const TA_CDLHIKKAKEMOD_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_Advance( TA_CDLHIKKAKEMOD_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLHIKKAKEMOD_Clone( const TA_CDLHIKKAKEMOD_Stream *stream, TA_CDLHIKKAKEMOD_Stream **clone )
+{
+   struct TA_CDLHIKKAKEMOD_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_CDLHIKKAKEMOD_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->ring_NearTrailingIdx_derived = NULL;
+   if( stream->ring_NearTrailingIdx_derived )
+   { size_t copyN = (size_t)(sp->ringCap_NearTrailingIdx > 0 ? sp->ringCap_NearTrailingIdx : 1);
+     sp->ring_NearTrailingIdx_derived = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_NearTrailingIdx_derived ) { TA_CDLHIKKAKEMOD_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_NearTrailingIdx_derived, stream->ring_NearTrailingIdx_derived, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

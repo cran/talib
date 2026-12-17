@@ -56,8 +56,6 @@ typedef enum
   TA_TEST_TFRR_OVERLAP_OR_NAN_3         = 131,
   TA_TEST_TFRR_OVERLAP_OR_NAN_4         = 132,
   TA_TEST_TFRR_OVERLAP_OR_NAN_5         = 133,
-  TA_TEST_TFRR_OVERLAP_OR_NAN_6         = 134,
-  TA_TEST_TFRR_OVERLAP_OR_NAN_7         = 135,
   TA_TEST_TFRR_OVERLAP_OR_NAN_8         = 136,
   TA_TEST_TFRR_OVERLAP_OR_NAN_9         = 137,
   TA_TEST_TFRR_SETUNSTABLE_PERIOD_FAIL  = 138,
@@ -81,6 +79,7 @@ typedef enum
   TA_TESTUTIL_DRT_OUT_OF_BOUND_OUT      = 163,
   TA_TESTUTIL_DRT_OUT_OF_BOUND_OUT_INT  = 164,
   TA_TESTUTIL_DRT_STABILITY_MISMATCH    = 165,
+  TA_TESTUTIL_DRT_NO_COMPARISON         = 166,
 
   /* Error code for test in test_period.c */
   TA_PERIOD_HISTORYALLOC_FAILED               = 200,
@@ -231,6 +230,18 @@ typedef enum
   TA_ABS_TST_FAIL_HOLDER_CONTRACT_VACUOUS = 624,
   TA_ABS_TST_FAIL_INDEX_RANGE           = 625,
   TA_ABS_TST_FAIL_HOLDER_NOT_REUSABLE   = 626,
+  TA_ABS_TST_FAIL_NAME_CASE_FOLD        = 627,
+  TA_ABS_TST_FAIL_DISPLAY_SHIFT         = 628,
+  TA_ABS_TST_FAIL_DISPLAY_SHIFT_VACUOUS = 629,
+  TA_ABS_TST_FAIL_OUTPUT_ALIAS_VACUOUS  = 630,
+  TA_ABS_TST_FAIL_REJECTED_CALL         = 631,
+  TA_ABS_TST_FAIL_REJECTED_CALL_VACUOUS = 632,
+  TA_ABS_TST_FAIL_LOOKBACK_SETTINGS         = 633,
+  TA_ABS_TST_FAIL_LOOKBACK_SETTINGS_VACUOUS = 634,
+  TA_ABS_TST_FAIL_FIRST_BAR                 = 635,
+  TA_ABS_TST_FAIL_FIRST_BAR_VACUOUS         = 636,
+  TA_ABS_TST_FAIL_POSITIVE_INPUT_VACUOUS    = 637,
+  TA_ABS_TST_FAIL_POSITIVE_INPUT_FLAG       = 638,
 
   /* Error code related to internal tests. */
   TA_INTERNAL_CIRC_BUFF_FAIL_0      = 700,
@@ -270,6 +281,13 @@ typedef enum
   TA_INTERNAL_CANDLE_BOUND_FAIL_3   = 734,
   TA_INTERNAL_CANDLE_BOUND_FAIL_4   = 735,
   TA_INTERNAL_CANDLE_VACUOUS        = 736,
+  TA_INTERNAL_COMPAT_NOOP_FAIL_0    = 737,
+  TA_INTERNAL_COMPAT_NOOP_FAIL_1    = 738,
+  TA_INTERNAL_COMPAT_NOOP_FAIL_2    = 739,
+  TA_INTERNAL_INIT_RESET_FAIL       = 740,
+  TA_INTERNAL_EMAV_SETTER_FAIL_0    = 741,
+  TA_INTERNAL_EMAV_SETTER_FAIL_1    = 742,
+  TA_INTERNAL_EMAV_SETTER_FAIL_2    = 743,
 
   /* Error code related to CSI data source tests. */
   TA_CSI_ADDDATASOURCE_FAILED    = 800,
@@ -297,6 +315,7 @@ typedef enum
   TA_TSTCDL_PARAMHOLDERFREE_FAIL = 909,
   TA_TSTCDL_PREDICATE_MISMATCH   = 910,
   TA_TSTCDL_PREDICATE_VACUOUS    = 911,
+  TA_TSTCDL_COVERAGE_SHRANK      = 912,
    
   /* Error code related to test_merge */
   TA_TSTMERGE_AC_ADDFAILED_1          = 1000,
@@ -320,13 +339,6 @@ typedef enum
   TA_TSTMERGE_ASCII_BAD_PATTERN_CLOSE = 1018,
   TA_TSTMERGE_ASCII_BAD_PATTERN_TS    = 1019,  
 
-  /* Error code related to bug fix documentented on SourceForge. */
-  TA_TEST_FAIL_BUG1359452_1  = 2000,
-  TA_TEST_FAIL_BUG1359452_2  = 2001,
-  TA_TEST_FAIL_BUG1359452_3  = 2003,
-  TA_TEST_FAIL_BUG1359452_4  = 2004,
-  TA_TEST_FAIL_BUG1359452_5  = 2005,
-
   /* Error code related to codegen verification tests. */
   TA_CODEGEN_PIPE_OPEN_FAILED        = 1100,
   TA_CODEGEN_PIPE_FORK_FAILED        = 1101,
@@ -344,12 +356,21 @@ typedef enum
   TA_CODEGEN_SUBSET_GATE_UNAVAILABLE = 1113,
   TA_CODEGEN_SWEEP_VACUOUS           = 1114,
   TA_CODEGEN_RANGE_VACUOUS           = 1115,
+  TA_CODEGEN_GENCODE_DIGEST_SKEW     = 1116,
+  TA_CODEGEN_GENCODE_DIGEST_VACUOUS  = 1117,
+  TA_CODEGEN_OUTPUT_ARITY_EXCEEDS_CAP = 1118,
+  TA_CODEGEN_RIDE_MISMATCH           = 1119,
+  TA_CODEGEN_RIDE_VACUOUS            = 1120,
+  TA_CODEGEN_TIER_SERIES_TOO_SHORT   = 1121,
+  TA_CODEGEN_RUNTIME_INFO            = 1122,
+  TA_CODEGEN_ENGINE_FALL_THROUGH     = 1123,
 
   /* Abstract codegen test errors */
   TA_ABSTRACT_LOOKBACK_MISMATCH      = 1200,
   TA_ABSTRACT_FOR_EACH_MISMATCH      = 1201,
   TA_ABSTRACT_CALL_MISMATCH          = 1202,
   TA_ABSTRACT_SERVER_ERROR           = 1203,
+  TA_ABSTRACT_DISPLAY_SHIFT_MISMATCH = 1204,
 
   /* Server verify errors (server_verify.c) */
   TA_SV_RETCODE_MISMATCH             = 1300,
@@ -359,6 +380,8 @@ typedef enum
   TA_SV_LOOKBACK_PARITY_MISMATCH     = 1304,  /* issue #256: one server's own
                                                   lookback tier disagrees with its
                                                   own batch tier */
+  TA_SV_LOOKBACK_VALUE_MISMATCH      = 1305,  /* a server's lookback is not the
+                                                  C library's under the same settings */
 
   /* Single-precision (TA_S_) vector-arithmetic overflow guard (PR #33) */
   TA_S_OVERFLOW_BAD_RETCODE          = 1400,
@@ -387,9 +410,14 @@ typedef enum
   TA_UNSTABLE_BOUND_NOT_REJECTED   = 1534,
   TA_UNSTABLE_BOUND_WROTE_ANYWAY   = 1535,
 
-  /* Cross-language TA_MAX_INDEX bound (#180) */
+  /* Cross-language TA_INDEX_MAX bound (#180) */
   TA_INDEX_RANGE_XLANG_CALL_FAILED = 1540,
   TA_INDEX_RANGE_XLANG_MISMATCH    = 1541,
+
+  /* Cross-language absent MA-type field: the function's own default */
+  TA_ABSENT_MATYPE_CALL_FAILED     = 1545,
+  TA_ABSENT_MATYPE_MISMATCH        = 1546,
+  TA_ABSENT_MATYPE_VACUOUS         = 1547,
 
   /* Rolling extremum block scan vs a naive window scan (issue #147). */
   TA_REGTEST_ROLLING_EXTREMUM_CALL    = 1550,
@@ -399,9 +427,7 @@ typedef enum
   TA_REGTEST_ROLLING_EXTREMUM_INPLACE = 1554,
   TA_REGTEST_ROLLING_EXTREMUM_VACUOUS = 1555,
 
-  /* Frozen v0.6.4 reference values (issue #188). Note none of these is a
-   * multiple of 256: main() returns the ErrorNumber and POSIX truncates the
-   * exit status to its low 8 bits, so 1536/1792/... would exit 0. */
+  /* Frozen v0.6.4 reference values (issue #188). */
   TA_REGTEST_LEGACY_UNKNOWN_FUNC     = 1560,
   TA_REGTEST_LEGACY_PARAM_MISMATCH   = 1561,
   TA_REGTEST_LEGACY_TOO_MANY_OUTPUTS = 1562,
@@ -422,6 +448,8 @@ typedef enum
   TA_CDLSET_VACUOUS_NO_MOVE          = 1584,
   TA_CDLSET_VACUOUS_NO_SYNC          = 1585,
   TA_CDLSET_NOT_RESTORED             = 1586,
+  TA_CDL_VALUE_SET_FAIL              = 1587,
+  TA_CDL_VALUE_SET_VACUOUS           = 1588,
 
   /* Streaming non-finite input rejection (the boundary contract). */
   TA_STREAM_FINITE_BAR_ACCEPTED      = 1591,
@@ -430,23 +458,18 @@ typedef enum
   TA_STREAM_FINITE_SETUP_FAILED      = 1594,
   TA_STREAM_FINITE_VACUOUS           = 1595,
 
-  /* Streaming short-history rejection (rule S7 / TA_INSUFFICIENT_HISTORY). */
+  /* Streaming short-history rejection (rule rS7 / TA_INSUFFICIENT_HISTORY). */
   TA_STREAM_SHORT_HISTORY_WRONG_CODE = 1596,
   TA_STREAM_SHORT_HISTORY_ACCEPTED   = 1597,
   TA_STREAM_SHORT_HISTORY_CONTROL    = 1598,
   TA_STREAM_SHORT_HISTORY_VACUOUS    = 1599,
 
-  /* Streaming empty-history rejection (rule S1 / TA_OUT_OF_RANGE_START_INDEX). */
+  /* An entry of the --function= list matched nothing the run could select. */
+  TA_REGTEST_FILTER_MATCHED_NOTHING  = 1600,
+
+  /* Streaming empty-history rejection (rule rS7 / TA_INSUFFICIENT_HISTORY). */
   TA_STREAM_EMPTY_HISTORY_WRONG_CODE = 1607,
   TA_STREAM_EMPTY_HISTORY_VACUOUS    = 1608,
-
-  /* Streaming UpdateAndFill: n bars in one call, and its partial commit. */
-  TA_STREAM_UFILL_ACCEPTED_BAD_BAR   = 1601,
-  TA_STREAM_UFILL_WRONG_COMMIT       = 1602,
-  TA_STREAM_UFILL_VALUE_MISMATCH     = 1603,
-  TA_STREAM_UFILL_WROTE_PAST_COMMIT  = 1604,
-  TA_STREAM_UFILL_SETUP_FAILED       = 1605,
-  TA_STREAM_UFILL_VACUOUS            = 1606,
 
   /* DIV's documented zero-divisor result (issue #249). */
   TA_DIVZERO_BAD_RETCODE             = 1610,
@@ -463,16 +486,183 @@ typedef enum
   TA_QUOTE_UNIT_OUT_OF_RANGE         = 1624,
   TA_QUOTE_UNIT_VACUOUS              = 1625,
 
-  /* Batch tier rule B4: a required argument was not supplied. */
+  /* Batch tier rule rB4: a required argument was not supplied. */
   TA_BATCH_ARG_WRONG_CODE            = 1630,
   TA_BATCH_ARG_CONTROL               = 1631,
   TA_BATCH_ARG_VACUOUS               = 1632,
-  /* Rule B6a: declining a nullable output changed what the call produced. */
-  TA_BATCH_ARG_NULLABLE_DIVERGED     = 1633,
 
-  /* --function= named something no test group covers, on a run that had
-   * nothing else to do. Reported rather than passed silently. */
-  TA_REGTEST_FILTER_MATCHED_NOTHING  = 1600,
+  /* Rule rU3, stated absolutely: what ONE rejected Update costs. Driving two
+   * handles off one feed and comparing them is symmetric, so it is blind to any
+   * change that moves both; these ids belong to the leg that demands the
+   * numbers outright. */
+  TA_STREAM_ADVANCE_NOT_REJECTED     = 1640,
+  TA_STREAM_ADVANCE_WRONG_COUNT      = 1641,
+  TA_STREAM_ADVANCE_VALUE_MOVED      = 1642,
+  TA_STREAM_ADVANCE_NO_VALUE         = 1643,
+  TA_STREAM_ADVANCE_PEEK_MOVED       = 1644,
+  TA_STREAM_ADVANCE_NOT_RESUMED      = 1645,
+  TA_STREAM_ADVANCE_SETUP_FAILED     = 1646,
+  TA_STREAM_ADVANCE_VACUOUS          = 1647,
+  TA_STREAM_ADVANCE_VALUE_NOT_HELD   = 1648,
+
+  /* Coverage counters no other check pins. These groups report nothing on
+   * success, so a count that reached zero is the only remaining way they can
+   * run without comparing anything. */
+  TA_MFI_VACUOUS             = 1650,
+  TA_CMOU_VACUOUS            = 1651,
+  TA_MAVP_VACUOUS            = 1652,
+  TA_UNSTABLE_MAP_INCOMPLETE = 1653,
+  TA_DONCHIAN_ORACLE_VACUOUS = 1654,
+  TA_RMA_ORACLE_VACUOUS      = 1655,
+  TA_ZLEMA_VACUOUS           = 1656,
+  TA_VHF_VACUOUS             = 1657,
+  TA_FOSC_VACUOUS            = 1658,
+  TA_ADR_VACUOUS             = 1659,
+  TA_PVT_VACUOUS             = 1660,
+  TA_RVOL_VACUOUS            = 1661,
+  TA_CVI_VACUOUS             = 1662,
+  TA_MASSI_VACUOUS           = 1663,
+  TA_DPO_VACUOUS             = 1664,
+  TA_PERCENTRANK_VACUOUS     = 1665,
+  TA_PERCENTILE_VACUOUS      = 1666,
+  TA_TSI_VACUOUS             = 1670,
+  TA_KDJ_VACUOUS             = 1671,
+  TA_FRACTAL_VACUOUS         = 1675,
+  TA_RVI_VACUOUS             = 1676,
+  TA_RVIR_VACUOUS            = 1677,
+  TA_HA_VACUOUS              = 1678,
+  TA_KURTOSIS_VACUOUS        = 1679,
+
+  /* A rejected Open/OpenAndFill and the caller's output buffer (#389). */
+  TA_OPEN_CONTRACT_WROTE             = 1680,
+  TA_OPEN_CONTRACT_VACUOUS           = 1682,
+
+  /* (#432) MEDIAN legs that ran while comparing nothing. */
+  TA_MEDIAN_VACUOUS                  = 1683,
+
+  /* (#430) CTI legs that ran while comparing nothing. */
+  TA_CTI_VACUOUS                     = 1684,
+
+  /* (#445) MAVP's streaming period bank against its batch. */
+  TA_MAVP_STREAM_CALL_FAILED         = 1685,
+  TA_MAVP_STREAM_MISMATCH            = 1686,
+  TA_MAVP_STREAM_VACUOUS             = 1687,
+
+  /* (#464) FRAMA legs that ran while comparing nothing. */
+  TA_FRAMA_VACUOUS                   = 1688,
+
+  /* (#471) MCGD legs that ran while comparing nothing. */
+  TA_MCGD_VACUOUS                    = 1689,
+
+  /* (#469) CHOP/CHOPTR legs that ran while comparing nothing. */
+  TA_CHOP_VACUOUS                    = 1690,
+
+  /* (#474) VIDYA legs that ran while comparing nothing. */
+  TA_VIDYA_VACUOUS                   = 1691,
+
+  /* (#475) ALMA legs that ran while comparing nothing. */
+  TA_ALMA_VACUOUS                    = 1692,
+
+  /* (#478) STC legs that ran while comparing nothing. */
+  TA_STC_VACUOUS                     = 1693,
+
+  /* (#486) Swiss Army Knife legs that ran while comparing nothing. */
+  TA_SWAK_VACUOUS                    = 1694,
+
+  /* One code for every suite that routes a fixed vector through server_verify
+   * (#427), because it reports one failure and the message names the leg.
+   * server_verify answers TA_TEST_PASS when it cannot build the request, so a
+   * comparison count that did not advance is the only witness. */
+  TA_SV_ROUTED_VACUOUS               = 1700,
+
+  /* Stream handle calls given a NULL handle or out-pointer. */
+  TA_STREAM_NULL_CLOSE_FAILED        = 1701,
+  TA_STREAM_NULL_NOT_REJECTED        = 1702,
+  TA_STREAM_NULL_WROTE               = 1703,
+  TA_STREAM_NULL_ORIGINAL_MOVED      = 1704,
+  TA_STREAM_NULL_SETUP_FAILED        = 1705,
+  TA_STREAM_NULL_VACUOUS             = 1706,
+
+  /* A function with no stream, or one missing from the stream table. */
+  TA_OPEN_CONTRACT_NOT_STREAMING     = 1707,
+
+  /* Raising an unstable period: lookback growth and the values that remain. */
+  TA_UNSTABLE_SHIFT_FAIL             = 1708,
+  TA_UNSTABLE_SHIFT_VACUOUS          = 1709,
+
+  /* A call that was rejected wrote *outBegIdx or *outNBElement. */
+  TA_REJECTED_CALL_WROTE_RANGE       = 1710,
+
+  /* The metadata ride: a call's output against its function's metadata. */
+  TA_META_RIDE_MISMATCH              = 1711,
+  TA_META_RIDE_VACUOUS               = 1712,
+  TA_META_RIDE_UNREACHED             = 1713,
+
+  /* (#501) What MININDEX, MAXINDEX and MINMAXINDEX write, against the input. */
+  TA_REGTEST_INDEX_CALL              = 1714,
+  TA_REGTEST_INDEX_OUTSIDE_WINDOW    = 1715,
+  TA_REGTEST_INDEX_NOT_EXTREMUM      = 1716,
+  TA_REGTEST_INDEX_DISAGREE          = 1717,
+  TA_REGTEST_INDEX_VACUOUS           = 1718,
+  TA_REGTEST_INDEX_NOT_NEWEST        = 1719,
+
+  /* The Auto levels of the unstable period: counts and two-start agreement. */
+  TA_AUTO_STABILIZATION_FAIL                = 1720,
+  TA_AUTO_STABILIZATION_VACUOUS             = 1721,
+
+  /* (#540) Transcendental outputs against their committed values. */
+  TA_TRANSCENDENTAL_REF_FAIL         = 1722,
+  TA_TRANSCENDENTAL_REF_VACUOUS      = 1723,
+
+  /* rB7 and rB8: a failed allocation and an internal error reach the caller. */
+  TA_REGTEST_ALLOC_FAIL_NOT_REPORTED = 1724,
+  TA_REGTEST_INTERNAL_ERROR_NOT_REPORTED = 1726,
+
+  /* The zero-pick macros against the ternary they stand for. */
+  TA_REGTEST_ZERO_PICK_BITS    = 1727,
+  TA_REGTEST_ZERO_PICK_VACUOUS = 1728,
+
+  /* (#569) SKEW legs that ran while comparing nothing. */
+  TA_SKEW_VACUOUS              = 1729,
+
+  /* (#571) SHARPE legs that ran while comparing nothing. */
+  TA_SHARPE_VACUOUS            = 1730,
+
+  /* (#572) SORTINO legs that ran while comparing nothing. */
+  TA_SORTINO_VACUOUS           = 1731,
+
+  /* ADR's running sum no longer leaves the drift the metadata ride's slack is held to. */
+  TA_ADR_DRIFT                 = 1732,
+
+  /* After a spike, VORTEX's / ULTOSC's running sums went below zero or did not
+   * come back to the window's fresh sums. */
+  TA_VORTEX_CANCEL             = 1733,
+  TA_ULTOSC_CANCEL             = 1734,
+
+  /* (#609) SSF legs that ran while comparing nothing. */
+  TA_SSF_VACUOUS               = 1735,
+
+  /* (#622) TA_SetEMAVariation across functions, test_ema_variation.c. */
+  TA_EMAV_SCOPE                = 1736,
+  TA_EMAV_SHAPE                = 1737,
+  TA_EMAV_INDEPENDENCE         = 1738,
+  TA_EMAV_IDENTITY             = 1739,
+  TA_EMAV_GOLDEN               = 1740,
+  TA_EMAV_VACUOUS              = 1741,
+
+  /* The sign sweep failed. */
+  TA_META_RIDE_SWEEP           = 1742,
+
+  /* The sign probes, test_abstract.c. */
+  TA_SIGN_PROBE                = 1743,
+  TA_SIGN_PROBE_VACUOUS        = 1744,
+
+  /* Error code related to bug fix documentented on SourceForge. */
+  TA_TEST_FAIL_BUG1359452_1  = 2000,
+  TA_TEST_FAIL_BUG1359452_2  = 2001,
+  TA_TEST_FAIL_BUG1359452_3  = 2003,
+  TA_TEST_FAIL_BUG1359452_4  = 2004,
+  TA_TEST_FAIL_BUG1359452_5  = 2005,
 
   TA_LAST_VALID_ERROR = 0xFFFF
 } ErrorNumber;

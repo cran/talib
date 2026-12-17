@@ -8,6 +8,12 @@
 #' @templateVar .family Overlap Studies
 #' @templateVar .formula ~close
 #'
+#' @description
+#' \[DESCRIPTION OF THE INDICATOR\]
+#'
+#' @section Formula:
+#' \[DESCRIPTION OF THE FORMULA\]
+#'
 ## splice:documentation:start
 ## splice:documentation:end
 #'
@@ -22,8 +28,8 @@
 #' @template returns
 weighted_moving_average <- function(
 	x,
-	timePeriod = 30,
 	cols,
+	timePeriod = 30,
 	na.bridge = FALSE,
 	...
 ) {
@@ -70,8 +76,8 @@ weightedMovingAverage <- weighted_moving_average
 #' @export
 weighted_moving_average.default <- function(
 	x,
-	timePeriod = 30,
 	cols,
+	timePeriod = 30,
 	na.bridge = FALSE,
 	...
 ) {
@@ -117,8 +123,8 @@ weighted_moving_average.default <- function(
 #' @export
 weighted_moving_average.data.frame <- function(
 	x,
-	timePeriod = 30,
 	cols,
+	timePeriod = 30,
 	na.bridge = FALSE,
 	...
 ) {
@@ -139,8 +145,8 @@ weighted_moving_average.data.frame <- function(
 #' @export
 weighted_moving_average.matrix <- function(
 	x,
-	timePeriod = 30,
 	cols,
+	timePeriod = 30,
 	na.bridge = FALSE,
 	...
 ) {
@@ -161,8 +167,8 @@ weighted_moving_average.matrix <- function(
 #' @export
 weighted_moving_average.xts <- function(
 	x,
-	timePeriod = 30,
 	cols,
+	timePeriod = 30,
 	na.bridge = FALSE,
 	...
 ) {
@@ -186,8 +192,8 @@ weighted_moving_average.xts <- function(
 #' @export
 weighted_moving_average.numeric <- function(
 	x,
-	timePeriod = 30,
 	cols,
+	timePeriod = 30,
 	na.bridge = FALSE,
 	...
 ) {
@@ -203,17 +209,13 @@ weighted_moving_average.numeric <- function(
 		warning("'...' is passed but is unused for vectors.")
 	}
 
-	## strip talib-produced leading NAs
-	lookback <- attr(x, "lookback", exact = TRUE)
-	lead <- if (is.null(lookback)) 0L else as.integer(lookback)
-
 	## pass to 'C' directly
 	## with the input vector
 	x <- .Call(
 		C_impl_ta_WMA,
 		as.double(x),
 		as.integer(timePeriod),
-		as.integer(lead),
+		as.integer(get_lead(x)),
 		as.logical(na.bridge)
 	)
 
@@ -228,8 +230,8 @@ weighted_moving_average.numeric <- function(
 #' @usage NULL
 WMA_lookback <- weightedMovingAverage_lookback <- weighted_moving_average_lookback <- function(
 	x,
-	timePeriod = 30,
 	cols,
+	timePeriod = 30,
 	na.bridge = FALSE,
 	...
 ) {
@@ -237,137 +239,4 @@ WMA_lookback <- weightedMovingAverage_lookback <- weighted_moving_average_lookba
 		C_impl_ta_WMA_lookback,
 		as.integer(timePeriod)
 	)
-}
-
-#' @usage NULL
-#' @aliases weighted_moving_average
-#'
-#' @export
-weighted_moving_average.plotly <- function(
-	x,
-	timePeriod = 30,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check that input value
-	## 'x' is <plotly>-object
-	assert_plotly_object(x)
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {plotly}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- weighted_moving_average(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		timePeriod = timePeriod,
-		na.bridge = TRUE
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {plotly}-object
-	state <- .chart_state()
-	plotly_object <- build_plotly(
-		init = state[["main"]],
-		traces = list(
-			list(
-				y = ~ constructed_indicator[["WMA"]][
-					-(1:attr(constructed_indicator, "lookback", TRUE))
-				],
-				legendgroup = "MovingAverage",
-				legendgrouptitle = list(
-					text = "Moving Averages"
-				)
-			)
-		),
-		name = label("WMA", timePeriod),
-		decorators = list(),
-		data = constructed_indicator
-	)
-	state[["main"]] <- plotly_object
-
-	plotly_object
-}
-
-#' @usage NULL
-#' @aliases weighted_moving_average
-#'
-#' @export
-weighted_moving_average.ggplot <- function(
-	x,
-	timePeriod = 30,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check ggplot2 availability
-	assert_ggplot2()
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {ggplot}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- weighted_moving_average(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		timePeriod = timePeriod,
-		na.bridge = TRUE
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {ggplot2}-object
-	state <- .chart_state()
-	ggplot_object <- build_ggplot(
-		init = state[["main"]],
-		layers = list(
-			list(
-				y = "WMA"
-			)
-		),
-		name = label("WMA", timePeriod),
-		decorators = list(),
-		data = constructed_indicator
-	)
-	state[["main"]] <- ggplot_object
-
-	ggplot_object
 }

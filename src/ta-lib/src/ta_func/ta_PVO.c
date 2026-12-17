@@ -54,17 +54,25 @@
  *  MMDDYY BY     Description
  *  -------------------------------------------------------------------
  *  071626 MF,CC  Initial version (#119).
+ *  092726 MF,CC  0 on a slow window of zero bars for the windowed MA types (#454).
+ *  092826 MF,CC  #459 fuse the fast and slow SMA into one pass over the input:
+ *                two running sums, no intermediate buffer, no allocation.
+ *                Bit-identical.
+ *  092826 MF,CC  Fuse the fast and slow EMA into one pass (#459).
+ *  112726 MF,CC  Seed on the first bar under TA_EMAVariation_FIRST_BAR_SEED (#622).
+ *  120226 MF,CC  In place, the windowed MA types count zero bars before the
+ *                input is overwritten (#633).
  */
 
 TA_LIB_API int TA_PVO_Lookback( int optInFastPeriod, int optInSlowPeriod, TA_MAType optInMAType )
 {
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
       optInFastPeriod = 12;
-   else if( (int)optInFastPeriod < 2 || (int)optInFastPeriod > 100000 )
+   else if( (int)optInFastPeriod < 2 || (int)optInFastPeriod > 10000 )
       return -1;
    if( (int)optInSlowPeriod == TA_INTEGER_DEFAULT )
       optInSlowPeriod = 26;
-   else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 100000 )
+   else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 10000 )
       return -1;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 1;
@@ -74,6 +82,16 @@ TA_LIB_API int TA_PVO_Lookback( int optInFastPeriod, int optInSlowPeriod, TA_MAT
    return TA_MA_Lookback(max(optInSlowPeriod,optInFastPeriod),optInMAType);
 }
 
+TA_LIB_API int TA_PVO_DisplayShift( int optInFastPeriod, int optInSlowPeriod, TA_MAType optInMAType, int outputIdx )
+{
+   if( TA_PVO_Lookback( optInFastPeriod, optInSlowPeriod, optInMAType ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
+}
+
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_PVO( int    startIdx,
                               int    endIdx,
                               const double inVolume[],
@@ -91,20 +109,23 @@ TA_LIB_API TA_RetCode TA_PVO( int    startIdx,
    int fastBeg;
    int fastNb;
    int offset;
+   int slowLookback;
+   int windowed;
+   int zeroRun;
    int i;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
       optInFastPeriod = 12;
-   else if( (int)optInFastPeriod < 2 || (int)optInFastPeriod > 100000 )
+   else if( (int)optInFastPeriod < 2 || (int)optInFastPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInSlowPeriod == TA_INTEGER_DEFAULT )
       optInSlowPeriod = 26;
-   else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 100000 )
+   else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 1;
@@ -117,14 +138,14 @@ TA_LIB_API TA_RetCode TA_PVO( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
-   /* Nothing to produce: the range is shorter than the lookback. Return before
+   /* Nothing to produce: the range ends before the lookback. Return before
     * touching anything.
     *
     * Without this the fast MA below runs first, and its lookback is SMALLER
     * than pvo's own — so it reads the whole range and computes a result the
     * empty slow MA then discards. Observably identical (the slow MA's own early
     * return already yields 0,0 here), but it is the difference between "a range
-    * shorter than the lookback reads nothing" being true of this function and
+    * that ends before the lookback reads nothing" being true of this function and
     * being false: with a caller-supplied inVolume that stops short of endIdx, that
     * discarded work is an out-of-bounds read. Pinned by the zero-length no-I/O
     * probe over every guarded core.
@@ -133,6 +154,243 @@ TA_LIB_API TA_RetCode TA_PVO( int    startIdx,
    {
       *outBegIdx= 0;
       *outNBElement= 0;
+      return TA_SUCCESS;
+   }
+   if( optInMAType == TA_MAType_SMA )
+   {
+      /* SMA fast path: the fast window is the newest optInFastPeriod bars of the
+       * slow one, so ONE pass over the input serves both moving averages - two
+       * running sums, no intermediate buffer and no allocation, where the general
+       * path below makes two passes and allocates the fast MA in full.
+       *
+       * Bit-identical to that path. Each sum sees exactly the add/subtract
+       * sequence TA_SMA gives it at its own period, starting from its own first
+       * output bar - which is why the fast sum is walked alone over the bars the
+       * slow MA does not reach (its running total is path-dependent, so arriving
+       * at the first output bar by a shorter route would change the low bits) -
+       * and each quotient is formed as sma.c forms it: the total AFTER adding the
+       * new bar and BEFORE dropping the trailing one, divided by the period.
+       *
+       * SMA is one of the windowed types, so the dead-window rule of #454 applies
+       * here too: _zeroRun is the same counter the general path keeps, warmed over
+       * the same bars (which are the bars the slow sum is seeded from) and held at
+       * the slow lookback once the window is dead.
+       *
+       * inVolume may alias outReal, as it may in the general path. outReal[_outIdx]
+       * is written at bar _i with _outIdx <= _i-optInSlowPeriod+1 <= both trailing
+       * indices, and every read of bar _i happens before that write, so no bar is
+       * overwritten before its last read.
+       *
+       * Every read is inside [0, endIdx]: the guard above leaves the slow
+       * lookback no greater than endIdx, and the public tier rejects
+       * endIdx < startIdx, so _slowStart <= endIdx and the seeding loops stop
+       * one bar below it. There is nothing left for an empty-output arm to
+       * catch, which is why this path has none.
+       */
+      double _fastTotal;
+      double _slowTotal;
+      double _fastValue;
+      double _slowValue;
+      double _slowMA;
+      int _i;
+      int _j;
+      int _outIdx;
+      int _fastStart;
+      int _slowStart;
+      int _fastTrailing;
+      int _slowTrailing;
+      int _slowLookback;
+      int _zeroRun;
+      /* Make sure slow is really slower than the fast period! if not, swap... */
+      if( optInSlowPeriod < optInFastPeriod )
+      {
+         tempInteger = optInSlowPeriod;
+         optInSlowPeriod = optInFastPeriod;
+         optInFastPeriod = tempInteger;
+      }
+      _fastStart = optInFastPeriod - 1;
+      if( _fastStart < startIdx )
+      {
+         _fastStart = startIdx;
+      }
+      _slowStart = optInSlowPeriod - 1;
+      if( _slowStart < startIdx )
+      {
+         _slowStart = startIdx;
+      }
+      _fastTrailing = _fastStart - (optInFastPeriod - 1);
+      _fastTotal = 0.0;
+      for( _j = _fastTrailing; _j < _fastStart; _j += 1 )
+      {
+         _fastTotal += inVolume[_j];
+      }
+      /* One loop seeds the slow sum and warms the dead-window counter: the bars
+       * it walks, [_slowStart-_slowLookback, _slowStart), are exactly the ones
+       * the general path warms _zeroRun over.
+       */
+      _slowLookback = optInSlowPeriod - 1;
+      _zeroRun = 0;
+      _slowTrailing = _slowStart - _slowLookback;
+      _slowTotal = 0.0;
+      for( _j = _slowTrailing; _j < _slowStart; _j += 1 )
+      {
+         _slowTotal += inVolume[_j];
+         _zeroRun = (fabs(inVolume[_j]) <= 0.0) ? _zeroRun + 1 : 0;
+      }
+      /* The bars the fast MA has and the slow one does not: advance the fast sum
+       * alone. No output, but the sum must arrive at _slowStart along the same
+       * path TA_SMA would have taken.
+       */
+      for( _i = _fastStart; _i < _slowStart; _i += 1 )
+      {
+         _fastTotal += inVolume[_i];
+         _fastTotal -= inVolume[_fastTrailing];
+         _fastTrailing += 1;
+      }
+      _outIdx = 0;
+      for( _i = _slowStart; _i <= endIdx; _i += 1 )
+      {
+         _zeroRun = (fabs(inVolume[_i]) <= 0.0) ? _zeroRun + 1 : 0;
+         _fastTotal += inVolume[_i];
+         _fastValue = _fastTotal;
+         _fastTotal -= inVolume[_fastTrailing];
+         _fastTrailing += 1;
+         _slowTotal += inVolume[_i];
+         _slowValue = _slowTotal;
+         _slowTotal -= inVolume[_slowTrailing];
+         _slowTrailing += 1;
+         _slowMA = _slowValue / (double)optInSlowPeriod;
+         if( _zeroRun > _slowLookback )
+         {
+            _zeroRun = _slowLookback;
+            outReal[_outIdx] = 0.0;
+         } else if( !TA_IS_ZERO(_slowMA) )
+         {
+            outReal[_outIdx] = (_fastValue / (double)optInFastPeriod - _slowMA) / _slowMA * 100.0;
+         } else 
+         {
+            outReal[_outIdx] = 0.0;
+         }
+         _outIdx += 1;
+      }
+      *outBegIdx= _slowStart;
+      *outNBElement= _outIdx;
+      return TA_SUCCESS;
+   }
+   if( optInMAType == TA_MAType_EMA )
+   {
+      /* EMA fast path: both recursions in one loop, no buffer. Bit-identical to
+       * the general path only while each EMA is seeded on the bar TA_EMA seeds
+       * it and keeps ema.c's recursion spelling: under SMA_SEED the fast EMA
+       * starts earlier than the slow one, and a shared seed bar would change
+       * every output.
+       */
+      double _eFastK;
+      double _eSlowK;
+      double _eFast;
+      double _eSlow;
+      double _eX;
+      double _eFastBeta;
+      double _eSlowBeta;
+      int _eN;
+      int _eToday;
+      int _eFastToday;
+      int _eSlowToday;
+      int _eSlowStart;
+      int _eOutIdx;
+      if( optInSlowPeriod < optInFastPeriod )
+      {
+         tempInteger = optInSlowPeriod;
+         optInSlowPeriod = optInFastPeriod;
+         optInFastPeriod = tempInteger;
+      }
+      _eFastBeta = (double)(optInFastPeriod - 1) / (double)(optInFastPeriod + 1);
+      _eFastK = 1.0 - _eFastBeta;
+      if( _eFastBeta < 0.5 )
+      {
+         _eFastBeta = 1.0 - _eFastK;
+      }
+      _eSlowBeta = (double)(optInSlowPeriod - 1) / (double)(optInSlowPeriod + 1);
+      _eSlowK = 1.0 - _eSlowBeta;
+      if( _eSlowBeta < 0.5 )
+      {
+         _eSlowBeta = 1.0 - _eSlowK;
+      }
+      _eFastToday = TA_EMA_Lookback(optInFastPeriod);
+      if( _eFastToday < startIdx )
+      {
+         _eFastToday = startIdx;
+      }
+      _eFastToday -= TA_EMA_Lookback(optInFastPeriod);
+      _eSlowStart = TA_EMA_Lookback(optInSlowPeriod);
+      if( _eSlowStart < startIdx )
+      {
+         _eSlowStart = startIdx;
+      }
+      _eSlowToday = _eSlowStart - TA_EMA_Lookback(optInSlowPeriod);
+      /* The first-bar seed: both EMA start on inVolume[0], as each does in
+       * the general path, so the two stay bit-identical.
+       */
+      if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+      {
+         _eFast = inVolume[0];
+         _eSlow = inVolume[0];
+         _eToday = 1;
+         while( _eToday <= _eSlowStart )
+         {
+            _eX = inVolume[_eToday++];
+            _eFast = fma(_eFastBeta, _eFast, _eFastK * _eX);
+            _eSlow = fma(_eSlowBeta, _eSlow, _eSlowK * _eX);
+         }
+      } else 
+      {
+         _eFast = 0.0;
+         for( _eN = 0; _eN < optInFastPeriod; _eN += 1 )
+         {
+            _eFast += inVolume[_eFastToday++];
+         }
+         _eFast = _eFast / optInFastPeriod;
+         while( _eFastToday <= _eSlowStart )
+         {
+            _eFast = fma(_eFastBeta, _eFast, _eFastK * inVolume[_eFastToday++]);
+         }
+         _eSlow = 0.0;
+         for( _eN = 0; _eN < optInSlowPeriod; _eN += 1 )
+         {
+            _eSlow += inVolume[_eSlowToday++];
+         }
+         _eSlow = _eSlow / optInSlowPeriod;
+         while( _eSlowToday <= _eSlowStart )
+         {
+            _eSlow = fma(_eSlowBeta, _eSlow, _eSlowK * inVolume[_eSlowToday++]);
+         }
+      }
+      _eOutIdx = 0;
+      if( !TA_IS_ZERO(_eSlow) )
+      {
+         outReal[_eOutIdx] = (_eFast - _eSlow) / _eSlow * 100.0;
+      } else 
+      {
+         outReal[_eOutIdx] = 0.0;
+      }
+      _eOutIdx += 1;
+      _eToday = _eSlowStart + 1;
+      while( _eToday <= endIdx )
+      {
+         _eX = inVolume[_eToday++];
+         _eFast = fma(_eFastBeta, _eFast, _eFastK * _eX);
+         _eSlow = fma(_eSlowBeta, _eSlow, _eSlowK * _eX);
+         if( !TA_IS_ZERO(_eSlow) )
+         {
+            outReal[_eOutIdx] = (_eFast - _eSlow) / _eSlow * 100.0;
+         } else 
+         {
+            outReal[_eOutIdx] = 0.0;
+         }
+         _eOutIdx += 1;
+      }
+      *outBegIdx= _eSlowStart;
+      *outNBElement= _eOutIdx;
       return TA_SUCCESS;
    }
    /* Allocate an intermediate buffer. */
@@ -153,6 +411,63 @@ TA_LIB_API TA_RetCode TA_PVO( int    startIdx,
       optInSlowPeriod = optInFastPeriod;
       optInFastPeriod = tempInteger;
    }
+   if( inVolume == outReal )
+   {
+      /* In place, the slow MA in outReal would overwrite the bars the
+       * dead-window count reads. So the slow MA goes to tempBuffer and a dead
+       * bar's slow MA is zeroed there, which the combine answers with 0 as the
+       * count would, before the fast MA overwrites the input. Same bits as the
+       * path below.
+       */
+      retCode = TA_MA(startIdx,endIdx,inVolume,optInSlowPeriod,optInMAType,outBegIdx,outNBElement,tempBuffer);
+      if( retCode != TA_SUCCESS )
+      {
+         free(tempBuffer);
+         return retCode;
+      }
+      slowLookback = TA_MA_Lookback(optInSlowPeriod,optInMAType);
+      windowed = (optInMAType == TA_MAType_SMA || optInMAType == TA_MAType_WMA || optInMAType == TA_MAType_TRIMA || optInMAType == TA_MAType_HMA) ? 1 : 0;
+      if( windowed != 0 )
+      {
+         zeroRun = 0;
+         for( i = *outBegIdx - slowLookback; i < *outBegIdx; i += 1 )
+         {
+            zeroRun = (fabs(inVolume[i]) <= 0.0) ? zeroRun + 1 : 0;
+         }
+         for( i = 0; i < *outNBElement; i += 1 )
+         {
+            zeroRun = (fabs(inVolume[*outBegIdx + i]) <= 0.0) ? zeroRun + 1 : 0;
+            if( zeroRun > slowLookback )
+            {
+               zeroRun = slowLookback;
+               tempBuffer[i] = 0.0;
+            }
+         }
+      }
+      retCode = TA_MA(startIdx,endIdx,inVolume,optInFastPeriod,optInMAType,&fastBeg,&fastNb,outReal);
+      if( retCode != TA_SUCCESS )
+      {
+         free(tempBuffer);
+         *outBegIdx= 0;
+         *outNBElement= 0;
+         return retCode;
+      }
+      /* outReal[i+offset] is read before any write reaches it: offset >= 0. */
+      offset = fastNb - *outNBElement;
+      for( i = 0; i < *outNBElement; i += 1 )
+      {
+         tempReal = tempBuffer[i];
+         if( !TA_IS_ZERO(tempReal) )
+         {
+            outReal[i] = (outReal[i + offset] - tempReal) / tempReal * 100.0;
+         } else 
+         {
+            outReal[i] = 0.0;
+         }
+      }
+      free(tempBuffer);
+      return TA_SUCCESS;
+   }
    /* Calculate the fast MA into the tempBuffer. */
    retCode = TA_MA(startIdx,endIdx,inVolume,optInFastPeriod,optInMAType,&fastBeg,&fastNb,tempBuffer);
    if( retCode != TA_SUCCESS )
@@ -172,22 +487,58 @@ TA_LIB_API TA_RetCode TA_PVO( int    startIdx,
     * outReal[i], with a non-negative index. An empty slow MA skips the loop.
     */
    offset = fastNb - *outNBElement;
-   /* Calculate ((fast MA)-(slow MA))/(slow MA) in the output. */
-   for( i = 0; i < (int)*outNBElement; i += 1 )
+   /* A windowed slow MA (SMA, WMA, TRIMA, HMA) over bars that are all exactly
+    * zero is exactly zero, but its running sums leave residue there that
+    * TA_IS_ZERO does not catch, and residue over residue is noise where 0 is
+    * documented. zeroRun counts the trailing zero bars, held at slowLookback once
+    * the window is dead. The recursive MA types really are nonzero on such a
+    * window, so they keep the plain loop.
+    */
+   slowLookback = TA_MA_Lookback(optInSlowPeriod,optInMAType);
+   windowed = (optInMAType == TA_MAType_SMA || optInMAType == TA_MAType_WMA || optInMAType == TA_MAType_TRIMA || optInMAType == TA_MAType_HMA) ? 1 : 0;
+   zeroRun = 0;
+   for( i = *outBegIdx - slowLookback; i < *outBegIdx; i += 1 )
    {
-      tempReal = outReal[i];
-      if( !TA_IS_ZERO(tempReal) )
+      zeroRun = (fabs(inVolume[i]) <= 0.0) ? zeroRun + 1 : 0;
+   }
+   if( windowed != 0 )
+   {
+      for( i = 0; i < *outNBElement; i += 1 )
       {
-         outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
-      } else 
+         zeroRun = (fabs(inVolume[*outBegIdx + i]) <= 0.0) ? zeroRun + 1 : 0;
+         tempReal = outReal[i];
+         if( zeroRun > slowLookback )
+         {
+            zeroRun = slowLookback;
+            outReal[i] = 0.0;
+         } else if( !TA_IS_ZERO(tempReal) )
+         {
+            outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
+         } else 
+         {
+            outReal[i] = 0.0;
+         }
+      }
+   } else 
+   {
+      /* Calculate ((fast MA)-(slow MA))/(slow MA) in the output. */
+      for( i = 0; i < *outNBElement; i += 1 )
       {
-         outReal[i] = 0.0;
+         tempReal = outReal[i];
+         if( !TA_IS_ZERO(tempReal) )
+         {
+            outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
+         } else 
+         {
+            outReal[i] = 0.0;
+         }
       }
    }
    free(tempBuffer);
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_RetCode TA_S_PVO( int    startIdx,
                      int    endIdx,
                      const float inVolume[],
@@ -205,20 +556,23 @@ TA_RetCode TA_S_PVO( int    startIdx,
    int fastBeg;
    int fastNb;
    int offset;
+   int slowLookback;
+   int windowed;
+   int zeroRun;
    int i;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
       optInFastPeriod = 12;
-   else if( (int)optInFastPeriod < 2 || (int)optInFastPeriod > 100000 )
+   else if( (int)optInFastPeriod < 2 || (int)optInFastPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInSlowPeriod == TA_INTEGER_DEFAULT )
       optInSlowPeriod = 26;
-   else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 100000 )
+   else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 1;
@@ -237,6 +591,196 @@ TA_RetCode TA_S_PVO( int    startIdx,
       *outNBElement= 0;
       return TA_SUCCESS;
    }
+   if( optInMAType == TA_MAType_SMA )
+   {
+      double _fastTotal;
+      double _slowTotal;
+      double _fastValue;
+      double _slowValue;
+      double _slowMA;
+      int _i;
+      int _j;
+      int _outIdx;
+      int _fastStart;
+      int _slowStart;
+      int _fastTrailing;
+      int _slowTrailing;
+      int _slowLookback;
+      int _zeroRun;
+      if( optInSlowPeriod < optInFastPeriod )
+      {
+         tempInteger = optInSlowPeriod;
+         optInSlowPeriod = optInFastPeriod;
+         optInFastPeriod = tempInteger;
+      }
+      _fastStart = optInFastPeriod - 1;
+      if( _fastStart < startIdx )
+      {
+         _fastStart = startIdx;
+      }
+      _slowStart = optInSlowPeriod - 1;
+      if( _slowStart < startIdx )
+      {
+         _slowStart = startIdx;
+      }
+      _fastTrailing = _fastStart - (optInFastPeriod - 1);
+      _fastTotal = 0.0;
+      for( _j = _fastTrailing; _j < _fastStart; _j += 1 )
+      {
+         _fastTotal += (double)inVolume[_j];
+      }
+      _slowLookback = optInSlowPeriod - 1;
+      _zeroRun = 0;
+      _slowTrailing = _slowStart - _slowLookback;
+      _slowTotal = 0.0;
+      for( _j = _slowTrailing; _j < _slowStart; _j += 1 )
+      {
+         _slowTotal += (double)inVolume[_j];
+         _zeroRun = (fabs((double)inVolume[_j]) <= 0.0) ? _zeroRun + 1 : 0;
+      }
+      for( _i = _fastStart; _i < _slowStart; _i += 1 )
+      {
+         _fastTotal += (double)inVolume[_i];
+         _fastTotal -= (double)inVolume[_fastTrailing];
+         _fastTrailing += 1;
+      }
+      _outIdx = 0;
+      for( _i = _slowStart; _i <= endIdx; _i += 1 )
+      {
+         _zeroRun = (fabs((double)inVolume[_i]) <= 0.0) ? _zeroRun + 1 : 0;
+         _fastTotal += (double)inVolume[_i];
+         _fastValue = _fastTotal;
+         _fastTotal -= (double)inVolume[_fastTrailing];
+         _fastTrailing += 1;
+         _slowTotal += (double)inVolume[_i];
+         _slowValue = _slowTotal;
+         _slowTotal -= (double)inVolume[_slowTrailing];
+         _slowTrailing += 1;
+         _slowMA = _slowValue / (double)optInSlowPeriod;
+         if( _zeroRun > _slowLookback )
+         {
+            _zeroRun = _slowLookback;
+            outReal[_outIdx] = 0.0;
+         } else if( !TA_IS_ZERO(_slowMA) )
+         {
+            outReal[_outIdx] = (_fastValue / (double)optInFastPeriod - _slowMA) / _slowMA * 100.0;
+         } else 
+         {
+            outReal[_outIdx] = 0.0;
+         }
+         _outIdx += 1;
+      }
+      *outBegIdx= _slowStart;
+      *outNBElement= _outIdx;
+      return TA_SUCCESS;
+   }
+   if( optInMAType == TA_MAType_EMA )
+   {
+      double _eFastK;
+      double _eSlowK;
+      double _eFast;
+      double _eSlow;
+      double _eX;
+      double _eFastBeta;
+      double _eSlowBeta;
+      int _eN;
+      int _eToday;
+      int _eFastToday;
+      int _eSlowToday;
+      int _eSlowStart;
+      int _eOutIdx;
+      if( optInSlowPeriod < optInFastPeriod )
+      {
+         tempInteger = optInSlowPeriod;
+         optInSlowPeriod = optInFastPeriod;
+         optInFastPeriod = tempInteger;
+      }
+      _eFastBeta = (double)(optInFastPeriod - 1) / (double)(optInFastPeriod + 1);
+      _eFastK = 1.0 - _eFastBeta;
+      if( _eFastBeta < 0.5 )
+      {
+         _eFastBeta = 1.0 - _eFastK;
+      }
+      _eSlowBeta = (double)(optInSlowPeriod - 1) / (double)(optInSlowPeriod + 1);
+      _eSlowK = 1.0 - _eSlowBeta;
+      if( _eSlowBeta < 0.5 )
+      {
+         _eSlowBeta = 1.0 - _eSlowK;
+      }
+      _eFastToday = TA_EMA_Lookback(optInFastPeriod);
+      if( _eFastToday < startIdx )
+      {
+         _eFastToday = startIdx;
+      }
+      _eFastToday -= TA_EMA_Lookback(optInFastPeriod);
+      _eSlowStart = TA_EMA_Lookback(optInSlowPeriod);
+      if( _eSlowStart < startIdx )
+      {
+         _eSlowStart = startIdx;
+      }
+      _eSlowToday = _eSlowStart - TA_EMA_Lookback(optInSlowPeriod);
+      if( TA_GLOBALS_EMA_VARIATION == TA_EMAVariation_FIRST_BAR_SEED )
+      {
+         _eFast = (double)inVolume[0];
+         _eSlow = (double)inVolume[0];
+         _eToday = 1;
+         while( _eToday <= _eSlowStart )
+         {
+            _eX = (double)inVolume[_eToday++];
+            _eFast = fma(_eFastBeta, _eFast, _eFastK * _eX);
+            _eSlow = fma(_eSlowBeta, _eSlow, _eSlowK * _eX);
+         }
+      } else 
+      {
+         _eFast = 0.0;
+         for( _eN = 0; _eN < optInFastPeriod; _eN += 1 )
+         {
+            _eFast += (double)inVolume[_eFastToday++];
+         }
+         _eFast = _eFast / optInFastPeriod;
+         while( _eFastToday <= _eSlowStart )
+         {
+            _eFast = fma(_eFastBeta, _eFast, _eFastK * (double)inVolume[_eFastToday++]);
+         }
+         _eSlow = 0.0;
+         for( _eN = 0; _eN < optInSlowPeriod; _eN += 1 )
+         {
+            _eSlow += (double)inVolume[_eSlowToday++];
+         }
+         _eSlow = _eSlow / optInSlowPeriod;
+         while( _eSlowToday <= _eSlowStart )
+         {
+            _eSlow = fma(_eSlowBeta, _eSlow, _eSlowK * (double)inVolume[_eSlowToday++]);
+         }
+      }
+      _eOutIdx = 0;
+      if( !TA_IS_ZERO(_eSlow) )
+      {
+         outReal[_eOutIdx] = (_eFast - _eSlow) / _eSlow * 100.0;
+      } else 
+      {
+         outReal[_eOutIdx] = 0.0;
+      }
+      _eOutIdx += 1;
+      _eToday = _eSlowStart + 1;
+      while( _eToday <= endIdx )
+      {
+         _eX = (double)inVolume[_eToday++];
+         _eFast = fma(_eFastBeta, _eFast, _eFastK * _eX);
+         _eSlow = fma(_eSlowBeta, _eSlow, _eSlowK * _eX);
+         if( !TA_IS_ZERO(_eSlow) )
+         {
+            outReal[_eOutIdx] = (_eFast - _eSlow) / _eSlow * 100.0;
+         } else 
+         {
+            outReal[_eOutIdx] = 0.0;
+         }
+         _eOutIdx += 1;
+      }
+      *outBegIdx= _eSlowStart;
+      *outNBElement= _eOutIdx;
+      return TA_SUCCESS;
+   }
    tempBuffer = malloc((endIdx - startIdx + 1) * sizeof(double));
    if( !tempBuffer )
    {
@@ -249,6 +793,56 @@ TA_RetCode TA_S_PVO( int    startIdx,
       tempInteger = optInSlowPeriod;
       optInSlowPeriod = optInFastPeriod;
       optInFastPeriod = tempInteger;
+   }
+   if( 0 )
+   {
+      retCode = TA_S_MA(startIdx,endIdx,inVolume,optInSlowPeriod,optInMAType,outBegIdx,outNBElement,tempBuffer);
+      if( retCode != TA_SUCCESS )
+      {
+         free(tempBuffer);
+         return retCode;
+      }
+      slowLookback = TA_MA_Lookback(optInSlowPeriod,optInMAType);
+      windowed = (optInMAType == TA_MAType_SMA || optInMAType == TA_MAType_WMA || optInMAType == TA_MAType_TRIMA || optInMAType == TA_MAType_HMA) ? 1 : 0;
+      if( windowed != 0 )
+      {
+         zeroRun = 0;
+         for( i = *outBegIdx - slowLookback; i < *outBegIdx; i += 1 )
+         {
+            zeroRun = (fabs((double)inVolume[i]) <= 0.0) ? zeroRun + 1 : 0;
+         }
+         for( i = 0; i < *outNBElement; i += 1 )
+         {
+            zeroRun = (fabs((double)inVolume[*outBegIdx + i]) <= 0.0) ? zeroRun + 1 : 0;
+            if( zeroRun > slowLookback )
+            {
+               zeroRun = slowLookback;
+               tempBuffer[i] = 0.0;
+            }
+         }
+      }
+      retCode = TA_S_MA(startIdx,endIdx,inVolume,optInFastPeriod,optInMAType,&fastBeg,&fastNb,outReal);
+      if( retCode != TA_SUCCESS )
+      {
+         free(tempBuffer);
+         *outBegIdx= 0;
+         *outNBElement= 0;
+         return retCode;
+      }
+      offset = fastNb - *outNBElement;
+      for( i = 0; i < *outNBElement; i += 1 )
+      {
+         tempReal = tempBuffer[i];
+         if( !TA_IS_ZERO(tempReal) )
+         {
+            outReal[i] = (outReal[i + offset] - tempReal) / tempReal * 100.0;
+         } else 
+         {
+            outReal[i] = 0.0;
+         }
+      }
+      free(tempBuffer);
+      return TA_SUCCESS;
    }
    retCode = TA_S_MA(startIdx,endIdx,inVolume,optInFastPeriod,optInMAType,&fastBeg,&fastNb,tempBuffer);
    if( retCode != TA_SUCCESS )
@@ -263,15 +857,43 @@ TA_RetCode TA_S_PVO( int    startIdx,
       return retCode;
    }
    offset = fastNb - *outNBElement;
-   for( i = 0; i < (int)*outNBElement; i += 1 )
+   slowLookback = TA_MA_Lookback(optInSlowPeriod,optInMAType);
+   windowed = (optInMAType == TA_MAType_SMA || optInMAType == TA_MAType_WMA || optInMAType == TA_MAType_TRIMA || optInMAType == TA_MAType_HMA) ? 1 : 0;
+   zeroRun = 0;
+   for( i = *outBegIdx - slowLookback; i < *outBegIdx; i += 1 )
    {
-      tempReal = outReal[i];
-      if( !TA_IS_ZERO(tempReal) )
+      zeroRun = (fabs((double)inVolume[i]) <= 0.0) ? zeroRun + 1 : 0;
+   }
+   if( windowed != 0 )
+   {
+      for( i = 0; i < *outNBElement; i += 1 )
       {
-         outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
-      } else 
+         zeroRun = (fabs((double)inVolume[*outBegIdx + i]) <= 0.0) ? zeroRun + 1 : 0;
+         tempReal = outReal[i];
+         if( zeroRun > slowLookback )
+         {
+            zeroRun = slowLookback;
+            outReal[i] = 0.0;
+         } else if( !TA_IS_ZERO(tempReal) )
+         {
+            outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
+         } else 
+         {
+            outReal[i] = 0.0;
+         }
+      }
+   } else 
+   {
+      for( i = 0; i < *outNBElement; i += 1 )
       {
-         outReal[i] = 0.0;
+         tempReal = outReal[i];
+         if( !TA_IS_ZERO(tempReal) )
+         {
+            outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
+         } else 
+         {
+            outReal[i] = 0.0;
+         }
       }
    }
    free(tempBuffer);
@@ -281,103 +903,94 @@ TA_RetCode TA_S_PVO( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_PVO_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_PVO_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_PVO_Value). */
+   double cur_outReal;
    int optInFastPeriod;
    int optInSlowPeriod;
    TA_MAType optInMAType;
-   /* Peek runs the SAME step body on a scratch copy; sub handles are
-    * heap pointers a struct copy cannot clone, so the copy carries this
-    * flag and the step calls sub-Peek instead of sub-Update. */
-   int peekMode;
    TA_MA_Stream *sub0;
    TA_MA_Stream *sub1;
+   int slowLookback;
+   int windowed;
+   int zeroRun;
 };
 
 /* Private function, not in public API. */
 static TA_RetCode TA_PVO_StepImpl( struct TA_PVO_Stream *sp, double inVolume, double *outReal )
 {
    double tempReal;
+   int slowLookback;
+   int windowed;
+   int zeroRun;
    double cur_tempBuffer = 0.0;
    double cur_outReal = 0.0;
 
 
    /* Pipeline the new bar through the sub-streams (batch tail order). */
    {
-      TA_RetCode subRc;
-      if( sp->peekMode )
-         subRc = TA_MA_Peek( (const TA_MA_Stream *)sp->sub0, inVolume, &cur_tempBuffer );
-      else
-         subRc = TA_MA_Update( sp->sub0, inVolume, &cur_tempBuffer );
+      TA_RetCode subRc = TA_MA_Update( sp->sub0, inVolume, &cur_tempBuffer );
       if( subRc != TA_SUCCESS ) return subRc;
    }
    {
-      TA_RetCode subRc;
-      if( sp->peekMode )
-         subRc = TA_MA_Peek( (const TA_MA_Stream *)sp->sub1, inVolume, &cur_outReal );
-      else
-         subRc = TA_MA_Update( sp->sub1, inVolume, &cur_outReal );
+      TA_RetCode subRc = TA_MA_Update( sp->sub1, inVolume, &cur_outReal );
       if( subRc != TA_SUCCESS ) return subRc;
    }
+   slowLookback = sp->slowLookback;
+   windowed = sp->windowed;
+   zeroRun = sp->zeroRun;
    /* Combine map (batch tail, per bar). */
-   tempReal = cur_outReal;
-   if( !TA_IS_ZERO(tempReal) )
+   if( windowed != 0 )
    {
-      cur_outReal = (cur_tempBuffer - tempReal) / tempReal * 100.0;
+      zeroRun = (fabs(inVolume) <= 0.0) ? zeroRun + 1 : 0;
+      tempReal = cur_outReal;
+      if( zeroRun > slowLookback )
+      {
+         zeroRun = slowLookback;
+         cur_outReal = 0.0;
+      } else if( !TA_IS_ZERO(tempReal) )
+      {
+         cur_outReal = (cur_tempBuffer - tempReal) / tempReal * 100.0;
+      } else 
+      {
+         cur_outReal = 0.0;
+      }
    } else 
    {
-      cur_outReal = 0.0;
+      /* Calculate ((fast MA)-(slow MA))/(slow MA) in the output. */
+      tempReal = cur_outReal;
+      if( !TA_IS_ZERO(tempReal) )
+      {
+         cur_outReal = (cur_tempBuffer - tempReal) / tempReal * 100.0;
+      } else 
+      {
+         cur_outReal = 0.0;
+      }
    }
+   sp->zeroRun = zeroRun;
    *outReal = cur_outReal;
    return TA_SUCCESS;
 }
 
-static TA_RetCode TA_PVO_OpenImpl( struct TA_PVO_Stream **stream, const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, TA_MAType optInMAType, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_PVO_OpenBody( struct TA_PVO_Stream **stream, const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, TA_MAType optInMAType, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_PVO_Stream *sp;
    int endIdx;
    int dummyBegIdx;
    int dummyNBElement;
    TA_RetCode subRc;
-   double subOpenDummy;
    double *sc_outReal;
    TA_MA_Stream *sub0;
    TA_MA_Stream *sub1;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
-      optInFastPeriod = 12;
-   else if( (int)optInFastPeriod < 2 || (int)optInFastPeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( (int)optInSlowPeriod == TA_INTEGER_DEFAULT )
-      optInSlowPeriod = 26;
-   else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
-      optInMAType = 1;
-   else if( (int)optInMAType < TA_MATYPE_MIN || (int)optInMAType > TA_MATYPE_MAX )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
    dummyBegIdx = 0;
    dummyNBElement = 0;
    subRc = TA_SUCCESS;
-   subOpenDummy = 0.0;
    sub0 = NULL;
    sub1 = NULL;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement; (void)subRc; (void)subOpenDummy;
    if( outStride ) sc_outReal = outReal;
    else
    {
@@ -393,15 +1006,18 @@ static TA_RetCode TA_PVO_OpenImpl( struct TA_PVO_Stream **stream, const double i
       int fastBeg;
       int fastNb;
       int offset;
+      int slowLookback;
+      int windowed;
+      int zeroRun;
       int i;
-      /* Nothing to produce: the range is shorter than the lookback. Return before
+      /* Nothing to produce: the range ends before the lookback. Return before
        * touching anything.
        *
        * Without this the fast MA below runs first, and its lookback is SMALLER
        * than pvo's own — so it reads the whole range and computes a result the
        * empty slow MA then discards. Observably identical (the slow MA's own early
        * return already yields 0,0 here), but it is the difference between "a range
-       * shorter than the lookback reads nothing" being true of this function and
+       * that ends before the lookback reads nothing" being true of this function and
        * being false: with a caller-supplied inVolume that stops short of endIdx, that
        * discarded work is an out-of-bounds read. Pinned by the zero-length no-I/O
        * probe over every guarded core.
@@ -410,6 +1026,7 @@ static TA_RetCode TA_PVO_OpenImpl( struct TA_PVO_Stream **stream, const double i
       {
          dummyBegIdx = 0;
          dummyNBElement = 0;
+         *outBegIdx = 0; *outNBElement = 0;
          TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outReal );
          return TA_INSUFFICIENT_HISTORY;
       }
@@ -435,7 +1052,7 @@ static TA_RetCode TA_PVO_OpenImpl( struct TA_PVO_Stream **stream, const double i
        * sub-call's own startIdx (the seeding point). */
       {
          subRc = TA_MA_OpenAndFillInternal( &sub0, inVolume, (startIdx), (endIdx) + 1, optInFastPeriod, optInMAType, &fastBeg, &fastNb, tempBuffer );
-         if( subRc != TA_SUCCESS )
+         if( TA_UNLIKELY(subRc != TA_SUCCESS) )
          {
             free(tempBuffer);
             TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outReal );
@@ -454,7 +1071,7 @@ static TA_RetCode TA_PVO_OpenImpl( struct TA_PVO_Stream **stream, const double i
        * sub-call's own startIdx (the seeding point). */
       {
          subRc = TA_MA_OpenAndFillInternal( &sub1, inVolume, (startIdx), (endIdx) + 1, optInSlowPeriod, optInMAType, &dummyBegIdx, &dummyNBElement, sc_outReal );
-         if( subRc != TA_SUCCESS )
+         if( TA_UNLIKELY(subRc != TA_SUCCESS) )
          {
             free(tempBuffer);
             TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outReal );
@@ -473,28 +1090,66 @@ static TA_RetCode TA_PVO_OpenImpl( struct TA_PVO_Stream **stream, const double i
        * outReal[i], with a non-negative index. An empty slow MA skips the loop.
        */
       offset = fastNb - dummyNBElement;
-      /* Calculate ((fast MA)-(slow MA))/(slow MA) in the output. */
-      for( i = 0; i < (int)dummyNBElement; i += 1 )
+      /* A windowed slow MA (SMA, WMA, TRIMA, HMA) over bars that are all exactly
+       * zero is exactly zero, but its running sums leave residue there that
+       * TA_IS_ZERO does not catch, and residue over residue is noise where 0 is
+       * documented. zeroRun counts the trailing zero bars, held at slowLookback once
+       * the window is dead. The recursive MA types really are nonzero on such a
+       * window, so they keep the plain loop.
+       */
+      slowLookback = TA_MA_Lookback(optInSlowPeriod,optInMAType);
+      windowed = (optInMAType == TA_MAType_SMA || optInMAType == TA_MAType_WMA || optInMAType == TA_MAType_TRIMA || optInMAType == TA_MAType_HMA) ? 1 : 0;
+      zeroRun = 0;
+      for( i = dummyBegIdx - slowLookback; i < dummyBegIdx; i += 1 )
       {
-         tempReal = sc_outReal[i];
-         if( !TA_IS_ZERO(tempReal) )
+         zeroRun = (fabs(inVolume[i]) <= 0.0) ? zeroRun + 1 : 0;
+      }
+      if( windowed != 0 )
+      {
+         for( i = 0; i < dummyNBElement; i += 1 )
          {
-            sc_outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
-         } else 
+            zeroRun = (fabs(inVolume[dummyBegIdx + i]) <= 0.0) ? zeroRun + 1 : 0;
+            tempReal = sc_outReal[i];
+            if( zeroRun > slowLookback )
+            {
+               zeroRun = slowLookback;
+               sc_outReal[i] = 0.0;
+            } else if( !TA_IS_ZERO(tempReal) )
+            {
+               sc_outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
+            } else 
+            {
+               sc_outReal[i] = 0.0;
+            }
+         }
+      } else 
+      {
+         /* Calculate ((fast MA)-(slow MA))/(slow MA) in the output. */
+         for( i = 0; i < dummyNBElement; i += 1 )
          {
-            sc_outReal[i] = 0.0;
+            tempReal = sc_outReal[i];
+            if( !TA_IS_ZERO(tempReal) )
+            {
+               sc_outReal[i] = (tempBuffer[i + offset] - tempReal) / tempReal * 100.0;
+            } else 
+            {
+               sc_outReal[i] = 0.0;
+            }
          }
       }
       free(tempBuffer);
 
       /* Capture the live producer state + sub handles. */
-      if( dummyNBElement < 1 ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outReal ); return TA_INSUFFICIENT_HISTORY; }
+      if( dummyNBElement < 1 ) { *outBegIdx = 0; *outNBElement = 0; TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outReal ); return TA_INSUFFICIENT_HISTORY; }
       sp = (struct TA_PVO_Stream *)TA_Malloc( sizeof(*sp) );
       if( !sp ) { TA_MA_Close( sub0 ); TA_MA_Close( sub1 ); if( !outStride ) TA_Free( sc_outReal ); return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
       sp->optInFastPeriod = optInFastPeriod;
       sp->optInSlowPeriod = optInSlowPeriod;
       sp->optInMAType = optInMAType;
+      sp->slowLookback = slowLookback;
+      sp->windowed = windowed;
+      sp->zeroRun = zeroRun;
       sp->sub0 = sub0;
       sp->sub1 = sub1;
       *outBegIdx = dummyBegIdx;
@@ -503,9 +1158,54 @@ static TA_RetCode TA_PVO_OpenImpl( struct TA_PVO_Stream **stream, const double i
       if( !outStride ) TA_Free( sc_outReal );
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_PVO_OpenFillFrame( struct TA_PVO_Stream **stream, const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, TA_MAType optInMAType, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_PVO_OpenBody( stream, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInMAType, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_PVO_OpenSinkFrame( struct TA_PVO_Stream **stream, const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, TA_MAType optInMAType, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_PVO_OpenBody( stream, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInMAType, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_PVO_OpenImpl( struct TA_PVO_Stream **stream, const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, TA_MAType optInMAType, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inVolume || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
+      optInFastPeriod = 12;
+   else if( (int)optInFastPeriod < 2 || (int)optInFastPeriod > 10000 )
+      return TA_BAD_PARAM;
+   if( (int)optInSlowPeriod == TA_INTEGER_DEFAULT )
+      optInSlowPeriod = 26;
+   else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 10000 )
+      return TA_BAD_PARAM;
+   if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
+      optInMAType = 1;
+   else if( (int)optInMAType < TA_MATYPE_MIN || (int)optInMAType > TA_MATYPE_MAX )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_PVO_OpenFillFrame( stream, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInMAType, outBegIdx, outNBElement, outReal ) : TA_PVO_OpenSinkFrame( stream, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, optInMAType, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -527,8 +1227,7 @@ TA_LIB_API TA_RetCode TA_PVO_Open( TA_PVO_Stream **stream, const double inVolume
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inVolume || !outReal ) return TA_BAD_PARAM;
    return TA_PVO_OpenInternal( stream, inVolume, 0, historyLen, optInFastPeriod, optInSlowPeriod, optInMAType, outReal );
 }
@@ -537,8 +1236,7 @@ TA_LIB_API TA_RetCode TA_PVO_OpenAndFill( TA_PVO_Stream **stream, const double i
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inVolume || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
    return TA_PVO_OpenAndFillInternal( stream, inVolume, 0, historyLen, optInFastPeriod, optInSlowPeriod, optInMAType, outBegIdx, outNBElement, outReal );
@@ -554,40 +1252,72 @@ TA_LIB_API TA_RetCode TA_PVO_Update( TA_PVO_Stream *stream, double inVolume, dou
 {
    TA_RetCode retCode;
 
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
    retCode = TA_PVO_StepImpl( stream, inVolume, outReal );
    if( retCode != TA_SUCCESS ) return retCode;
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->cur_outReal = *outReal;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_PVO_Peek( const TA_PVO_Stream *stream, double inVolume, double *outReal )
 {
-   struct TA_PVO_Stream scratch;
+   const struct TA_PVO_Stream *sp = stream;
+   double tempReal;
+   int slowLookback;
+   int windowed;
+   int zeroRun;
+   double cur_tempBuffer = 0.0;
+   double cur_outReal = 0.0;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.peekMode = 1;
-   return TA_PVO_StepImpl( &scratch, inVolume, outReal );
-}
 
-TA_LIB_API TA_RetCode TA_PVO_UpdateAndFill( TA_PVO_Stream *stream, const double inVolume[], int barCount, double outReal[] )
-{
-   int i;
-   TA_RetCode retCode;
-
-   if( !stream || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   /* Pipeline the new bar through the sub-streams (batch tail order). */
    {
-      if( !TA_IS_FINITE( inVolume[i] ) ) return TA_BAD_PARAM;
-      retCode = TA_PVO_StepImpl( stream, inVolume[i], &outReal[i] );
-      if( retCode != TA_SUCCESS ) return retCode;
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      TA_RetCode subRc = TA_MA_Peek( (const TA_MA_Stream *)sp->sub0, inVolume, &cur_tempBuffer );
+      if( subRc != TA_SUCCESS ) return subRc;
    }
+   {
+      TA_RetCode subRc = TA_MA_Peek( (const TA_MA_Stream *)sp->sub1, inVolume, &cur_outReal );
+      if( subRc != TA_SUCCESS ) return subRc;
+   }
+   slowLookback = sp->slowLookback;
+   windowed = sp->windowed;
+   zeroRun = sp->zeroRun;
+   /* Combine map (batch tail, per bar). */
+   if( windowed != 0 )
+   {
+      zeroRun = (fabs(inVolume) <= 0.0) ? zeroRun + 1 : 0;
+      tempReal = cur_outReal;
+      if( zeroRun > slowLookback )
+      {
+         zeroRun = slowLookback;
+         cur_outReal = 0.0;
+      } else if( !TA_IS_ZERO(tempReal) )
+      {
+         cur_outReal = (cur_tempBuffer - tempReal) / tempReal * 100.0;
+      } else 
+      {
+         cur_outReal = 0.0;
+      }
+   } else 
+   {
+      /* Calculate ((fast MA)-(slow MA))/(slow MA) in the output. */
+      tempReal = cur_outReal;
+      if( !TA_IS_ZERO(tempReal) )
+      {
+         cur_outReal = (cur_tempBuffer - tempReal) / tempReal * 100.0;
+      } else 
+      {
+         cur_outReal = 0.0;
+      }
+   }
+   *outReal = cur_outReal;
    return TA_SUCCESS;
 }
 
@@ -597,6 +1327,52 @@ TA_LIB_API TA_RetCode TA_PVO_Close( TA_PVO_Stream *stream )
    TA_MA_Close( stream->sub0 );
    TA_MA_Close( stream->sub1 );
    TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_PVO_Value( const TA_PVO_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_PVO_OutRange( const TA_PVO_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_PVO_Advance( TA_PVO_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_PVO_Clone( const TA_PVO_Stream *stream, TA_PVO_Stream **clone )
+{
+   struct TA_PVO_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_PVO_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->sub0 = NULL;
+   sp->sub1 = NULL;
+   if( stream->sub0 )
+   { TA_RetCode subRc = TA_MA_Clone( stream->sub0, &sp->sub0 );
+     if( subRc != TA_SUCCESS ) { TA_PVO_Close( sp ); return subRc; } }
+   if( stream->sub1 )
+   { TA_RetCode subRc = TA_MA_Clone( stream->sub1, &sp->sub1 );
+     if( subRc != TA_SUCCESS ) { TA_PVO_Close( sp ); return subRc; } }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

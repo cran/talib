@@ -8,6 +8,12 @@
 #' @templateVar .family Price Transform
 #' @templateVar .formula ~close
 #'
+#' @description
+#' \[DESCRIPTION OF THE INDICATOR\]
+#'
+#' @section Formula:
+#' \[DESCRIPTION OF THE FORMULA\]
+#'
 ## splice:documentation:start
 ## splice:documentation:end
 #'
@@ -190,17 +196,13 @@ average_deviation.numeric <- function(
 		warning("'...' is passed but is unused for vectors.")
 	}
 
-	## strip talib-produced leading NAs
-	lookback <- attr(x, "lookback", exact = TRUE)
-	lead <- if (is.null(lookback)) 0L else as.integer(lookback)
-
 	## pass the argument directly
 	## to 'C'
 	x <- .Call(
 		C_impl_ta_AVGDEV,
 		as.double(x),
 		as.integer(timePeriod),
-		as.integer(lead),
+		as.integer(get_lead(x)),
 		as.logical(na.bridge)
 	)
 

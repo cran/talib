@@ -53,18 +53,26 @@
  *
  * Change history:
  *
- *  MMDDYY BY   Description
+ *  MMDDYY BY     Description
  *  -------------------------------------------------------------------
- *  120305 AC   Creation
- *  071226 MF,CC Streaming-friendly rewrite: carry the confirmation state
- *               (countdown + cached 2nd-candle high/low) instead of the absolute
- *               bar index, so the per-bar logic reads no cursor. Bit-identical
- *               batch results (verified vs v0.6.4).
+ *  120305 AC     Creation
+ *  071226 MF,CC  Streaming-friendly rewrite: carry the confirmation state
+ *                (countdown + cached 2nd-candle high/low) instead of the absolute
+ *                bar index, so the per-bar logic reads no cursor. Bit-identical
+ *                batch results (verified vs v0.6.4).
+ *  100426 MF,CC  Remove the outInteger comment, which misstated the values
  */
 
 TA_LIB_API int TA_CDLHIKKAKE_Lookback( void )
 {
    return 5;
+}
+
+TA_LIB_API int TA_CDLHIKKAKE_DisplayShift( int outputIdx )
+{
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_CDLHIKKAKE( int    startIdx,
@@ -85,9 +93,9 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKE( int    startIdx,
    double savedHigh;
    double savedLow;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inOpen )
@@ -103,6 +111,8 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKE( int    startIdx,
    if( !outInteger )
       return TA_BAD_PARAM;
 
+   savedHigh = 0.0;
+   savedLow = 0.0;
    /* Confirmation-window countdown + cached 2nd-candle high/low: the pattern
     * state carried without an absolute bar index.
     */
@@ -134,14 +144,20 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKE( int    startIdx,
       /* copy here the pattern recognition code below */
       if( inHigh[i - 1] < inHigh[i - 2] &&
           inLow[i - 1] > inLow[i - 2] &&   /* 1st + 2nd: lower high and higher low */
-          (inHigh[i] < inHigh[i - 1] && inLow[i] < inLow[i - 1] || inHigh[i] > inHigh[i - 1] && inLow[i] > inLow[i - 1]) ) /* (bull) 3rd: lower high and lower low (bear) 3rd: higher high and higher low */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1]) ||    /* (bull) 3rd: lower high and lower low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1])) )    /* (bear) 3rd: higher high and higher low */
       {
-         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : 0 - 1);
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
          savedHigh = inHigh[i - 1];
          savedLow = inLow[i - 1];
          cd = 4;
       } else if( cd > 0 &&
-          (patternResult > 0 && inClose[i] > savedHigh || patternResult < 0 && inClose[i] < savedLow) ) /* search for confirmation if hikkake was no more than 3 bars ago close higher than the high of 2nd close lower than the low of 2nd */
+          ((patternResult > 0 &&       /* search for confirmation if hikkake was no more than 3 bars ago */
+            inClose[i] > savedHigh) || /* close higher than the high of 2nd */
+           (patternResult < 0 &&
+            inClose[i] < savedLow)) )  /* close lower than the low of 2nd */
       {
          cd = 0;
       }
@@ -156,29 +172,31 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKE( int    startIdx,
     * Must have:
     * - first and second candle: inside bar (2nd has lower high and higher low than 1st)
     * - third candle: lower high and lower low than 2nd (higher high and higher low than 2nd)
-    * outInteger[hikkakebar] is positive (1 to 100) or negative (-1 to -100) meaning bullish or bearish hikkake
     * Confirmation could come in the next 3 days with:
     * - a day that closes higher than the high (lower than the low) of the 2nd candle
-    * outInteger[confirmationbar] is equal to 100 + the bullish hikkake result or -100 - the bearish hikkake result
-    * Note: if confirmation and a new hikkake come at the same bar, only the new hikkake is reported (the new hikkake
-    * overwrites the confirmation of the old hikkake)
     */
    outIdx = 0;
    do
    {
       if( inHigh[i - 1] < inHigh[i - 2] &&
           inLow[i - 1] > inLow[i - 2] &&   /* 1st + 2nd: lower high and higher low */
-          (inHigh[i] < inHigh[i - 1] && inLow[i] < inLow[i - 1] || inHigh[i] > inHigh[i - 1] && inLow[i] > inLow[i - 1]) ) /* (bull) 3rd: lower high and lower low (bear) 3rd: higher high and higher low */
+          ((inHigh[i] < inHigh[i - 1] &&
+            inLow[i] < inLow[i - 1]) ||    /* (bull) 3rd: lower high and lower low */
+           (inHigh[i] > inHigh[i - 1] &&
+            inLow[i] > inLow[i - 1])) )    /* (bear) 3rd: higher high and higher low */
       {
-         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : 0 - 1);
+         patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
          savedHigh = inHigh[i - 1];
          savedLow = inLow[i - 1];
          cd = 4;
          outInteger[outIdx++] = patternResult;
       } else if( cd > 0 &&
-          (patternResult > 0 && inClose[i] > savedHigh || patternResult < 0 && inClose[i] < savedLow) ) /* search for confirmation if hikkake was no more than 3 bars ago close higher than the high of 2nd close lower than the low of 2nd */
+          ((patternResult > 0 &&       /* search for confirmation if hikkake was no more than 3 bars ago */
+            inClose[i] > savedHigh) || /* close higher than the high of 2nd */
+           (patternResult < 0 &&
+            inClose[i] < savedLow)) )  /* close lower than the low of 2nd */
       {
-         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : 0 - 1);
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
          cd = 0;
       } else 
       {
@@ -214,9 +232,9 @@ TA_RetCode TA_S_CDLHIKKAKE( int    startIdx,
    double savedHigh;
    double savedLow;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( !inOpen )
@@ -232,6 +250,8 @@ TA_RetCode TA_S_CDLHIKKAKE( int    startIdx,
    if( !outInteger )
       return TA_BAD_PARAM;
 
+   savedHigh = 0.0;
+   savedLow = 0.0;
    lookbackTotal = TA_CDLHIKKAKE_Lookback();
    if( startIdx < lookbackTotal )
    {
@@ -248,13 +268,13 @@ TA_RetCode TA_S_CDLHIKKAKE( int    startIdx,
    i = startIdx - 3;
    while( i < startIdx )
    {
-      if( (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && ((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] || (double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1]) )
+      if( (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1]) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1])) )
       {
-         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : 0 - 1);
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
          savedHigh = (double)inHigh[i - 1];
          savedLow = (double)inLow[i - 1];
          cd = 4;
-      } else if( cd > 0 && (patternResult > 0 && (double)inClose[i] > savedHigh || patternResult < 0 && (double)inClose[i] < savedLow) )
+      } else if( cd > 0 && ((patternResult > 0 && (double)inClose[i] > savedHigh) || (patternResult < 0 && (double)inClose[i] < savedLow)) )
       {
          cd = 0;
       }
@@ -268,16 +288,16 @@ TA_RetCode TA_S_CDLHIKKAKE( int    startIdx,
    outIdx = 0;
    do
    {
-      if( (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && ((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1] || (double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1]) )
+      if( (double)inHigh[i - 1] < (double)inHigh[i - 2] && (double)inLow[i - 1] > (double)inLow[i - 2] && (((double)inHigh[i] < (double)inHigh[i - 1] && (double)inLow[i] < (double)inLow[i - 1]) || ((double)inHigh[i] > (double)inHigh[i - 1] && (double)inLow[i] > (double)inLow[i - 1])) )
       {
-         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : 0 - 1);
+         patternResult = 100 * (((double)inHigh[i] < (double)inHigh[i - 1]) ? 1 : -1);
          savedHigh = (double)inHigh[i - 1];
          savedLow = (double)inLow[i - 1];
          cd = 4;
          outInteger[outIdx++] = patternResult;
-      } else if( cd > 0 && (patternResult > 0 && (double)inClose[i] > savedHigh || patternResult < 0 && (double)inClose[i] < savedLow) )
+      } else if( cd > 0 && ((patternResult > 0 && (double)inClose[i] > savedHigh) || (patternResult < 0 && (double)inClose[i] < savedLow)) )
       {
-         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : 0 - 1);
+         outInteger[outIdx++] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
          cd = 0;
       } else 
       {
@@ -297,10 +317,11 @@ TA_RetCode TA_S_CDLHIKKAKE( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_CDLHIKKAKE_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_CDLHIKKAKE_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_CDLHIKKAKE_Value). */
+   int cur_outInteger;
    int patternResult;
    int cd;
    double savedHigh;
@@ -316,17 +337,23 @@ static void TA_CDLHIKKAKE_StepImpl( struct TA_CDLHIKKAKE_Stream *sp, double inOp
 {
    if( sp->lag1_inHigh < sp->lag2_inHigh &&
        sp->lag1_inLow > sp->lag2_inLow &&   /* 1st + 2nd: lower high and higher low */
-       (inHigh < sp->lag1_inHigh && inLow < sp->lag1_inLow || inHigh > sp->lag1_inHigh && inLow > sp->lag1_inLow) ) /* (bull) 3rd: lower high and lower low (bear) 3rd: higher high and higher low */
+       ((inHigh < sp->lag1_inHigh &&
+         inLow < sp->lag1_inLow) ||         /* (bull) 3rd: lower high and lower low */
+        (inHigh > sp->lag1_inHigh &&
+         inLow > sp->lag1_inLow)) )         /* (bear) 3rd: higher high and higher low */
    {
-      sp->patternResult = 100 * ((inHigh < sp->lag1_inHigh) ? 1 : 0 - 1);
+      sp->patternResult = 100 * ((inHigh < sp->lag1_inHigh) ? 1 : -1);
       sp->savedHigh = sp->lag1_inHigh;
       sp->savedLow = sp->lag1_inLow;
       sp->cd = 4;
       *outInteger= sp->patternResult;
    } else if( sp->cd > 0 &&
-       (sp->patternResult > 0 && inClose > sp->savedHigh || sp->patternResult < 0 && inClose < sp->savedLow) ) /* search for confirmation if hikkake was no more than 3 bars ago close higher than the high of 2nd close lower than the low of 2nd */
+       ((sp->patternResult > 0 &&    /* search for confirmation if hikkake was no more than 3 bars ago */
+         inClose > sp->savedHigh) || /* close higher than the high of 2nd */
+        (sp->patternResult < 0 &&
+         inClose < sp->savedLow)) )  /* close lower than the low of 2nd */
    {
-      *outInteger= sp->patternResult + 100 * ((sp->patternResult > 0) ? 1 : 0 - 1);
+      *outInteger= sp->patternResult + 100 * ((sp->patternResult > 0) ? 1 : -1);
       sp->cd = 0;
    } else 
    {
@@ -336,35 +363,19 @@ static void TA_CDLHIKKAKE_StepImpl( struct TA_CDLHIKKAKE_Stream *sp, double inOp
    {
       sp->cd -= 1;
    }
+   sp->cur_outInteger = *outInteger;
    sp->lag2_inHigh = sp->lag1_inHigh;
    sp->lag1_inHigh = inHigh;
    sp->lag2_inLow = sp->lag1_inLow;
    sp->lag1_inLow = inLow;
 }
 
-static TA_RetCode TA_CDLHIKKAKE_OpenImpl( struct TA_CDLHIKKAKE_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_CDLHIKKAKE_OpenBody( struct TA_CDLHIKKAKE_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
 {
    struct TA_CDLHIKKAKE_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int i;
@@ -405,14 +416,20 @@ static TA_RetCode TA_CDLHIKKAKE_OpenImpl( struct TA_CDLHIKKAKE_Stream **stream, 
          /* copy here the pattern recognition code below */
          if( inHigh[i - 1] < inHigh[i - 2] &&
              inLow[i - 1] > inLow[i - 2] &&   /* 1st + 2nd: lower high and higher low */
-             (inHigh[i] < inHigh[i - 1] && inLow[i] < inLow[i - 1] || inHigh[i] > inHigh[i - 1] && inLow[i] > inLow[i - 1]) ) /* (bull) 3rd: lower high and lower low (bear) 3rd: higher high and higher low */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1]) ||    /* (bull) 3rd: lower high and lower low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1])) )    /* (bear) 3rd: higher high and higher low */
          {
-            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : 0 - 1);
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
             savedHigh = inHigh[i - 1];
             savedLow = inLow[i - 1];
             cd = 4;
          } else if( cd > 0 &&
-             (patternResult > 0 && inClose[i] > savedHigh || patternResult < 0 && inClose[i] < savedLow) ) /* search for confirmation if hikkake was no more than 3 bars ago close higher than the high of 2nd close lower than the low of 2nd */
+             ((patternResult > 0 &&       /* search for confirmation if hikkake was no more than 3 bars ago */
+               inClose[i] > savedHigh) || /* close higher than the high of 2nd */
+              (patternResult < 0 &&
+               inClose[i] < savedLow)) )  /* close lower than the low of 2nd */
          {
             cd = 0;
          }
@@ -427,29 +444,31 @@ static TA_RetCode TA_CDLHIKKAKE_OpenImpl( struct TA_CDLHIKKAKE_Stream **stream, 
        * Must have:
        * - first and second candle: inside bar (2nd has lower high and higher low than 1st)
        * - third candle: lower high and lower low than 2nd (higher high and higher low than 2nd)
-       * outInteger[hikkakebar] is positive (1 to 100) or negative (-1 to -100) meaning bullish or bearish hikkake
        * Confirmation could come in the next 3 days with:
        * - a day that closes higher than the high (lower than the low) of the 2nd candle
-       * outInteger[confirmationbar] is equal to 100 + the bullish hikkake result or -100 - the bearish hikkake result
-       * Note: if confirmation and a new hikkake come at the same bar, only the new hikkake is reported (the new hikkake
-       * overwrites the confirmation of the old hikkake)
        */
       outIdx = 0;
       do
       {
          if( inHigh[i - 1] < inHigh[i - 2] &&
              inLow[i - 1] > inLow[i - 2] &&   /* 1st + 2nd: lower high and higher low */
-             (inHigh[i] < inHigh[i - 1] && inLow[i] < inLow[i - 1] || inHigh[i] > inHigh[i - 1] && inLow[i] > inLow[i - 1]) ) /* (bull) 3rd: lower high and lower low (bear) 3rd: higher high and higher low */
+             ((inHigh[i] < inHigh[i - 1] &&
+               inLow[i] < inLow[i - 1]) ||    /* (bull) 3rd: lower high and lower low */
+              (inHigh[i] > inHigh[i - 1] &&
+               inLow[i] > inLow[i - 1])) )    /* (bear) 3rd: higher high and higher low */
          {
-            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : 0 - 1);
+            patternResult = 100 * ((inHigh[i] < inHigh[i - 1]) ? 1 : -1);
             savedHigh = inHigh[i - 1];
             savedLow = inLow[i - 1];
             cd = 4;
             outInteger[outIdx++ * outStride] = patternResult;
          } else if( cd > 0 &&
-             (patternResult > 0 && inClose[i] > savedHigh || patternResult < 0 && inClose[i] < savedLow) ) /* search for confirmation if hikkake was no more than 3 bars ago close higher than the high of 2nd close lower than the low of 2nd */
+             ((patternResult > 0 &&       /* search for confirmation if hikkake was no more than 3 bars ago */
+               inClose[i] > savedHigh) || /* close higher than the high of 2nd */
+              (patternResult < 0 &&
+               inClose[i] < savedLow)) )  /* close lower than the low of 2nd */
          {
-            outInteger[outIdx++ * outStride] = patternResult + 100 * ((patternResult > 0) ? 1 : 0 - 1);
+            outInteger[outIdx++ * outStride] = patternResult + 100 * ((patternResult > 0) ? 1 : -1);
             cd = 0;
          } else 
          {
@@ -479,9 +498,42 @@ static TA_RetCode TA_CDLHIKKAKE_OpenImpl( struct TA_CDLHIKKAKE_Stream **stream, 
       sp->lag2_inLow = inLow[historyLen - 2];
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outInteger = outInteger[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CDLHIKKAKE_OpenFillFrame( struct TA_CDLHIKKAKE_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[] )
+{
+   return TA_CDLHIKKAKE_OpenBody( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CDLHIKKAKE_OpenSinkFrame( struct TA_CDLHIKKAKE_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[] )
+{
+   int sink_outInteger = 0;
+   TA_RetCode retCode = TA_CDLHIKKAKE_OpenBody( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, &sink_outInteger, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outInteger ) *outInteger = sink_outInteger;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_CDLHIKKAKE_OpenImpl( struct TA_CDLHIKKAKE_Stream **stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int *outBegIdx, int *outNBElement, int outInteger[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_CDLHIKKAKE_OpenFillFrame( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger ) : TA_CDLHIKKAKE_OpenSinkFrame( stream, inOpen, inHigh, inLow, inClose, startIdx, historyLen, outBegIdx, outNBElement, outInteger );
 }
 
 /* Private function, not in public API. */
@@ -503,8 +555,7 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKE_Open( TA_CDLHIKKAKE_Stream **stream, const d
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
    return TA_CDLHIKKAKE_OpenInternal( stream, inOpen, inHigh, inLow, inClose, 0, historyLen, outInteger );
 }
@@ -513,8 +564,7 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKE_OpenAndFill( TA_CDLHIKKAKE_Stream **stream, 
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inOpen || !inHigh || !inLow || !inClose || !outBegIdx || !outNBElement || !outInteger ) return TA_BAD_PARAM;
    if( (const void *)outInteger == (const void *)inOpen || (const void *)outInteger == (const void *)inHigh || (const void *)outInteger == (const void *)inLow || (const void *)outInteger == (const void *)inClose ) return TA_BAD_PARAM;
    return TA_CDLHIKKAKE_OpenAndFillInternal( stream, inOpen, inHigh, inLow, inClose, 0, historyLen, outBegIdx, outNBElement, outInteger );
@@ -528,36 +578,53 @@ TA_RetCode TA_CDLHIKKAKE_OpenAndFillInternal( struct TA_CDLHIKKAKE_Stream **stre
 
 TA_LIB_API TA_RetCode TA_CDLHIKKAKE_Update( TA_CDLHIKKAKE_Stream *stream, double inOpen, double inHigh, double inLow, double inClose, int *outInteger )
 {
-   if( !stream || !outInteger ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outInteger ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inOpen ) || !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
    TA_CDLHIKKAKE_StepImpl( stream, inOpen, inHigh, inLow, inClose, outInteger );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_CDLHIKKAKE_Peek( const TA_CDLHIKKAKE_Stream *stream, double inOpen, double inHigh, double inLow, double inClose, int *outInteger )
 {
-   struct TA_CDLHIKKAKE_Stream scratch;
+   const struct TA_CDLHIKKAKE_Stream *sp = stream;
+   int cd;
+   int patternResult;
+   double savedHigh;
+   double savedLow;
 
    if( !stream || !outInteger ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inOpen ) || !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_CDLHIKKAKE_StepImpl( &scratch, inOpen, inHigh, inLow, inClose, outInteger );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_CDLHIKKAKE_UpdateAndFill( TA_CDLHIKKAKE_Stream *stream, const double inOpen[], const double inHigh[], const double inLow[], const double inClose[], int barCount, int outInteger[] )
-{
-   int i;
-
-   if( !stream || !inOpen || !inHigh || !inLow || !inClose || !outInteger ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outInteger == (const void *)inOpen || (const void *)outInteger == (const void *)inHigh || (const void *)outInteger == (const void *)inLow || (const void *)outInteger == (const void *)inClose ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   cd = sp->cd;
+   patternResult = sp->patternResult;
+   savedHigh = sp->savedHigh;
+   savedLow = sp->savedLow;
+   if( sp->lag1_inHigh < sp->lag2_inHigh &&
+       sp->lag1_inLow > sp->lag2_inLow &&   /* 1st + 2nd: lower high and higher low */
+       ((inHigh < sp->lag1_inHigh &&
+         inLow < sp->lag1_inLow) ||         /* (bull) 3rd: lower high and lower low */
+        (inHigh > sp->lag1_inHigh &&
+         inLow > sp->lag1_inLow)) )         /* (bear) 3rd: higher high and higher low */
    {
-      if( !TA_IS_FINITE( inOpen[i] ) || !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inClose[i] ) ) return TA_BAD_PARAM;
-      TA_CDLHIKKAKE_StepImpl( stream, inOpen[i], inHigh[i], inLow[i], inClose[i], &outInteger[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      patternResult = 100 * ((inHigh < sp->lag1_inHigh) ? 1 : -1);
+      savedHigh = sp->lag1_inHigh;
+      savedLow = sp->lag1_inLow;
+      cd = 4;
+      *outInteger= patternResult;
+   } else if( cd > 0 &&
+       ((patternResult > 0 &&    /* search for confirmation if hikkake was no more than 3 bars ago */
+         inClose > savedHigh) || /* close higher than the high of 2nd */
+        (patternResult < 0 &&
+         inClose < savedLow)) )  /* close lower than the low of 2nd */
+   {
+      *outInteger= patternResult + 100 * ((patternResult > 0) ? 1 : -1);
+      cd = 0;
+   } else 
+   {
+      *outInteger= 0;
    }
    return TA_SUCCESS;
 }
@@ -565,6 +632,44 @@ TA_LIB_API TA_RetCode TA_CDLHIKKAKE_UpdateAndFill( TA_CDLHIKKAKE_Stream *stream,
 TA_LIB_API TA_RetCode TA_CDLHIKKAKE_Close( TA_CDLHIKKAKE_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLHIKKAKE_Value( const TA_CDLHIKKAKE_Stream *stream, int *outInteger )
+{
+   if( !stream || !outInteger ) return TA_BAD_PARAM;
+   *outInteger = stream->cur_outInteger;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLHIKKAKE_OutRange( const TA_CDLHIKKAKE_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLHIKKAKE_Advance( TA_CDLHIKKAKE_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CDLHIKKAKE_Clone( const TA_CDLHIKKAKE_Stream *stream, TA_CDLHIKKAKE_Stream **clone )
+{
+   struct TA_CDLHIKKAKE_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_CDLHIKKAKE_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

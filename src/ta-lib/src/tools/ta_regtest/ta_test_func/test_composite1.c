@@ -51,6 +51,8 @@
  *  081226 KL     QSTICK legs: SMA-of-body differential plus two book vectors.
  *  081626 MF,CC  AO legs: two-SMA-of-median differential plus two oracles (#227).
  *  081726 MF,CC  AC legs: AO-less-its-own-SMA differential plus one oracle (#228).
+ *  090426 MF,CC  TA_MAType_ZLEMA into the PVO grid (#347).
+ *  092526 MF,CC  VWMA leg: a window that goes dead after fractional volume (#446).
  */
 
 /* Description:
@@ -72,8 +74,9 @@
  *      bit-for-bit, against a test-only reference built by calling the shipped
  *      sub-function(s) it composes. The reference contains ZERO new numerical
  *      logic - only calls to primitives already proven by the cross-language
- *      bitwise gate (--xlang-hash), the differential fuzz (--fuzz-064) and the
- *      hard-coded expected values - so it is an honest second implementation.
+ *      bitwise gate (--xlang-hash), the frozen-release fuzz (`ta_regtest --ref`)
+ *      and the hard-coded expected values - so it is an honest second
+ *      implementation.
  *      Two independently-maintained code paths that must agree exactly; this
  *      catches any drift a future optimization of the fused path could
  *      introduce. It proves OPTIMIZATION correctness, not formula correctness.
@@ -119,6 +122,11 @@ static const struct { int fast; int slow; TA_MAType maType; } pvoGrid[] =
    { 12, 26, TA_MAType_MAMA  },
    { 12, 26, TA_MAType_T3    },
    { 12, 26, TA_MAType_HMA   },
+   { 12, 26, TA_MAType_ZLEMA },
+   { 12, 26, TA_MAType_RMA   },
+   { 12, 26, TA_MAType_VIDYA },
+   { 12, 26, TA_MAType_ALMA },
+   { 12, 26, TA_MAType_SSF   },
    { 26, 12, TA_MAType_SMA   },  /* fast>slow: internal swap path */
    { 26, 12, TA_MAType_EMA   },  /* fast>slow: internal swap path */
    {  5, 10, TA_MAType_EMA   },  /* shorter periods */
@@ -177,6 +185,7 @@ static ErrorNumber test_vwma_inplace( const TA_History *history );
 static ErrorNumber test_vwma_tulip_vectors( void );
 static ErrorNumber test_vwma_flat_price( void );
 static ErrorNumber test_vwma_all_zero_volume( void );
+static ErrorNumber test_vwma_dead_after_fractional( void );
 static ErrorNumber test_cmf_differential( const TA_History *history );
 static ErrorNumber test_hma_differential( const TA_History *history );
 static ErrorNumber test_hma_oracle( const TA_History *history );
@@ -189,6 +198,7 @@ static ErrorNumber test_hma_large_period( void );
 static ErrorNumber test_efi_differential( const TA_History *history );
 static ErrorNumber test_efi_oracle( const TA_History *history );
 static ErrorNumber test_efi_degenerate( void );
+static ErrorNumber test_efi_period_one_bits( void );
 static ErrorNumber test_efi_inplace( const TA_History *history );
 static ErrorNumber test_qstick_differential( const TA_History *history );
 static ErrorNumber test_qstick_oracle( void );
@@ -258,6 +268,10 @@ ErrorNumber test_func_composite1( TA_History *history )
    if( retValue != TA_TEST_PASS )
       return retValue;
 
+   retValue = test_vwma_dead_after_fractional();
+   if( retValue != TA_TEST_PASS )
+      return retValue;
+
    retValue = test_cmf_differential( history );
    if( retValue != TA_TEST_PASS )
       return retValue;
@@ -303,6 +317,10 @@ ErrorNumber test_func_composite1( TA_History *history )
       return retValue;
 
    retValue = test_efi_degenerate();
+   if( retValue != TA_TEST_PASS )
+      return retValue;
+
+   retValue = test_efi_period_one_bits();
    if( retValue != TA_TEST_PASS )
       return retValue;
 
@@ -604,7 +622,9 @@ static ErrorNumber test_pvo_default_is_ema( const TA_History *history )
  * TA_SMA's add-new / snapshot / subtract-old order) precisely so that
  * equivalence holds BIT-FOR-BIT rather than approximately. If the differential
  * below ever needs a tolerance, the implementation has drifted from the spec --
- * do not paper over it with an epsilon.
+ * do not paper over it with an epsilon. The equivalence ends at the first window
+ * whose volume is entirely zero, where VWMA drops the residue TA_SMA keeps, so
+ * the differential runs on a series with none and (6b) covers the other side.
  *
  * The equivalence holds for every period EXCEPT 1, which is not governed by
  * this formula at all: a moving average of period 1 is the no-smoothing copy
@@ -1062,6 +1082,194 @@ static ErrorNumber test_vwma_all_zero_volume( void )
 #undef ZV_N
 }
 
+/* (6b) A window that goes dead after fractional volume: NaN, exactly as when
+ * it starts dead. Here the sums reaching bar 24 hold the rounding residue of
+ * the bars that departed, and TA_SUM, which keeps the same sums without the
+ * reset, is the witness that they do. Anchor 20 seeds across the live/dead
+ * edge, which only a seed loop that counts its zero bars gets right. Bars from
+ * 24 on must be the bits of a call seeded inside the dead run.
+ *
+ * The reset fires at bar 24, inside the first 2*lookback+10 bars (28 here)
+ * that server_verify's ride-along replays through Open+Update in every language;
+ * moving the dead run later leaves that replay short of it, silently. */
+static ErrorNumber test_vwma_dead_after_fractional( void )
+{
+#define DF_N 60
+   static TA_Real p[DF_N], v[DF_N], pv[DF_N];
+   static TA_Real full[OUT_CAP], edge[OUT_CAP], out[OUT_CAP], ref[OUT_CAP];
+   static TA_Real sumV[OUT_CAP], sumPV[OUT_CAP];
+   static const int anchor[2] = { 0, 20 };
+   static const int openBase[3] = { 0, 0, 11 };
+   static const int openLen[3] = { 10, 20, 10 };
+   const int period = 10;
+   TA_RetCode rc;
+   TA_Integer beg, nb, begRef, nbRef, begS, nbS;
+   TA_VWMA_Stream *stream;
+   const double *want;
+   double got, peek;
+   int a, i, s, w, off;
+
+   for( i = 0; i < DF_N; i++ )
+   {
+      p[i]  = 90.37 + 0.11 * (double)( i % 5 );
+      v[i]  = ( i >= 15 && i < 35 ) ? 0.0 : 1002.69 + 1.3 * (double)( i % 3 );
+      pv[i] = p[i] * v[i];
+   }
+
+   rc = TA_VWMA( 24, DF_N - 1, p, v, period, &begRef, &nbRef, ref );
+   if( rc != TA_SUCCESS || begRef != 24 || nbRef != DF_N - 24 )
+   {
+      printf( "VWMA dead-after-fractional Fail: reference retCode %d (%d,%d)\n",
+              (int)rc, (int)begRef, (int)nbRef );
+      return TA_TESTUTIL_TFRR_BAD_BEGIDX;
+   }
+
+   for( a = 0; a < 2; a++ )
+   {
+      s = anchor[a] < period - 1 ? period - 1 : anchor[a];
+
+      rc = TA_SUM( s, 24, v, period, &begS, &nbS, sumV );
+      if( rc == TA_SUCCESS )
+         rc = TA_SUM( s, 24, pv, period, &begS, &nbS, sumPV );
+      if( rc != TA_SUCCESS || begS != s
+          || ( sumV[24 - s] == 0.0 && sumPV[24 - s] == 0.0 ) )
+      {
+         printf( "VWMA dead-after-fractional [anchor %d]: the sums reaching the "
+                 "dead window hold no residue, so this corpus no longer tells a "
+                 "reset from none\n", anchor[a] );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+
+      rc = TA_VWMA( anchor[a], DF_N - 1, p, v, period, &beg, &nb, a == 0 ? full : edge );
+      if( rc != TA_SUCCESS || beg != s || nb != DF_N - s )
+      {
+         printf( "VWMA dead-after-fractional Fail [anchor %d]: retCode %d (%d,%d)\n",
+                 anchor[a], (int)rc, (int)beg, (int)nb );
+         return TA_TESTUTIL_TFRR_BAD_BEGIDX;
+      }
+
+      for( i = beg; i < DF_N; i++ )
+      {
+         got = ( a == 0 ? full : edge )[i - beg];
+         if( i >= 24 && i <= 34 ? !isnan( got ) : !isfinite( got ) )
+         {
+            printf( "VWMA dead-after-fractional Fail [anchor %d] at bar %d: %.17g; "
+                    "bars 24..34 weigh only zero volume (NaN), every other bar is "
+                    "a finite average\n", anchor[a], i, got );
+            return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+         }
+         if( i >= 24 && memcmp( &got, &ref[i - 24], sizeof(double) ) != 0 )
+         {
+            printf( "VWMA dead-after-fractional Fail [anchor %d] at bar %d: %.17g, a "
+                    "call seeded inside the dead run gives %.17g -- the sums kept "
+                    "residue past the dead window\n", anchor[a], i, got, ref[i - 24] );
+            return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+         }
+      }
+   }
+
+   /* The stream, Peek and Update on every bar. Opening on 20 bars ends inside
+    * the dead run, so the handle must carry the count Open started; opening
+    * at bar 11 seeds across the edge like anchor 20, so Open must count too. */
+   for( a = 0; a < 3; a++ )
+   {
+      want = openBase[a] == 0 ? full : edge;
+      off  = openBase[a] == 0 ? period-1 : 20;
+      w = openBase[a] + openLen[a] - 1;
+      stream = NULL;
+      rc = TA_VWMA_Open( &stream, p + openBase[a], v + openBase[a], openLen[a],
+                         period, &got );
+      if( rc != TA_SUCCESS || memcmp( &got, &want[w-off], sizeof(double) ) != 0 )
+      {
+         printf( "VWMA dead-after-fractional stream Fail [open %d+%d]: retCode %d "
+                 "%.17g, batch %.17g\n", openBase[a], openLen[a], (int)rc,
+                 got, want[w-off] );
+         if( stream ) TA_VWMA_Close( stream );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+      for( i = w+1; i < DF_N; i++ )
+      {
+         rc = TA_VWMA_Peek( stream, p[i], v[i], &peek );
+         if( rc == TA_SUCCESS )
+            rc = TA_VWMA_Update( stream, p[i], v[i], &got );
+         if( rc != TA_SUCCESS
+             || memcmp( &peek, &want[i-off], sizeof(double) ) != 0
+             || memcmp( &got, &want[i-off], sizeof(double) ) != 0 )
+         {
+            printf( "VWMA dead-after-fractional stream Fail [open %d+%d] at bar "
+                    "%d: retCode %d peek %.17g update %.17g batch %.17g\n", openBase[a],
+                    openLen[a], i, (int)rc, peek, got, want[i-off] );
+            TA_VWMA_Close( stream );
+            return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+         }
+      }
+      TA_VWMA_Close( stream );
+   }
+
+   /* OpenAndFill runs Open's own copy of the loop through bar 24. */
+   stream = NULL;
+   rc = TA_VWMA_OpenAndFill( &stream, p, v, DF_N, period, &beg, &nb, out );
+   if( stream ) TA_VWMA_Close( stream );
+   if( rc != TA_SUCCESS || beg != period - 1 || nb != DF_N - period + 1 )
+   {
+      printf( "VWMA dead-after-fractional OpenAndFill Fail: retCode %d (%d,%d)\n",
+              (int)rc, (int)beg, (int)nb );
+      return TA_TESTUTIL_TFRR_BAD_BEGIDX;
+   }
+   for( i = 0; i < nb; i++ )
+   {
+      if( memcmp( &out[i], &full[i], sizeof(double) ) != 0 )
+      {
+         printf( "VWMA dead-after-fractional OpenAndFill Fail at bar %d: %.17g, "
+                 "batch %.17g\n", (int)beg + i, out[i], full[i] );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+   }
+
+   if( server_verify_active() )
+   {
+      double optIn[1];
+      ErrorNumber e;
+      int cmpBefore, rideBefore;
+
+      optIn[0] = (double)period;
+      for( a = 0; a < 2; a++ )
+      {
+         cmpBefore = server_verify_comparisons();
+         rideBefore = server_verify_ride_cases();
+         /* Route 1 starts at bar 11: the batch seed and the ride-along's Open
+          * both straddle the live/dead edge there, so every language must count
+          * zero bars in its seed loop too. */
+         e = a == 0
+             ? server_verify( "VWMA", 0, DF_N - 1, DF_N,
+                             TA_SUCCESS, period - 1, DF_N - period + 1,
+                             (const TA_Real*[]){ p, v, NULL }, optIn, 1,
+                             (const TA_Real*[]){ full, NULL }, NULL )
+             : server_verify( "VWMA", 0, DF_N - 12, DF_N - 11,
+                             TA_SUCCESS, period - 1, DF_N - 20,
+                             (const TA_Real*[]){ p + 11, v + 11, NULL }, optIn, 1,
+                             (const TA_Real*[]){ edge, NULL }, NULL );
+         if( e != TA_TEST_PASS )
+            return e;
+         /* Every server that compared the batch must also have replayed it
+          * through its stream: that replay is what route 1 adds for Open. */
+         if( server_verify_comparisons() == cmpBefore
+             || server_verify_ride_cases() - rideBefore
+                != server_verify_comparisons() - cmpBefore )
+         {
+            printf( "VWMA dead-after-fractional [route %d]: %d server(s) compared "
+                    "the batch, %d replayed it through the stream\n", a,
+                    server_verify_comparisons() - cmpBefore,
+                    server_verify_ride_cases() - rideBefore );
+            return TA_SV_ROUTED_VACUOUS;
+         }
+      }
+   }
+
+   return TA_TEST_PASS;
+#undef DF_N
+}
+
 /* ------------------------------------------------------------------------- */
 /* CMF -- ALGEBRAIC-IDENTITY-AT-TOLERANCE differential.
  *
@@ -1438,16 +1646,14 @@ static ErrorNumber test_hma_tulip_vector( void )
    return TA_TEST_PASS;
 }
 
-/* (4) IN-PLACE ALIASING: outReal == inReal must hold (#130). In the composed
- * form safety comes from the final WMA reading only the scratch buffer; in a
- * fused rolling-sum form it comes from the write cursor trailing every read
- * by the lookback clamp. That margin is exactly ZERO at sqrt(n) == 1 (n = 2
- * and 3): the output store lands on the same slot as the same iteration's
- * trailing read, so ordering (read trailing BEFORE store) is load-bearing --
- * pin those periods alongside the default. */
+/* (4) IN-PLACE ALIASING: outReal == inReal must hold (#130). Safety comes
+ * from the write cursor trailing every read by the lookback clamp. That margin is exactly ZERO at sqrt(n) == 1 (n = 2
+ * and 3) and at sqrt(n) == 2 (n = 4..8): the output store lands on the same
+ * slot as the same iteration's trailing read, so ordering (read trailing
+ * BEFORE store) is load-bearing -- pin n = 2, 3 and 4 alongside the default. */
 static ErrorNumber test_hma_inplace( const TA_History *history )
 {
-   static const int ipGrid[] = { 2, 3, 20 };
+   static const int ipGrid[] = { 2, 3, 4, 20 };
    unsigned int g;
    int i, nbBars;
    TA_RetCode rc;
@@ -1697,16 +1903,17 @@ static ErrorNumber test_hma_param_reject( const TA_History *history )
 
 /* (8) LARGE PERIODS -- the scratch-allocation regimes (#139).
  *
- * The fused implementation's scratch is the de-lag ring of sqrt(n)-1 slots
+ * The fused implementation's scratch is the de-lag ring of sqrt(n) slots
  * (CIRCBUF): STACK while that fits the 50-slot prolog, i.e. every
- * n <= 2703, and TA_Malloc from n = 2704 (sqrt = 52, ring = 51) up --
+ * n <= 2600, and TA_Malloc from n = 2601 (sqrt = 51, ring = 51) up --
  * verified against the macro's `Size > capacity` test, NOT assumed from
- * sqrt(n) alone (an off-by-one here once made this leg silently stack-only).
+ * sqrt(n) alone. Nothing here observes which regime ran: move this pair
+ * whenever hma.c's ring size changes.
  * Pin BOTH sides of the true boundary with the same bitwise WMA-composition
  * differential used at small periods, plus an in-place run per period.
  *
  * Synthetic deterministic series: 2860 bars of a trending sine, enough for
- * n=2704 (lookback 2754) to emit 106 outputs. */
+ * n=2601 (lookback 2650) to emit 210 outputs. */
 #define HMA_LP_BARS 2860
 static ErrorNumber test_hma_large_period( void )
 {
@@ -1717,9 +1924,9 @@ static ErrorNumber test_hma_large_period( void )
    static TA_Real lpDiff[HMA_LP_BARS];
    static TA_Real lpSmooth[HMA_LP_BARS];
    static TA_Real lpWork[HMA_LP_BARS];
-   /* 2703: sqrt = 51, ring = 50 -- the LAST stack-CIRCBUF period;
-    * 2704: sqrt = 52, ring = 51 -- the FIRST TA_Malloc period. */
-   static const int lpGrid[] = { 2703, 2704 };
+   /* 2600: sqrt = 50, ring = 50 -- the LAST stack-CIRCBUF period;
+    * 2601: sqrt = 51, ring = 51 -- the FIRST TA_Malloc period. */
+   static const int lpGrid[] = { 2600, 2601 };
    unsigned int g;
    int i, halfPeriod, sqrtPeriod, wmaStart;
    TA_RetCode rc, rcF, rcH, rcS;
@@ -1832,11 +2039,11 @@ static const int efiStartGrid[] = { 0, 1, 40, 200 };
  * TA_FUNC_UNST_EMA = 0. idx below is the BAR index.
  *
  * These are the oracle's OWN doubles, transcribed at the 17 digits that
- * round-trip. They are NOT what TA_EFI returns: pandas' ewm computes
- * alpha*x + (1-alpha)*prev where TA-Lib computes fma(x-prev, alpha, prev), and
+ * round-trip. They are NOT what TA_EFI returns: pandas' ewm rounds
+ * alpha*x + (1-alpha)*prev twice where TA-Lib fuses it into one fma, and
  * the seed sums differ in order (pandas .mean() sums pairwise), so the two
  * trajectories separate in the last bits. Measured divergence at these bars is
- * 1.4e-16 .. 7.0e-16 relative, and 1.4e-14 over all 239 values at period 13.
+ * at most 1.8e-15 relative.
  * Never make this leg bitwise -- pinning TA-Lib's own arithmetic here would
  * turn the only formula-constraining leg into a restatement of leg (1).
  *
@@ -2117,6 +2324,59 @@ static ErrorNumber test_efi_degenerate( void )
 
    return TA_TEST_PASS;
 #undef EFI_DEG_N
+}
+
+/* Period 1 is the raw force, to the bit.
+ *
+ * A down bar on zero volume is a -0.0 force. Behind a positive force the EMA
+ * step returns +0.0 for it, so this is the only bar on which the period-1 arm
+ * and the recursion differ, and the differential leg cannot see it: its
+ * reference is TA_EMA, which carries the same arm. */
+static ErrorNumber test_efi_period_one_bits( void )
+{
+#define EFI_P1_N 32
+   static TA_Real close[EFI_P1_N], volume[EFI_P1_N], out[EFI_P1_N];
+   TA_RetCode rc;
+   TA_Integer beg, nb;
+   int i, nbNegZero = 0;
+   double want, prevWant = 0.0;
+
+   /* Three up bars on volume, then a down bar on none. */
+   for( i = 0; i < EFI_P1_N; i++ )
+   {
+      close[i]  = i == 0 ? 50.13 : close[i-1] + ( i % 4 == 3 ? -0.37 : 1.21 );
+      volume[i] = i % 4 == 3 ? 0.0 : 1000.0 + 17.0 * i;
+   }
+
+   rc = TA_EFI( 0, EFI_P1_N - 1, close, volume, 1, &beg, &nb, out );
+   if( rc != TA_SUCCESS || beg != 1 || nb != EFI_P1_N - 1 )
+   {
+      printf( "EFI period-1 bits Fail: rc=%d beg=%d nb=%d expected 0/1/%d\n",
+              (int)rc, (int)beg, (int)nb, EFI_P1_N - 1 );
+      return TA_TESTUTIL_TFRR_BAD_BEGIDX;
+   }
+   for( i = 1; i < EFI_P1_N; i++ )
+   {
+      want = ( close[i] - close[i-1] ) * volume[i];
+      if( want == 0.0 && signbit( want ) && prevWant > 0.0 )
+         nbNegZero++;
+      if( memcmp( &out[i-1], &want, sizeof(double) ) != 0 )
+      {
+         printf( "EFI period-1 bits Fail at bar %d: got %.17g (sign bit %d) "
+                 "expected %.17g (sign bit %d)\n", i, out[i-1],
+                 signbit( out[i-1] ) != 0, want, signbit( want ) != 0 );
+         return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+      }
+      prevWant = want;
+   }
+   if( nbNegZero == 0 )
+   {
+      printf( "EFI period-1 bits Fail: the series holds no -0.0 force behind "
+              "a positive one, so it cannot see the period-1 arm\n" );
+      return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+   }
+   return TA_TEST_PASS;
+#undef EFI_P1_N
 }
 
 /* (4) IN-PLACE ALIASING over both inputs.

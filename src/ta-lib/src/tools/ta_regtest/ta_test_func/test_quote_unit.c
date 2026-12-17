@@ -51,25 +51,20 @@
  *   the same instrument priced in dollars, in cents or in BTC is the same
  *   instrument. So multiplying every price by a constant must not change what
  *   an indicator says -- an oscillator must return the SAME number, and a
- *   price-valued output must return the same number times that constant.
+ *   price-valued output the same number times that constant.
  *
- *   This gate makes that exact rather than approximate. The constant is a
- *   POWER OF TWO, and FP addition, subtraction, multiplication, division,
- *   sqrt, min/max and every comparison are exactly equivariant under a
- *   power-of-two rescale: no rounding decision anywhere in a homogeneous body
- *   can change. The outputs must therefore come back BIT-IDENTICAL after
- *   dividing out the scale factor, at any exponent that avoids overflow and
- *   the denormal floor.
+ *   This gate makes that exact rather than approximate. The constant is a POWER
+ *   OF TWO, and FP addition, subtraction, multiplication, division, sqrt,
+ *   min/max and every comparison are exactly equivariant under a power-of-two
+ *   rescale: no rounding decision anywhere in a homogeneous body can change. The
+ *   outputs must therefore come back BIT-IDENTICAL after dividing out the scale
+ *   factor, at any exponent that avoids overflow and the denormal floor.
  *
  *   That leaves exactly one way for a function to fail: an absolute constant
- *   meeting a quantity that carries the quote unit. Which is issue #253 --
- *   `TA_IS_ZERO`'s fixed 1e-14 sitting on a price, a range, a money flow or a
- *   sum of those. 20 functions failed this sweep when it was written
- *   (ACCBANDS ADX ADXR BETA BOP CCI CMO CMOU DX KAMA MINUS_DI NATR PLUS_DI PPO
- *   PVO RSI SMI STOCH STOCHF STOCHRSI, plus PVO again on the volume leg), and
- *   #243 (STDDEV/BBANDS) and #244 (MFI) would have failed it before their own
- *   fixes. It needs no oracle and no reference values: the invariant is
- *   internal, so it cannot go stale the way a frozen expected value does.
+ *   meeting a quantity that carries the quote unit -- `TA_IS_ZERO`'s fixed 1e-14
+ *   sitting on a price, a range, a money flow or a sum of those. It needs no
+ *   oracle and no reference values, so unlike a frozen expected value it cannot
+ *   go stale.
  *
  *   Legs:
  *     1. HOMOGENEITY, corpus-wide and exact. Every function, over three series
@@ -77,33 +72,32 @@
  *        The degree (0 for an oscillator, 1 for a price, 2 for a variance) is
  *        MEASURED from a x2 and a x4 probe rather than declared, so the table
  *        cannot drift away from the code.
- *     3. THE VALUE IT IS INVARIANT AT. Leg 1 proves the output does not depend
- *        on the quote unit; it cannot say whether the value it settles on is
- *        the right one, and before #253 the answer at these ticks was 0 --
- *        perfectly scale-invariant nonsense. So every fixed function carries a
- *        value from OUTSIDE this library, on the suite's own committed history,
- *        checked at a tick where the old code returned 0.
  *     2. RANGE, for the bounded oscillators, at every rung of the same ladder.
  *        Leg 1 cannot see a 0/0 that divides rounding residue into itself --
- *        residue rescales exactly like everything else -- and that is the trap
- *        #244 fell into when it relaxed MFI's guard. A window that empties
- *        while the sums stay finite is exactly what the "halt" series below
- *        produces, and a blown-up ratio leaves the documented range by orders
- *        of magnitude.
+ *        residue rescales exactly like everything else -- and a window that
+ *        empties while the sums stay finite is exactly what the "halt" series
+ *        below produces, leaving the documented range by orders of magnitude.
+ *     3. THE VALUE IT IS INVARIANT AT. Leg 1 proves the output does not depend
+ *        on the quote unit; it cannot say the value it settles on is the right
+ *        one, and a function returning 0 is perfectly scale-invariant nonsense.
+ *        So every fixed function carries a value from OUTSIDE this library, on
+ *        the suite's own committed history, checked at a tick where the old code
+ *        returned 0.
  *
- *   Exemptions, all of them things that are not homogeneous in the first
- *   place: the Math Transform group (a price is not a legal argument to sin,
- *   log or exp, and sqrt is degree one HALF), and LINEARREG_ANGLE, whose
- *   output is an arctangent of a slope. Every other function in the library is
- *   swept. The exempt names are checked to still exist, so the list cannot rot
- *   into a silent skip.
+ *   Exemptions, all of them things that are not homogeneous in the first place:
+ *   the Math Transform group (a price is not a legal argument to sin, log or
+ *   exp, and sqrt is degree one HALF), and LINEARREG_ANGLE, whose output is an
+ *   arctangent of a slope. Every other function is swept, and the exempt names
+ *   are checked to still exist so the list cannot rot into a silent skip.
  *
  *   PPO and PVO are a THIRD thing -- not exempt, and not passing: a known open
- *   defect, listed and asserted to still fail. See quKnownOpen below for why
- *   the fix is not simply the one the other nineteen took.
+ *   defect, listed and asserted to still fail. See quKnownOpen below for why the
+ *   fix is not the one the other functions took.
+ *
+ *   SERVER_VERIFY: leg 3's oracle rows only. No other call site hands a server
+ *   2^-60, where a mis-transcribed absolute constant becomes bit-visible.
  */
 
-/**** Headers ****/
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -113,6 +107,7 @@
 #include "ta_test_func.h"
 #include "ta_test_reference.h"
 #include "ta_utility.h"
+#include "server_verify.h"
 
 /**** Local declarations. ****/
 
@@ -806,10 +801,42 @@ static ErrorNumber quOracleOne( const char *label, TA_RetCode retCode,
    return TA_QUOTE_UNIT_VACUOUS;
 }
 
-#define QU_ORACLE(label,call,div)                                              \
+/* Replay one row's call through every live language server, on the bits the C
+ * call just read. */
+static ErrorNumber quOracleServe( const char *funcName, TA_RetCode retCode,
+                                  int begIdx, int nbElement,
+                                  const TA_Real *inputs[],
+                                  const double optParams[], int nbOptParams,
+                                  const TA_Real *outReal[] )
+{
+   ErrorNumber e;
+   int cmpBefore;
+
+   if( !server_verify_active() )
+      return TA_TEST_PASS;
+
+   cmpBefore = server_verify_comparisons();
+   e = server_verify( funcName, 0, QU_NB_BARS-1, QU_NB_BARS,
+                      retCode, begIdx, nbElement,
+                      inputs, optParams, nbOptParams, outReal, NULL );
+   if( e != TA_TEST_PASS )
+      return e;
+   if( server_verify_comparisons() == cmpBefore )
+   {
+      printf( "\nFail: quote-unit oracle leg sent %s to no server despite live"
+              " pipes.\n", funcName );
+      return TA_SV_ROUTED_VACUOUS;
+   }
+   return TA_TEST_PASS;
+}
+
+#define QU_ORACLE(label,call,div,ins,opts,nopt)                                \
    do {                                                                        \
       TA_RetCode rc_ = (call);                                                  \
       ErrorNumber e_ = quOracleOne( label, rc_, b, n, qoOut1, div, &checks );    \
+      if( e_ != TA_TEST_PASS ) return e_;                                       \
+      e_ = quOracleServe( label, rc_, b, n, ins, opts, nopt,                     \
+                          (const TA_Real*[]){ qoOut1, NULL } );                  \
       if( e_ != TA_TEST_PASS ) return e_;                                       \
    } while(0)
 
@@ -818,6 +845,10 @@ static ErrorNumber quOracleLeg( const TA_History *history )
    double tick = ldexp( 1.0, QU_ORACLE_EXP );
    int b = 0, n = 0, i, checks = 0;
    TA_RetCode rc;
+   const TA_Real *inClose[]  = { quClose, NULL };
+   const TA_Real *inHLC[]    = { quHigh, quLow, quClose, NULL };
+   const TA_Real *inOHLC[]   = { quOpen, quHigh, quLow, quClose, NULL };
+   const TA_Real *inCloseVol[] = { quClose, quVolume, NULL };
 
    for( i = 0; i < (int)history->nbBars && i < QU_NB_BARS; i++ )
    {
@@ -828,29 +859,51 @@ static ErrorNumber quOracleLeg( const TA_History *history )
       quVolume[i] = history->volume[i];          /* a count, not a quote unit */
    }
 
-   QU_ORACLE( "RSI",      TA_RSI( 0, QU_NB_BARS-1, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "CMO",      TA_CMO( 0, QU_NB_BARS-1, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "CMOU",     TA_CMOU( 0, QU_NB_BARS-1, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "CCI",      TA_CCI( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "ULTOSC",   TA_ULTOSC( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 7, 14, 28, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "KAMA",     TA_KAMA( 0, QU_NB_BARS-1, quClose, 30, &b, &n, qoOut1 ), tick );
-   QU_ORACLE( "NATR",     TA_NATR( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "BOP",      TA_BOP( 0, QU_NB_BARS-1, quOpen, quHigh, quLow, quClose, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "ADX",      TA_ADX( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "ADXR",     TA_ADXR( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "DX",       TA_DX( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "PLUS_DI",  TA_PLUS_DI( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "MINUS_DI", TA_MINUS_DI( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0 );
-   QU_ORACLE( "BETA",     TA_BETA( 0, QU_NB_BARS-1, quClose, quVolume, 5, &b, &n, qoOut1 ), 1.0 );
+   QU_ORACLE( "RSI",      TA_RSI( 0, QU_NB_BARS-1, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inClose, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "CMO",      TA_CMO( 0, QU_NB_BARS-1, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inClose, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "CMOU",     TA_CMOU( 0, QU_NB_BARS-1, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inClose, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "CCI",      TA_CCI( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inHLC, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "ULTOSC",   TA_ULTOSC( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 7, 14, 28, &b, &n, qoOut1 ), 1.0,
+              inHLC, ((double[]){ 7, 14, 28 }), 3 );
+   QU_ORACLE( "KAMA",     TA_KAMA( 0, QU_NB_BARS-1, quClose, 30, &b, &n, qoOut1 ), tick,
+              inClose, ((double[]){ 30 }), 1 );
+   QU_ORACLE( "NATR",     TA_NATR( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inHLC, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "BOP",      TA_BOP( 0, QU_NB_BARS-1, quOpen, quHigh, quLow, quClose, &b, &n, qoOut1 ), 1.0,
+              inOHLC, NULL, 0 );
+   QU_ORACLE( "ADX",      TA_ADX( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inHLC, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "ADXR",     TA_ADXR( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inHLC, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "DX",       TA_DX( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inHLC, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "PLUS_DI",  TA_PLUS_DI( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inHLC, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "MINUS_DI", TA_MINUS_DI( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 14, &b, &n, qoOut1 ), 1.0,
+              inHLC, ((double[]){ 14 }), 1 );
+   QU_ORACLE( "BETA",     TA_BETA( 0, QU_NB_BARS-1, quClose, quVolume, 5, &b, &n, qoOut1 ), 1.0,
+              inCloseVol, ((double[]){ 5 }), 1 );
 
    rc = TA_STOCH( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 5, 3, TA_MAType_SMA,
                   3, TA_MAType_SMA, &b, &n, qoOut1, qoOut2 );
    { ErrorNumber e_ = quOracleOne( "STOCH_K", rc, b, n, qoOut1, 1.0, &checks );
+     if( e_ != TA_TEST_PASS ) return e_;
+     e_ = quOracleServe( "STOCH", rc, b, n, inHLC,
+                         ((double[]){ 5, 3, TA_MAType_SMA, 3, TA_MAType_SMA }), 5,
+                         (const TA_Real*[]){ qoOut1, qoOut2, NULL } );
      if( e_ != TA_TEST_PASS ) return e_; }
 
    rc = TA_STOCHF( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 5, 3, TA_MAType_SMA,
                    &b, &n, qoOut1, qoOut2 );
    { ErrorNumber e_ = quOracleOne( "STOCHF_K", rc, b, n, qoOut1, 1.0, &checks );
+     if( e_ != TA_TEST_PASS ) return e_;
+     e_ = quOracleServe( "STOCHF", rc, b, n, inHLC,
+                         ((double[]){ 5, 3, TA_MAType_SMA }), 3,
+                         (const TA_Real*[]){ qoOut1, qoOut2, NULL } );
      if( e_ != TA_TEST_PASS ) return e_; }
 
    rc = TA_ACCBANDS( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 20, &b, &n,
@@ -858,11 +911,17 @@ static ErrorNumber quOracleLeg( const TA_History *history )
    { ErrorNumber e_ = quOracleOne( "ACCB_U", rc, b, n, qoOut1, tick, &checks );
      if( e_ != TA_TEST_PASS ) return e_;
      e_ = quOracleOne( "ACCB_L", rc, b, n, qoOut3, tick, &checks );
+     if( e_ != TA_TEST_PASS ) return e_;
+     e_ = quOracleServe( "ACCBANDS", rc, b, n, inHLC, ((double[]){ 20 }), 1,
+                         (const TA_Real*[]){ qoOut1, qoOut2, qoOut3, NULL } );
      if( e_ != TA_TEST_PASS ) return e_; }
 
    rc = TA_SMI( 0, QU_NB_BARS-1, quHigh, quLow, quClose, 10, 3, 3, 3, &b, &n,
                 qoOut1, qoOut2 );
    { ErrorNumber e_ = quOracleOne( "SMI", rc, b, n, qoOut1, 1.0, &checks );
+     if( e_ != TA_TEST_PASS ) return e_;
+     e_ = quOracleServe( "SMI", rc, b, n, inHLC, ((double[]){ 10, 3, 3, 3 }), 4,
+                         (const TA_Real*[]){ qoOut1, qoOut2, NULL } );
      if( e_ != TA_TEST_PASS ) return e_; }
 
    for( i = 0; i < QU_NB_ORACLE; i++ )
@@ -879,10 +938,6 @@ static ErrorNumber quOracleLeg( const TA_History *history )
       return TA_QUOTE_UNIT_VACUOUS;
    }
 
-   printf( "  Quote-unit oracle (issue #253): %d function(s) at 2^%d -- where the old"
-           " library returned 0 -- match an implementation outside this library"
-           " (pandas-ta-classic 0.6.52, or the published formula).\n",
-           checks, QU_ORACLE_EXP );
    return TA_TEST_PASS;
 }
 
@@ -963,18 +1018,6 @@ ErrorNumber test_func_quote_unit( TA_History *history )
               ctx.degreeSeen[6] );
       return TA_QUOTE_UNIT_VACUOUS;
    }
-
-   printf( "  Quote-unit invariance (issue #253): %d function(s) x %d series x %d"
-           " power-of-two rescale(s) on 2 axes -- %d bit-exact comparison(s),"
-           " %d skipped past the normal range, %d exempt; %d also swept at the"
-           " minimum of every integer parameter.\n",
-           ctx.nbFunc, QU_NB_SERIES, QU_NB_SCALE, ctx.nbCompare,
-           ctx.nbSkipped, ctx.nbExempt, ctx.nbMinParams );
-   printf( "  Quote-unit range: %d value(s) inside the documented bounds of %d"
-           " bounded output(s) at every rung.\n", ctx.nbRangeCheck, QU_NB_RANGE );
-   printf( "  Quote-unit known open (#253): %s still divide by a moving average guarded"
-           " with the fixed band; both confirmed still failing, so the entry cannot rot"
-           " into a silent pass.\n", "PPO and PVO" );
 
    return TA_TEST_PASS;
 }

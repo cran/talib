@@ -1,10 +1,16 @@
 #' @export
 #' @family Rolling Statistics
 #'
-#' @title Pearson&apos;s Correlation Coefficient (r)
-#' @templateVar .title Pearson&apos;s Correlation Coefficient (r)
+#' @title Pearson's Correlation Coefficient (r)
+#' @templateVar .title Pearson's Correlation Coefficient (r)
 #' @templateVar .author Serkan Korkmaz
 #' @templateVar .fun rolling_correlation
+#'
+#' @description
+#' \[DESCRIPTION OF THE INDICATOR\]
+#'
+#' @section Formula:
+#' \[DESCRIPTION OF THE FORMULA\]
 #'
 ## splice:documentation:start
 ## splice:documentation:end
@@ -64,10 +70,6 @@ rolling_correlation.default <- function(
 		paste0("Got ", NCOL(y), " columns.")
 	)
 
-	## strip talib-produced leading NAs
-	lookback <- attr(x, "lookback", exact = TRUE)
-	lead <- if (is.null(lookback)) 0L else as.integer(lookback)
-
 	## calculate indicator and
 	## return as data.frame
 	x <- .Call(
@@ -77,7 +79,7 @@ rolling_correlation.default <- function(
 		as.double(y),
 		as.integer(timePeriod),
 		## splice:call:end
-		as.integer(lead),
+		as.integer(get_lead(x)),
 		as.logical(na.bridge)
 	)
 
@@ -154,10 +156,6 @@ rolling_correlation.xts <- function(
 	## for later attachment
 	x_names <- index(x)
 
-	## strip talib-produced leading NAs
-	lookback <- attr(x, "lookback", exact = TRUE)
-	lead <- if (is.null(lookback)) 0L else as.integer(lookback)
-
 	## calculate indicator and
 	## return as <xts>
 	x <- .Call(
@@ -165,7 +163,7 @@ rolling_correlation.xts <- function(
 		as.double(x),
 		as.double(y),
 		as.integer(timePeriod),
-		as.integer(lead),
+		as.integer(get_lead(x)),
 		as.logical(na.bridge)
 	)
 

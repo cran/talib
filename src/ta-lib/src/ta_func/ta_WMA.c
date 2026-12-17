@@ -68,6 +68,15 @@ TA_LIB_API int TA_WMA_Lookback( int optInTimePeriod )
    return optInTimePeriod - 1;
 }
 
+TA_LIB_API int TA_WMA_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_WMA_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
+}
+
 TA_LIB_API TA_RetCode TA_WMA( int    startIdx,
                               int    endIdx,
                               const double inReal[],
@@ -91,9 +100,9 @@ TA_LIB_API TA_RetCode TA_WMA( int    startIdx,
    double divider;
    int lookbackTotal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -136,7 +145,7 @@ TA_LIB_API TA_RetCode TA_WMA( int    startIdx,
        * over-read it (#137). Forward order keeps the in-place case correct (#94).
        */
       inIdx = startIdx;
-      for( i = 0; i < (int)*outNBElement; i += 1 )
+      for( i = 0; i < *outNBElement; i += 1 )
       {
          outReal[i] = inReal[inIdx++];
       }
@@ -301,9 +310,9 @@ TA_RetCode TA_S_WMA( int    startIdx,
    double divider;
    int lookbackTotal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -333,7 +342,7 @@ TA_RetCode TA_S_WMA( int    startIdx,
       *outBegIdx= startIdx;
       *outNBElement= endIdx - startIdx + 1;
       inIdx = startIdx;
-      for( i = 0; i < (int)*outNBElement; i += 1 )
+      for( i = 0; i < *outNBElement; i += 1 )
       {
          outReal[i] = (double)inReal[inIdx++];
       }
@@ -392,25 +401,25 @@ TA_RetCode TA_S_WMA( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_WMA_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_WMA_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_WMA_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    int lookbackWin;
    int barsSinceReseed;
    double periodSum;
    double periodSub;
    double trailingValue;
+   double pad_0;
    double divider;
    int ringPos_trailingIdx;
    int ringCap_trailingIdx;
    double *ring_trailingIdx_inReal;
-   double *ringMirror_trailingIdx_inReal;
    int winPos_j;
    int winCap_j;
    double *win_j_inReal;
-   double *winMirror_j_inReal;
 };
 
 /* Private function, not in public API. */
@@ -418,9 +427,7 @@ static void TA_WMA_ReleaseImpl( struct TA_WMA_Stream *sp )
 {
    if( !sp ) return;
    if( sp->ring_trailingIdx_inReal ) TA_Free( sp->ring_trailingIdx_inReal );
-   if( sp->ringMirror_trailingIdx_inReal ) TA_Free( sp->ringMirror_trailingIdx_inReal );
    if( sp->win_j_inReal ) TA_Free( sp->win_j_inReal );
-   if( sp->winMirror_j_inReal ) TA_Free( sp->winMirror_j_inReal );
    TA_Free( sp );
 }
 
@@ -430,19 +437,20 @@ static void TA_WMA_StepImpl( struct TA_WMA_Stream *sp, double inReal, double *ou
    int j;
    int rw;
    double tempReal;
-   double periodSum = sp->periodSum;
-   double periodSub = sp->periodSub;
+   int ringPosL_trailingIdx;
+   int ringCapL_trailingIdx;
+   double periodSum;
+   double periodSub;
 
+   periodSum = sp->periodSum;
+   periodSub = sp->periodSub;
    if( sp->optInTimePeriod == 1 )
    {
       *outReal= inReal;
+      sp->cur_outReal = *outReal;
       sp->periodSum = periodSum;
       sp->periodSub = periodSub;
       return;
-   }
-   if( sp->ringCap_trailingIdx == 0 )
-   {
-      sp->ring_trailingIdx_inReal[0] = inReal;
    }
    sp->win_j_inReal[sp->winPos_j] = inReal;
    /* Add the current price bar to the sum
@@ -520,12 +528,16 @@ static void TA_WMA_StepImpl( struct TA_WMA_Stream *sp, double inReal, double *ou
    *outReal= periodSum / sp->divider;
    /* Prepare the periodSum for the next iteration. */
    periodSum -= periodSub;
-   sp->ring_trailingIdx_inReal[sp->ringPos_trailingIdx] = inReal;
-   sp->ringPos_trailingIdx = sp->ringPos_trailingIdx + 1;
-   if( sp->ringPos_trailingIdx >= sp->ringCap_trailingIdx )
+   sp->cur_outReal = *outReal;
+   ringCapL_trailingIdx = sp->ringCap_trailingIdx;
+   ringPosL_trailingIdx = sp->ringPos_trailingIdx;
+   sp->ring_trailingIdx_inReal[ringPosL_trailingIdx] = inReal;
+   ringPosL_trailingIdx = ringPosL_trailingIdx + 1;
+   if( ringPosL_trailingIdx >= ringCapL_trailingIdx )
    {
-      sp->ringPos_trailingIdx = 0;
+      ringPosL_trailingIdx = 0;
    }
+   sp->ringPos_trailingIdx = ringPosL_trailingIdx;
    sp->winPos_j = sp->winPos_j + 1;
    if( sp->winPos_j >= sp->winCap_j )
    {
@@ -535,39 +547,23 @@ static void TA_WMA_StepImpl( struct TA_WMA_Stream *sp, double inReal, double *ou
    sp->periodSub = periodSub;
 }
 
-static TA_RetCode TA_WMA_OpenImpl( struct TA_WMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_WMA_OpenBody( struct TA_WMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_WMA_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    if( optInTimePeriod == 1 )
    {
       int fillLb = TA_WMA_Lookback( optInTimePeriod );
       if( startIdx > fillLb ) fillLb = startIdx;
-      if( historyLen < fillLb + 1 ) return TA_INSUFFICIENT_HISTORY;
+      if( historyLen < fillLb + 1 )
+      {
+         *outBegIdx = 0;
+         *outNBElement = 0;
+         return TA_INSUFFICIENT_HISTORY;
+      }
       sp = (struct TA_WMA_Stream *)TA_Malloc( sizeof(*sp) );
       if( !sp ) { return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
@@ -576,8 +572,6 @@ static TA_RetCode TA_WMA_OpenImpl( struct TA_WMA_Stream **stream, const double i
       { size_t allocN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
         sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingIdx_inReal ) { TA_WMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdx_inReal ) { TA_WMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memset( sp->ring_trailingIdx_inReal, 0, sizeof(double) * allocN );
       }
       sp->ringPos_trailingIdx = 0;
@@ -585,8 +579,6 @@ static TA_RetCode TA_WMA_OpenImpl( struct TA_WMA_Stream **stream, const double i
       if( sp->winCap_j < 1 || sp->winCap_j > historyLen ) { TA_WMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(401); }
       sp->win_j_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_j );
       if( !sp->win_j_inReal ) { TA_WMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_j_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_j );
-      if( !sp->winMirror_j_inReal ) { TA_WMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       sp->win_j_inReal[0] = 0.0;
       sp->winPos_j = 0;
       {
@@ -607,6 +599,7 @@ static TA_RetCode TA_WMA_OpenImpl( struct TA_WMA_Stream **stream, const double i
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -787,12 +780,10 @@ static TA_RetCode TA_WMA_OpenImpl( struct TA_WMA_Stream **stream, const double i
       sp->trailingValue = trailingValue;
       sp->divider = divider;
       sp->ringCap_trailingIdx = (int)(inIdx - trailingIdx);
-      if( sp->ringCap_trailingIdx < 0 || sp->ringCap_trailingIdx > historyLen ) { TA_WMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(402); }
+      if( sp->ringCap_trailingIdx < 1 || sp->ringCap_trailingIdx > historyLen ) { TA_WMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(402); }
       { size_t allocN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
         sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingIdx_inReal ) { TA_WMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdx_inReal ) { TA_WMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingIdx_inReal, inReal + (historyLen - sp->ringCap_trailingIdx), sizeof(double) * (size_t)sp->ringCap_trailingIdx );
       }
       sp->ringPos_trailingIdx = 0;
@@ -800,15 +791,50 @@ static TA_RetCode TA_WMA_OpenImpl( struct TA_WMA_Stream **stream, const double i
       if( sp->winCap_j < 1 || sp->winCap_j > historyLen ) { TA_WMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(401); }
       sp->win_j_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_j );
       if( !sp->win_j_inReal ) { TA_WMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->winMirror_j_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->winCap_j );
-      if( !sp->winMirror_j_inReal ) { TA_WMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->win_j_inReal, inReal + (historyLen - sp->winCap_j), sizeof(double) * (size_t)sp->winCap_j );
       sp->winPos_j = 0;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_WMA_OpenFillFrame( struct TA_WMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_WMA_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_WMA_OpenSinkFrame( struct TA_WMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_WMA_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_WMA_OpenImpl( struct TA_WMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 30;
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_WMA_OpenFillFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_WMA_OpenSinkFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -830,8 +856,7 @@ TA_LIB_API TA_RetCode TA_WMA_Open( TA_WMA_Stream **stream, const double inReal[]
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    return TA_WMA_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -840,8 +865,7 @@ TA_LIB_API TA_RetCode TA_WMA_OpenAndFill( TA_WMA_Stream **stream, const double i
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_WMA_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -855,47 +879,342 @@ TA_RetCode TA_WMA_OpenAndFillInternal( struct TA_WMA_Stream **stream, const doub
 
 TA_LIB_API TA_RetCode TA_WMA_Update( TA_WMA_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_WMA_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_WMA_Peek( const TA_WMA_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_WMA_Stream scratch;
+   const struct TA_WMA_Stream *sp = stream;
+   int j;
+   int rw;
+   double tempReal;
+   int barsSinceReseed;
+   double periodSum;
+   double *win_j_inReal;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.ring_trailingIdx_inReal = stream->ringMirror_trailingIdx_inReal;
-   memcpy( scratch.ring_trailingIdx_inReal, stream->ring_trailingIdx_inReal, sizeof(double) * (size_t)(stream->ringCap_trailingIdx > 0 ? stream->ringCap_trailingIdx : 1) );
-   scratch.win_j_inReal = stream->winMirror_j_inReal;
-   memcpy( scratch.win_j_inReal, stream->win_j_inReal, sizeof(double) * (size_t)stream->winCap_j );
-   TA_WMA_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_WMA_UpdateAndFill( TA_WMA_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   barsSinceReseed = sp->barsSinceReseed;
+   periodSum = sp->periodSum;
+   win_j_inReal = sp->win_j_inReal;
+   if( sp->optInTimePeriod == 1 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_WMA_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      *outReal= inReal;
+      return TA_SUCCESS;
    }
+   pkSlot0 = sp->winPos_j;
+   pkVal0 = inReal;
+   /* Add the current price bar to the sum
+    * who are carried through the iterations.
+    */
+   tempReal = inReal;
+   periodSum += tempReal * sp->optInTimePeriod;
+   /* Re-anchor: rebuild both totals from the window itself.
+    *
+    * periodSum and periodSub were running totals that were never
+    * recomputed, so each bar's rounding joined a residue no later bar
+    * could subtract, and its size was set by the largest value the totals
+    * had ever held rather than by the current window. That is the defect
+    * #254 fixed in the LINEARREG family, and `periodSum -= periodSub`
+    * below is the same weight-shifting identity as that family's
+    * `SumXY = SumXY + SumY - period*trailingValue` -- which is why WMA has
+    * it and TA_SMA, whose output lives at its own sum's scale, does not.
+    * Measured before the fix: worst range disagreement 1.41e-08 at 200000
+    * bars against a 1e-10 tier, over the tier from ~10000 bars on ordinary
+    * closes or ~1000 with one large print. After: 1.79e-12, flat in call
+    * length.
+    *
+    * ONE TRIGGER, NOT TWO, AND THE INTERVAL IS 8*period NOT 32. The
+    * LINEARREG family also carries an OUTLIER trigger (rebuild when the
+    * departing value outweighs the window) because for a slope the
+    * interval alone FAILS the tier outright, at 2.38e-10. WMA is not in
+    * that position: its weights are bounded by `period` and its divider is
+    * period*(period+1)/2, which dilutes the residue enough that the
+    * interval alone holds. Swept over periods 2, 3, 4, 14, 50, 200, 1000,
+    * 5000 and 20000 on 60000 bars, clean and with a 1000x print, the worst
+    * is 2.2e-11 -- 4.6x inside the band, and the margin does not thin at
+    * either end of the period range. Measured, the trigger bought 1.4e-11 -> 7e-12 and cost 1.17x
+    * here and 1.65x in TA_HMA, whose three fused stages each pay it. The
+    * shorter interval buys most of the accuracy for ~1.1x instead.
+    *
+    * The rebuild walks the window OLDEST FIRST with the weight counting UP
+    * from 1 -- the priming scan's own order and weighting -- so a
+    * re-anchored bar is bit-identical to the same bar computed by a call
+    * that started there. That identity is what the range-stability
+    * contract measures, and what test_wma.c W2/W3 assert.
+    *
+    * The loop start is written INLINE rather than through a `windowStart`
+    * local: only that form is recognised as a rescan window, which is what
+    * keeps this on the stream classifier's primary path. See
+    * docs/ta_codegen_input_code.md.
+    *
+    * Reading the window is safe when outReal aliases inReal: the outputs
+    * written so far occupy [0, outIdx-1], and the window starts at
+    * startIdx-lookbackTotal+outIdx, which is >= outIdx.
+    */
+   barsSinceReseed -= 1;
+   if( barsSinceReseed <= 0 )
+   {
+      barsSinceReseed = 8 * sp->optInTimePeriod;
+      periodSum = (double)0.0;
+      rw = 1;
+      for( j = sp->lookbackWin; j >= 0; j -= 1 )
+      {
+         tempReal = (((sp->winPos_j + sp->winCap_j - j >= sp->winCap_j) ? sp->winPos_j + sp->winCap_j - j - sp->winCap_j : sp->winPos_j + sp->winCap_j - j) != pkSlot0) ? win_j_inReal[(sp->winPos_j + sp->winCap_j - j >= sp->winCap_j) ? sp->winPos_j + sp->winCap_j - j - sp->winCap_j : sp->winPos_j + sp->winCap_j - j] : pkVal0;
+         periodSum += tempReal * rw;
+         rw += 1;
+      }
+   }
+   /* Calculate the WMA for this price bar. */
+   *outReal= periodSum / sp->divider;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_WMA_Close( TA_WMA_Stream *stream )
 {
    TA_WMA_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+/* Private function, not in public API. */
+void TA_WMA_StepTape( struct TA_WMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   int j;
+   int rw;
+   double tempReal;
+   double periodSum;
+   double periodSub;
+
+   periodSum = sp->periodSum;
+   periodSub = sp->periodSub;
+   /* Add the current price bar to the sum
+    * who are carried through the iterations.
+    */
+   tempReal = inReal;
+   periodSub += tempReal;
+   periodSub -= sp->trailingValue;
+   periodSum += tempReal * sp->optInTimePeriod;
+   /* Re-anchor: rebuild both totals from the window itself.
+    *
+    * periodSum and periodSub were running totals that were never
+    * recomputed, so each bar's rounding joined a residue no later bar
+    * could subtract, and its size was set by the largest value the totals
+    * had ever held rather than by the current window. That is the defect
+    * #254 fixed in the LINEARREG family, and `periodSum -= periodSub`
+    * below is the same weight-shifting identity as that family's
+    * `SumXY = SumXY + SumY - period*trailingValue` -- which is why WMA has
+    * it and TA_SMA, whose output lives at its own sum's scale, does not.
+    * Measured before the fix: worst range disagreement 1.41e-08 at 200000
+    * bars against a 1e-10 tier, over the tier from ~10000 bars on ordinary
+    * closes or ~1000 with one large print. After: 1.79e-12, flat in call
+    * length.
+    *
+    * ONE TRIGGER, NOT TWO, AND THE INTERVAL IS 8*period NOT 32. The
+    * LINEARREG family also carries an OUTLIER trigger (rebuild when the
+    * departing value outweighs the window) because for a slope the
+    * interval alone FAILS the tier outright, at 2.38e-10. WMA is not in
+    * that position: its weights are bounded by `period` and its divider is
+    * period*(period+1)/2, which dilutes the residue enough that the
+    * interval alone holds. Swept over periods 2, 3, 4, 14, 50, 200, 1000,
+    * 5000 and 20000 on 60000 bars, clean and with a 1000x print, the worst
+    * is 2.2e-11 -- 4.6x inside the band, and the margin does not thin at
+    * either end of the period range. Measured, the trigger bought 1.4e-11 -> 7e-12 and cost 1.17x
+    * here and 1.65x in TA_HMA, whose three fused stages each pay it. The
+    * shorter interval buys most of the accuracy for ~1.1x instead.
+    *
+    * The rebuild walks the window OLDEST FIRST with the weight counting UP
+    * from 1 -- the priming scan's own order and weighting -- so a
+    * re-anchored bar is bit-identical to the same bar computed by a call
+    * that started there. That identity is what the range-stability
+    * contract measures, and what test_wma.c W2/W3 assert.
+    *
+    * The loop start is written INLINE rather than through a `windowStart`
+    * local: only that form is recognised as a rescan window, which is what
+    * keeps this on the stream classifier's primary path. See
+    * docs/ta_codegen_input_code.md.
+    *
+    * Reading the window is safe when outReal aliases inReal: the outputs
+    * written so far occupy [0, outIdx-1], and the window starts at
+    * startIdx-lookbackTotal+outIdx, which is >= outIdx.
+    */
+   sp->barsSinceReseed -= 1;
+   if( sp->barsSinceReseed <= 0 )
+   {
+      sp->barsSinceReseed = 8 * sp->optInTimePeriod;
+      periodSub = (double)0.0;
+      periodSum = (double)0.0;
+      rw = 1;
+      for( j = sp->lookbackWin; j >= 0; j -= 1 )
+      {
+         tempReal = tape[(tapeBase - j) & tapeMask];
+         periodSub += tempReal;
+         periodSum += tempReal * rw;
+         rw += 1;
+      }
+   }
+   /* Save the trailing value for being substract at
+    * the next iteration.
+    * (must be saved here just in case outReal and
+    *  inReal are the same buffer).
+    */
+   sp->trailingValue = tape[(tapeBase - sp->ringCap_trailingIdx) & tapeMask];
+   /* Calculate the WMA for this price bar. */
+   *outReal= periodSum / sp->divider;
+   /* Prepare the periodSum for the next iteration. */
+   periodSum -= periodSub;
+   sp->cur_outReal = *outReal;
+   sp->periodSum = periodSum;
+   sp->periodSub = periodSub;
+   sp->outRangeCount++;
+}
+
+/* Private function, not in public API. */
+void TA_WMA_PeekTape( const struct TA_WMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   int j;
+   int rw;
+   double tempReal;
+   int barsSinceReseed;
+   double periodSum;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
+
+   barsSinceReseed = sp->barsSinceReseed;
+   periodSum = sp->periodSum;
+   pkSlot0 = tapeBase & tapeMask;
+   pkVal0 = inReal;
+   /* Add the current price bar to the sum
+    * who are carried through the iterations.
+    */
+   tempReal = inReal;
+   periodSum += tempReal * sp->optInTimePeriod;
+   /* Re-anchor: rebuild both totals from the window itself.
+    *
+    * periodSum and periodSub were running totals that were never
+    * recomputed, so each bar's rounding joined a residue no later bar
+    * could subtract, and its size was set by the largest value the totals
+    * had ever held rather than by the current window. That is the defect
+    * #254 fixed in the LINEARREG family, and `periodSum -= periodSub`
+    * below is the same weight-shifting identity as that family's
+    * `SumXY = SumXY + SumY - period*trailingValue` -- which is why WMA has
+    * it and TA_SMA, whose output lives at its own sum's scale, does not.
+    * Measured before the fix: worst range disagreement 1.41e-08 at 200000
+    * bars against a 1e-10 tier, over the tier from ~10000 bars on ordinary
+    * closes or ~1000 with one large print. After: 1.79e-12, flat in call
+    * length.
+    *
+    * ONE TRIGGER, NOT TWO, AND THE INTERVAL IS 8*period NOT 32. The
+    * LINEARREG family also carries an OUTLIER trigger (rebuild when the
+    * departing value outweighs the window) because for a slope the
+    * interval alone FAILS the tier outright, at 2.38e-10. WMA is not in
+    * that position: its weights are bounded by `period` and its divider is
+    * period*(period+1)/2, which dilutes the residue enough that the
+    * interval alone holds. Swept over periods 2, 3, 4, 14, 50, 200, 1000,
+    * 5000 and 20000 on 60000 bars, clean and with a 1000x print, the worst
+    * is 2.2e-11 -- 4.6x inside the band, and the margin does not thin at
+    * either end of the period range. Measured, the trigger bought 1.4e-11 -> 7e-12 and cost 1.17x
+    * here and 1.65x in TA_HMA, whose three fused stages each pay it. The
+    * shorter interval buys most of the accuracy for ~1.1x instead.
+    *
+    * The rebuild walks the window OLDEST FIRST with the weight counting UP
+    * from 1 -- the priming scan's own order and weighting -- so a
+    * re-anchored bar is bit-identical to the same bar computed by a call
+    * that started there. That identity is what the range-stability
+    * contract measures, and what test_wma.c W2/W3 assert.
+    *
+    * The loop start is written INLINE rather than through a `windowStart`
+    * local: only that form is recognised as a rescan window, which is what
+    * keeps this on the stream classifier's primary path. See
+    * docs/ta_codegen_input_code.md.
+    *
+    * Reading the window is safe when outReal aliases inReal: the outputs
+    * written so far occupy [0, outIdx-1], and the window starts at
+    * startIdx-lookbackTotal+outIdx, which is >= outIdx.
+    */
+   barsSinceReseed -= 1;
+   if( barsSinceReseed <= 0 )
+   {
+      barsSinceReseed = 8 * sp->optInTimePeriod;
+      periodSum = (double)0.0;
+      rw = 1;
+      for( j = sp->lookbackWin; j >= 0; j -= 1 )
+      {
+         tempReal = (((tapeBase - j) & tapeMask) != pkSlot0) ? tape[(tapeBase - j) & tapeMask] : pkVal0;
+         periodSum += tempReal * rw;
+         rw += 1;
+      }
+   }
+   /* Calculate the WMA for this price bar. */
+   *outReal= periodSum / sp->divider;
+}
+
+/* Private function, not in public API. */
+int TA_WMA_TapeDetach( struct TA_WMA_Stream *sp )
+{
+   int reach = 0;
+   if( sp->ring_trailingIdx_inReal ) { TA_Free( sp->ring_trailingIdx_inReal ); sp->ring_trailingIdx_inReal = NULL; }
+   if( sp->ringCap_trailingIdx > reach ) reach = sp->ringCap_trailingIdx;
+   if( sp->win_j_inReal ) { TA_Free( sp->win_j_inReal ); sp->win_j_inReal = NULL; }
+   if( sp->winCap_j - 1 > reach ) reach = sp->winCap_j - 1;
+   return reach;
+}
+
+TA_LIB_API TA_RetCode TA_WMA_Value( const TA_WMA_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_WMA_OutRange( const TA_WMA_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_WMA_Advance( TA_WMA_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_WMA_Clone( const TA_WMA_Stream *stream, TA_WMA_Stream **clone )
+{
+   struct TA_WMA_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_WMA_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->ring_trailingIdx_inReal = NULL;
+   sp->win_j_inReal = NULL;
+   if( stream->ring_trailingIdx_inReal )
+   { size_t copyN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
+     sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_trailingIdx_inReal ) { TA_WMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_trailingIdx_inReal, stream->ring_trailingIdx_inReal, sizeof(double) * copyN ); }
+   if( stream->win_j_inReal )
+   { size_t copyN = (size_t)(sp->winCap_j);
+     sp->win_j_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->win_j_inReal ) { TA_WMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->win_j_inReal, stream->win_j_inReal, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

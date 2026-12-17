@@ -8,6 +8,12 @@
 #' @templateVar .family Overlap Studies
 #' @templateVar .formula ~close
 #'
+#' @description
+#' \[DESCRIPTION OF THE INDICATOR\]
+#'
+#' @section Formula:
+#' \[DESCRIPTION OF THE FORMULA\]
+#'
 ## splice:documentation:start
 ## splice:documentation:end
 #'
@@ -22,9 +28,9 @@
 #' @template returns
 t3_exponential_moving_average <- function(
 	x,
+	cols,
 	timePeriod = 5,
 	volumeFactor = 0.7,
-	cols,
 	na.bridge = FALSE,
 	...
 ) {
@@ -76,9 +82,9 @@ t3ExponentialMovingAverage <- t3_exponential_moving_average
 #' @export
 t3_exponential_moving_average.default <- function(
 	x,
+	cols,
 	timePeriod = 5,
 	volumeFactor = 0.7,
-	cols,
 	na.bridge = FALSE,
 	...
 ) {
@@ -125,9 +131,9 @@ t3_exponential_moving_average.default <- function(
 #' @export
 t3_exponential_moving_average.data.frame <- function(
 	x,
+	cols,
 	timePeriod = 5,
 	volumeFactor = 0.7,
-	cols,
 	na.bridge = FALSE,
 	...
 ) {
@@ -149,9 +155,9 @@ t3_exponential_moving_average.data.frame <- function(
 #' @export
 t3_exponential_moving_average.matrix <- function(
 	x,
+	cols,
 	timePeriod = 5,
 	volumeFactor = 0.7,
-	cols,
 	na.bridge = FALSE,
 	...
 ) {
@@ -173,9 +179,9 @@ t3_exponential_moving_average.matrix <- function(
 #' @export
 t3_exponential_moving_average.xts <- function(
 	x,
+	cols,
 	timePeriod = 5,
 	volumeFactor = 0.7,
-	cols,
 	na.bridge = FALSE,
 	...
 ) {
@@ -200,9 +206,9 @@ t3_exponential_moving_average.xts <- function(
 #' @export
 t3_exponential_moving_average.numeric <- function(
 	x,
+	cols,
 	timePeriod = 5,
 	volumeFactor = 0.7,
-	cols,
 	na.bridge = FALSE,
 	...
 ) {
@@ -218,10 +224,6 @@ t3_exponential_moving_average.numeric <- function(
 		warning("'...' is passed but is unused for vectors.")
 	}
 
-	## strip talib-produced leading NAs
-	lookback <- attr(x, "lookback", exact = TRUE)
-	lead <- if (is.null(lookback)) 0L else as.integer(lookback)
-
 	## pass to 'C' directly
 	## with the input vector
 	x <- .Call(
@@ -229,7 +231,7 @@ t3_exponential_moving_average.numeric <- function(
 		as.double(x),
 		as.integer(timePeriod),
 		as.double(volumeFactor),
-		as.integer(lead),
+		as.integer(get_lead(x)),
 		as.logical(na.bridge)
 	)
 
@@ -244,9 +246,9 @@ t3_exponential_moving_average.numeric <- function(
 #' @usage NULL
 T3_lookback <- t3ExponentialMovingAverage_lookback <- t3_exponential_moving_average_lookback <- function(
 	x,
+	cols,
 	timePeriod = 5,
 	volumeFactor = 0.7,
-	cols,
 	na.bridge = FALSE,
 	...
 ) {
@@ -255,141 +257,4 @@ T3_lookback <- t3ExponentialMovingAverage_lookback <- t3_exponential_moving_aver
 		as.integer(timePeriod),
 		as.double(volumeFactor)
 	)
-}
-
-#' @usage NULL
-#' @aliases t3_exponential_moving_average
-#'
-#' @export
-t3_exponential_moving_average.plotly <- function(
-	x,
-	timePeriod = 5,
-	volumeFactor = 0.7,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check that input value
-	## 'x' is <plotly>-object
-	assert_plotly_object(x)
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {plotly}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- t3_exponential_moving_average(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		timePeriod = timePeriod,
-		volumeFactor = volumeFactor,
-		na.bridge = TRUE
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {plotly}-object
-	state <- .chart_state()
-	plotly_object <- build_plotly(
-		init = state[["main"]],
-		traces = list(
-			list(
-				y = ~ constructed_indicator[["T3"]][
-					-(1:attr(constructed_indicator, "lookback", TRUE))
-				],
-				legendgroup = "MovingAverage",
-				legendgrouptitle = list(
-					text = "Moving Averages"
-				)
-			)
-		),
-		name = label("T3", timePeriod, volumeFactor),
-		decorators = list(),
-		data = constructed_indicator
-	)
-	state[["main"]] <- plotly_object
-
-	plotly_object
-}
-
-#' @usage NULL
-#' @aliases t3_exponential_moving_average
-#'
-#' @export
-t3_exponential_moving_average.ggplot <- function(
-	x,
-	timePeriod = 5,
-	volumeFactor = 0.7,
-	cols,
-	na.bridge = FALSE,
-	...
-) {
-	## check ggplot2 availability
-	assert_ggplot2()
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {ggplot}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- t3_exponential_moving_average(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		timePeriod = timePeriod,
-		volumeFactor = volumeFactor,
-		na.bridge = TRUE
-	)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {ggplot2}-object
-	state <- .chart_state()
-	ggplot_object <- build_ggplot(
-		init = state[["main"]],
-		layers = list(
-			list(
-				y = "T3"
-			)
-		),
-		name = label("T3", timePeriod, volumeFactor),
-		decorators = list(),
-		data = constructed_indicator
-	)
-	state[["main"]] <- ggplot_object
-
-	ggplot_object
 }

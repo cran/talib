@@ -69,6 +69,8 @@
  *  082326 MF,CC Fix #244. Detect an empty window by counting bars, not by
  *               testing the money-flow sum against a literal 1.0; classify
  *               branchlessly; clamp the emitted ratio into [0,100].
+ *  092526 MF,CC #442. Allocate the money-flow ring only when there is output.
+ *  102326 MF,CC #554 rare reset.
  */
 
 TA_LIB_API int TA_MFI_Lookback( int optInTimePeriod )
@@ -78,6 +80,15 @@ TA_LIB_API int TA_MFI_Lookback( int optInTimePeriod )
    else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
       return -1;
    return optInTimePeriod;
+}
+
+TA_LIB_API int TA_MFI_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_MFI_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_MFI( int    startIdx,
@@ -113,9 +124,9 @@ TA_LIB_API TA_RetCode TA_MFI( int    startIdx,
    int mflow_Idx;
    int maxIdx_mflow;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -136,6 +147,19 @@ TA_LIB_API TA_RetCode TA_MFI( int    startIdx,
       return TA_BAD_PARAM;
 
    /* Id, Type, Static Size */
+   *outBegIdx= 0;
+   *outNBElement= 0;
+   /* Adjust startIdx to account for the lookback period. */
+   lookbackTotal = optInTimePeriod;
+   if( startIdx < lookbackTotal )
+   {
+      startIdx = lookbackTotal;
+   }
+   /* Make sure there is still something to evaluate. */
+   if( startIdx > endIdx )
+   {
+      return TA_SUCCESS;
+   }
    if( optInTimePeriod < 1 ) return TA_INTERNAL_ERROR(351);
    if( (int)optInTimePeriod > (int)(sizeof(local_mflow_positive)/sizeof(double)) )
    {
@@ -158,21 +182,6 @@ TA_LIB_API TA_RetCode TA_MFI( int    startIdx,
    }
    maxIdx_mflow = (optInTimePeriod-1);
    mflow_Idx = 0;
-   *outBegIdx= 0;
-   *outNBElement= 0;
-   /* Adjust startIdx to account for the lookback period. */
-   lookbackTotal = optInTimePeriod;
-   if( startIdx < lookbackTotal )
-   {
-      startIdx = lookbackTotal;
-   }
-   /* Make sure there is still something to evaluate. */
-   if( startIdx > endIdx )
-   {
-      if( mflow_positive != &local_mflow_positive[0] ) { TA_Free( mflow_positive ); mflow_positive = &local_mflow_positive[0]; }
-      if( mflow_negative != &local_mflow_negative[0] ) { TA_Free( mflow_negative ); mflow_negative = &local_mflow_negative[0]; }
-      return TA_SUCCESS;
-   }
    outIdx = 0;
    /* Index into the output. */
    /* Accumulate the positive and negative money flow
@@ -206,18 +215,10 @@ TA_LIB_API TA_RetCode TA_MFI( int    startIdx,
        * every other bar and dominated the cost of the function.  Adding the
        * unused side's 0.0 to a sum is an exact no-op, so this reproduces the
        * branching form bit for bit.
-       *
-       * The three quantities are named rather than folded back into
-       * tempValue1/2 deliberately, at a known cost: every local in a step body
-       * becomes a field of the stream handle, so each name is another store
-       * per bar (~10% of MFI's streaming Update, +32 handle bytes).  That is
-       * the generator's to fix -- issue #252, which counts 436 such fields
-       * across 125 streaming functions -- not something to obfuscate an
-       * indicator body over.
        */
       moneyFlow = TA_IS_ZERO_SCALED(tempValue2, tempValue3) ? 0.0 : tempValue1;
-      posFlow = (tempValue2 < 0.0) ? 0.0 : moneyFlow;
-      negFlow = (tempValue2 < 0.0) ? moneyFlow : 0.0;
+      posFlow = TA_ZERO_IF_LT(tempValue2, 0.0, moneyFlow);
+      negFlow = TA_KEEP_IF_LT(tempValue2, 0.0, moneyFlow);
       mflow_positive[mflow_Idx] = posFlow;
       mflow_negative[mflow_Idx] = negFlow;
       posSumMF += posFlow;
@@ -228,7 +229,7 @@ TA_LIB_API TA_RetCode TA_MFI( int    startIdx,
        * be exactly zero and the residue can be dropped.
        */
       nullRun = (moneyFlow == 0.0) ? nullRun + 1 : 0;
-      if( nullRun >= optInTimePeriod )
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
       {
          nullRun = optInTimePeriod;
          posSumMF = 0.0;
@@ -279,14 +280,14 @@ TA_LIB_API TA_RetCode TA_MFI( int    startIdx,
       prevValue = tempValue1;
       tempValue1 *= inVolume[today++];
       moneyFlow = TA_IS_ZERO_SCALED(tempValue2, tempValue3) ? 0.0 : tempValue1;
-      posFlow = (tempValue2 < 0.0) ? 0.0 : moneyFlow;
-      negFlow = (tempValue2 < 0.0) ? moneyFlow : 0.0;
+      posFlow = TA_ZERO_IF_LT(tempValue2, 0.0, moneyFlow);
+      negFlow = TA_KEEP_IF_LT(tempValue2, 0.0, moneyFlow);
       mflow_positive[mflow_Idx] = posFlow;
       mflow_negative[mflow_Idx] = negFlow;
       posSumMF += posFlow;
       negSumMF += negFlow;
       nullRun = (moneyFlow == 0.0) ? nullRun + 1 : 0;
-      if( nullRun >= optInTimePeriod )
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
       {
          nullRun = optInTimePeriod;
          posSumMF = 0.0;
@@ -344,9 +345,9 @@ TA_RetCode TA_S_MFI( int    startIdx,
    int mflow_Idx;
    int maxIdx_mflow;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -366,6 +367,17 @@ TA_RetCode TA_S_MFI( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
+   *outBegIdx= 0;
+   *outNBElement= 0;
+   lookbackTotal = optInTimePeriod;
+   if( startIdx < lookbackTotal )
+   {
+      startIdx = lookbackTotal;
+   }
+   if( startIdx > endIdx )
+   {
+      return TA_SUCCESS;
+   }
    if( optInTimePeriod < 1 ) return TA_INTERNAL_ERROR(351);
    if( (int)optInTimePeriod > (int)(sizeof(local_mflow_positive)/sizeof(double)) )
    {
@@ -388,19 +400,6 @@ TA_RetCode TA_S_MFI( int    startIdx,
    }
    maxIdx_mflow = (optInTimePeriod-1);
    mflow_Idx = 0;
-   *outBegIdx= 0;
-   *outNBElement= 0;
-   lookbackTotal = optInTimePeriod;
-   if( startIdx < lookbackTotal )
-   {
-      startIdx = lookbackTotal;
-   }
-   if( startIdx > endIdx )
-   {
-      if( mflow_positive != &local_mflow_positive[0] ) { TA_Free( mflow_positive ); mflow_positive = &local_mflow_positive[0]; }
-      if( mflow_negative != &local_mflow_negative[0] ) { TA_Free( mflow_negative ); mflow_negative = &local_mflow_negative[0]; }
-      return TA_SUCCESS;
-   }
    outIdx = 0;
    today = startIdx - lookbackTotal;
    prevValue = ((double)inHigh[today] + (double)inLow[today] + (double)inClose[today]) / 3.0;
@@ -416,14 +415,14 @@ TA_RetCode TA_S_MFI( int    startIdx,
       prevValue = tempValue1;
       tempValue1 *= (double)inVolume[today++];
       moneyFlow = TA_IS_ZERO_SCALED(tempValue2, tempValue3) ? 0.0 : tempValue1;
-      posFlow = (tempValue2 < 0.0) ? 0.0 : moneyFlow;
-      negFlow = (tempValue2 < 0.0) ? moneyFlow : 0.0;
+      posFlow = TA_ZERO_IF_LT(tempValue2, 0.0, moneyFlow);
+      negFlow = TA_KEEP_IF_LT(tempValue2, 0.0, moneyFlow);
       mflow_positive[mflow_Idx] = posFlow;
       mflow_negative[mflow_Idx] = negFlow;
       posSumMF += posFlow;
       negSumMF += negFlow;
       nullRun = (moneyFlow == 0.0) ? nullRun + 1 : 0;
-      if( nullRun >= optInTimePeriod )
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
       {
          nullRun = optInTimePeriod;
          posSumMF = 0.0;
@@ -451,14 +450,14 @@ TA_RetCode TA_S_MFI( int    startIdx,
       prevValue = tempValue1;
       tempValue1 *= (double)inVolume[today++];
       moneyFlow = TA_IS_ZERO_SCALED(tempValue2, tempValue3) ? 0.0 : tempValue1;
-      posFlow = (tempValue2 < 0.0) ? 0.0 : moneyFlow;
-      negFlow = (tempValue2 < 0.0) ? moneyFlow : 0.0;
+      posFlow = TA_ZERO_IF_LT(tempValue2, 0.0, moneyFlow);
+      negFlow = TA_KEEP_IF_LT(tempValue2, 0.0, moneyFlow);
       mflow_positive[mflow_Idx] = posFlow;
       mflow_negative[mflow_Idx] = negFlow;
       posSumMF += posFlow;
       negSumMF += negFlow;
       nullRun = (moneyFlow == 0.0) ? nullRun + 1 : 0;
-      if( nullRun >= optInTimePeriod )
+      if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
       {
          nullRun = optInTimePeriod;
          posSumMF = 0.0;
@@ -486,10 +485,11 @@ TA_RetCode TA_S_MFI( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_MFI_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_MFI_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_MFI_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double posSumMF;
    double negSumMF;
@@ -499,9 +499,7 @@ struct TA_MFI_Stream {
    int maxIdx_mflow;
    int cbSize_mflow;
    double *cb_mflow_positive;
-   double *cbMirror_mflow_positive;
    double *cb_mflow_negative;
-   double *cbMirror_mflow_negative;
 };
 
 /* Private function, not in public API. */
@@ -509,9 +507,7 @@ static void TA_MFI_ReleaseImpl( struct TA_MFI_Stream *sp )
 {
    if( !sp ) return;
    if( sp->cb_mflow_positive ) TA_Free( sp->cb_mflow_positive );
-   if( sp->cbMirror_mflow_positive ) TA_Free( sp->cbMirror_mflow_positive );
    if( sp->cb_mflow_negative ) TA_Free( sp->cb_mflow_negative );
-   if( sp->cbMirror_mflow_negative ) TA_Free( sp->cbMirror_mflow_negative );
    TA_Free( sp );
 }
 
@@ -525,9 +521,11 @@ static void TA_MFI_StepImpl( struct TA_MFI_Stream *sp, double inHigh, double inL
    double posFlow;
    double negFlow;
    double posClamped;
-   double posSumMF = sp->posSumMF;
-   double negSumMF = sp->negSumMF;
+   double posSumMF;
+   double negSumMF;
 
+   posSumMF = sp->posSumMF;
+   negSumMF = sp->negSumMF;
    posSumMF -= sp->cb_mflow_positive[sp->mflow_Idx];
    negSumMF -= sp->cb_mflow_negative[sp->mflow_Idx];
    tempValue1 = (inHigh + inLow + inClose) / 3.0;
@@ -539,14 +537,14 @@ static void TA_MFI_StepImpl( struct TA_MFI_Stream *sp, double inHigh, double inL
    sp->prevValue = tempValue1;
    tempValue1 *= inVolume;
    moneyFlow = TA_IS_ZERO_SCALED(tempValue2, tempValue3) ? 0.0 : tempValue1;
-   posFlow = (tempValue2 < 0.0) ? 0.0 : moneyFlow;
-   negFlow = (tempValue2 < 0.0) ? moneyFlow : 0.0;
+   posFlow = TA_ZERO_IF_LT(tempValue2, 0.0, moneyFlow);
+   negFlow = TA_KEEP_IF_LT(tempValue2, 0.0, moneyFlow);
    sp->cb_mflow_positive[sp->mflow_Idx] = posFlow;
    sp->cb_mflow_negative[sp->mflow_Idx] = negFlow;
    posSumMF += posFlow;
    negSumMF += negFlow;
    sp->nullRun = (moneyFlow == 0.0) ? sp->nullRun + 1 : 0;
-   if( sp->nullRun >= sp->optInTimePeriod )
+   if( TA_UNLIKELY(sp->nullRun >= sp->optInTimePeriod) )
    {
       sp->nullRun = sp->optInTimePeriod;
       posSumMF = 0.0;
@@ -566,11 +564,12 @@ static void TA_MFI_StepImpl( struct TA_MFI_Stream *sp, double inHigh, double inL
    {
       sp->mflow_Idx = 0;
    }
+   sp->cur_outReal = *outReal;
    sp->posSumMF = posSumMF;
    sp->negSumMF = negSumMF;
 }
 
-static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_MFI_OpenBody( struct TA_MFI_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_MFI_Stream *sp;
    double local_mflow_positive[50];
@@ -580,29 +579,8 @@ static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double i
    int mflow_Idx;
    int maxIdx_mflow;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 14;
-   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       double posSumMF = 0.0;
@@ -621,6 +599,19 @@ static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double i
       int today;
       int nullRun = 0;
       /* Id, Type, Static Size */
+      *outBegIdx= 0;
+      *outNBElement= 0;
+      /* Adjust startIdx to account for the lookback period. */
+      lookbackTotal = optInTimePeriod;
+      if( startIdx < lookbackTotal )
+      {
+         startIdx = lookbackTotal;
+      }
+      /* Make sure there is still something to evaluate. */
+      if( startIdx > endIdx )
+      {
+         return TA_INSUFFICIENT_HISTORY;
+      }
       if( optInTimePeriod < 1 ) return TA_INTERNAL_ERROR(351);
       if( (int)optInTimePeriod > (int)(sizeof(local_mflow_positive)/sizeof(double)) )
       {
@@ -643,21 +634,6 @@ static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double i
       }
       maxIdx_mflow = (optInTimePeriod-1);
       mflow_Idx = 0;
-      *outBegIdx= 0;
-      *outNBElement= 0;
-      /* Adjust startIdx to account for the lookback period. */
-      lookbackTotal = optInTimePeriod;
-      if( startIdx < lookbackTotal )
-      {
-         startIdx = lookbackTotal;
-      }
-      /* Make sure there is still something to evaluate. */
-      if( startIdx > endIdx )
-      {
-         if( mflow_positive != &local_mflow_positive[0] ) { TA_Free( mflow_positive ); mflow_positive = &local_mflow_positive[0]; }
-         if( mflow_negative != &local_mflow_negative[0] ) { TA_Free( mflow_negative ); mflow_negative = &local_mflow_negative[0]; }
-         return TA_INSUFFICIENT_HISTORY;
-      }
       outIdx = 0;
       /* Index into the output. */
       /* Accumulate the positive and negative money flow
@@ -691,18 +667,10 @@ static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double i
           * every other bar and dominated the cost of the function.  Adding the
           * unused side's 0.0 to a sum is an exact no-op, so this reproduces the
           * branching form bit for bit.
-          *
-          * The three quantities are named rather than folded back into
-          * tempValue1/2 deliberately, at a known cost: every local in a step body
-          * becomes a field of the stream handle, so each name is another store
-          * per bar (~10% of MFI's streaming Update, +32 handle bytes).  That is
-          * the generator's to fix -- issue #252, which counts 436 such fields
-          * across 125 streaming functions -- not something to obfuscate an
-          * indicator body over.
           */
          moneyFlow = TA_IS_ZERO_SCALED(tempValue2, tempValue3) ? 0.0 : tempValue1;
-         posFlow = (tempValue2 < 0.0) ? 0.0 : moneyFlow;
-         negFlow = (tempValue2 < 0.0) ? moneyFlow : 0.0;
+         posFlow = TA_ZERO_IF_LT(tempValue2, 0.0, moneyFlow);
+         negFlow = TA_KEEP_IF_LT(tempValue2, 0.0, moneyFlow);
          mflow_positive[mflow_Idx] = posFlow;
          mflow_negative[mflow_Idx] = negFlow;
          posSumMF += posFlow;
@@ -713,7 +681,7 @@ static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double i
           * be exactly zero and the residue can be dropped.
           */
          nullRun = (moneyFlow == 0.0) ? nullRun + 1 : 0;
-         if( nullRun >= optInTimePeriod )
+         if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
          {
             nullRun = optInTimePeriod;
             posSumMF = 0.0;
@@ -764,14 +732,14 @@ static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double i
          prevValue = tempValue1;
          tempValue1 *= inVolume[today++];
          moneyFlow = TA_IS_ZERO_SCALED(tempValue2, tempValue3) ? 0.0 : tempValue1;
-         posFlow = (tempValue2 < 0.0) ? 0.0 : moneyFlow;
-         negFlow = (tempValue2 < 0.0) ? moneyFlow : 0.0;
+         posFlow = TA_ZERO_IF_LT(tempValue2, 0.0, moneyFlow);
+         negFlow = TA_KEEP_IF_LT(tempValue2, 0.0, moneyFlow);
          mflow_positive[mflow_Idx] = posFlow;
          mflow_negative[mflow_Idx] = negFlow;
          posSumMF += posFlow;
          negSumMF += negFlow;
          nullRun = (moneyFlow == 0.0) ? nullRun + 1 : 0;
-         if( nullRun >= optInTimePeriod )
+         if( TA_UNLIKELY(nullRun >= optInTimePeriod) )
          {
             nullRun = optInTimePeriod;
             posSumMF = 0.0;
@@ -794,7 +762,7 @@ static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double i
 
       /* Capture the live batch state into the handle. */
       sp = (struct TA_MFI_Stream *)TA_Malloc( sizeof(*sp) );
-      if( !sp ) { if( mflow_positive != &local_mflow_positive[0] ) TA_Free( mflow_positive ); if( mflow_negative != &local_mflow_negative[0] ) TA_Free( mflow_negative ); return TA_ALLOC_ERR; }
+      if( !sp ) { if( mflow_positive != &local_mflow_positive[0] ) { TA_Free( mflow_positive ); } if( mflow_negative != &local_mflow_negative[0] ) { TA_Free( mflow_negative ); } return TA_ALLOC_ERR; }
       memset( sp, 0, sizeof(*sp) );
       sp->optInTimePeriod = optInTimePeriod;
       sp->posSumMF = posSumMF;
@@ -804,23 +772,56 @@ static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double i
       sp->mflow_Idx = mflow_Idx;
       sp->maxIdx_mflow = maxIdx_mflow;
       sp->cbSize_mflow = maxIdx_mflow + 1;
-      if( sp->cbSize_mflow < 1 || sp->cbSize_mflow > historyLen + 1 ) { if( mflow_positive != &local_mflow_positive[0] ) TA_Free( mflow_positive ); if( mflow_negative != &local_mflow_negative[0] ) TA_Free( mflow_negative ); TA_MFI_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(352); }
+      if( sp->cbSize_mflow < 1 || sp->cbSize_mflow > historyLen + 1 ) { if( mflow_positive != &local_mflow_positive[0] ) { TA_Free( mflow_positive ); } if( mflow_negative != &local_mflow_negative[0] ) { TA_Free( mflow_negative ); } TA_MFI_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(352); }
       sp->cb_mflow_positive = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_mflow );
-      if( !sp->cb_mflow_positive ) { if( mflow_positive != &local_mflow_positive[0] ) TA_Free( mflow_positive ); if( mflow_negative != &local_mflow_negative[0] ) TA_Free( mflow_negative ); TA_MFI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->cbMirror_mflow_positive = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_mflow );
-      if( !sp->cbMirror_mflow_positive ) { if( mflow_positive != &local_mflow_positive[0] ) TA_Free( mflow_positive ); if( mflow_negative != &local_mflow_negative[0] ) TA_Free( mflow_negative ); TA_MFI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+      if( !sp->cb_mflow_positive ) { if( mflow_positive != &local_mflow_positive[0] ) { TA_Free( mflow_positive ); } if( mflow_negative != &local_mflow_negative[0] ) { TA_Free( mflow_negative ); } TA_MFI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->cb_mflow_positive, mflow_positive, sizeof(double) * (size_t)sp->cbSize_mflow );
       sp->cb_mflow_negative = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_mflow );
-      if( !sp->cb_mflow_negative ) { if( mflow_positive != &local_mflow_positive[0] ) TA_Free( mflow_positive ); if( mflow_negative != &local_mflow_negative[0] ) TA_Free( mflow_negative ); TA_MFI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->cbMirror_mflow_negative = (double *)TA_Malloc( sizeof(double) * (size_t)sp->cbSize_mflow );
-      if( !sp->cbMirror_mflow_negative ) { if( mflow_positive != &local_mflow_positive[0] ) TA_Free( mflow_positive ); if( mflow_negative != &local_mflow_negative[0] ) TA_Free( mflow_negative ); TA_MFI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
+      if( !sp->cb_mflow_negative ) { if( mflow_positive != &local_mflow_positive[0] ) { TA_Free( mflow_positive ); } if( mflow_negative != &local_mflow_negative[0] ) { TA_Free( mflow_negative ); } TA_MFI_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       memcpy( sp->cb_mflow_negative, mflow_negative, sizeof(double) * (size_t)sp->cbSize_mflow );
-      if( mflow_positive != &local_mflow_positive[0] ) TA_Free( mflow_positive ); if( mflow_negative != &local_mflow_negative[0] ) TA_Free( mflow_negative ); 
+      if( mflow_positive != &local_mflow_positive[0] ) { TA_Free( mflow_positive ); } if( mflow_negative != &local_mflow_negative[0] ) { TA_Free( mflow_negative ); } 
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_MFI_OpenFillFrame( struct TA_MFI_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_MFI_OpenBody( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_MFI_OpenSinkFrame( struct TA_MFI_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_MFI_OpenBody( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_MFI_OpenImpl( struct TA_MFI_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 14;
+   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_MFI_OpenFillFrame( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_MFI_OpenSinkFrame( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -842,8 +843,7 @@ TA_LIB_API TA_RetCode TA_MFI_Open( TA_MFI_Stream **stream, const double inHigh[]
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
    return TA_MFI_OpenInternal( stream, inHigh, inLow, inClose, inVolume, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -852,8 +852,7 @@ TA_LIB_API TA_RetCode TA_MFI_OpenAndFill( TA_MFI_Stream **stream, const double i
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !inVolume || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inClose || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
    return TA_MFI_OpenAndFillInternal( stream, inHigh, inLow, inClose, inVolume, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -867,40 +866,71 @@ TA_RetCode TA_MFI_OpenAndFillInternal( struct TA_MFI_Stream **stream, const doub
 
 TA_LIB_API TA_RetCode TA_MFI_Update( TA_MFI_Stream *stream, double inHigh, double inLow, double inClose, double inVolume, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
    TA_MFI_StepImpl( stream, inHigh, inLow, inClose, inVolume, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_MFI_Peek( const TA_MFI_Stream *stream, double inHigh, double inLow, double inClose, double inVolume, double *outReal )
 {
-   struct TA_MFI_Stream scratch;
+   const struct TA_MFI_Stream *sp = stream;
+   double tempValue1;
+   double tempValue2;
+   double tempValue3;
+   double moneyFlow;
+   double posFlow;
+   double negFlow;
+   double posClamped;
+   double negSumMF;
+   int nullRun;
+   double posSumMF;
+   double prevValue;
+   double *cb_mflow_negative;
+   double *cb_mflow_positive;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.cb_mflow_positive = stream->cbMirror_mflow_positive;
-   memcpy( scratch.cb_mflow_positive, stream->cb_mflow_positive, sizeof(double) * (size_t)stream->cbSize_mflow );
-   scratch.cb_mflow_negative = stream->cbMirror_mflow_negative;
-   memcpy( scratch.cb_mflow_negative, stream->cb_mflow_negative, sizeof(double) * (size_t)stream->cbSize_mflow );
-   TA_MFI_StepImpl( &scratch, inHigh, inLow, inClose, inVolume, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_MFI_UpdateAndFill( TA_MFI_Stream *stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inClose || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   negSumMF = sp->negSumMF;
+   nullRun = sp->nullRun;
+   posSumMF = sp->posSumMF;
+   prevValue = sp->prevValue;
+   cb_mflow_negative = sp->cb_mflow_negative;
+   cb_mflow_positive = sp->cb_mflow_positive;
+   posSumMF -= cb_mflow_positive[sp->mflow_Idx];
+   negSumMF -= cb_mflow_negative[sp->mflow_Idx];
+   tempValue1 = (inHigh + inLow + inClose) / 3.0;
+   tempValue2 = tempValue1 - prevValue;
+   /* Dead-zone scaled to the two typical prices being compared (issue #107).
+    * Captured before prevValue/tempValue1 are repurposed below.
+    */
+   tempValue3 = fabs(tempValue1) + fabs(prevValue);
+   prevValue = tempValue1;
+   tempValue1 *= inVolume;
+   moneyFlow = TA_IS_ZERO_SCALED(tempValue2, tempValue3) ? 0.0 : tempValue1;
+   posFlow = TA_ZERO_IF_LT(tempValue2, 0.0, moneyFlow);
+   negFlow = TA_KEEP_IF_LT(tempValue2, 0.0, moneyFlow);
+   posSumMF += posFlow;
+   negSumMF += negFlow;
+   nullRun = (moneyFlow == 0.0) ? nullRun + 1 : 0;
+   if( nullRun >= sp->optInTimePeriod )
    {
-      if( !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inClose[i] ) || !TA_IS_FINITE( inVolume[i] ) ) return TA_BAD_PARAM;
-      TA_MFI_StepImpl( stream, inHigh[i], inLow[i], inClose[i], inVolume[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      nullRun = sp->optInTimePeriod;
+      posSumMF = 0.0;
+      negSumMF = 0.0;
+   }
+   tempValue1 = posSumMF + negSumMF;
+   posClamped = (posSumMF < 0.0) ? 0.0 : ((posSumMF > tempValue1) ? tempValue1 : posSumMF);
+   if( tempValue1 <= 0.0 )
+   {
+      *outReal= 0.0;
+   } else 
+   {
+      *outReal= 100.0 * (posClamped / tempValue1);
    }
    return TA_SUCCESS;
 }
@@ -908,6 +938,56 @@ TA_LIB_API TA_RetCode TA_MFI_UpdateAndFill( TA_MFI_Stream *stream, const double 
 TA_LIB_API TA_RetCode TA_MFI_Close( TA_MFI_Stream *stream )
 {
    TA_MFI_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MFI_Value( const TA_MFI_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MFI_OutRange( const TA_MFI_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MFI_Advance( TA_MFI_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MFI_Clone( const TA_MFI_Stream *stream, TA_MFI_Stream **clone )
+{
+   struct TA_MFI_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_MFI_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->cb_mflow_positive = NULL;
+   sp->cb_mflow_negative = NULL;
+   if( stream->cb_mflow_positive )
+   { size_t copyN = (size_t)(sp->cbSize_mflow);
+     sp->cb_mflow_positive = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->cb_mflow_positive ) { TA_MFI_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->cb_mflow_positive, stream->cb_mflow_positive, sizeof(double) * copyN ); }
+   if( stream->cb_mflow_negative )
+   { size_t copyN = (size_t)(sp->cbSize_mflow);
+     sp->cb_mflow_negative = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->cb_mflow_negative ) { TA_MFI_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->cb_mflow_negative, stream->cb_mflow_negative, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

@@ -2,67 +2,58 @@
 #define BENCH_CORPUS_H
 
 /* bench_corpus.h — the benchmark input corpus: the synthetic price series the
- * ta_bench binaries measure on.
- *
- * One shared header so ta_bench, ta_bench_direct and the two generated benches
- * (ta_bench_cg, ta_bench_stream) measure the SAME series; before this each
- * carried its own copy of the same seed-42 walk.
+ * ta_bench binaries measure on. One shared header, so ta_bench,
+ * ta_bench_direct and the two generated benches measure the SAME series.
  *
  * Every series is a pure function of its BenchCorpusCfg and n — no time(), no
- * rand(), no locale, no platform state — so the same selection reproduces byte
- * for byte on re-run (`--verify-corpus` checks exactly that). Unlike
- * fuzz_data.h these arrays are never hashed or compared against an oracle, only
- * timed, so no cross-toolchain bit-identity is required and the
- * -ffp-contract=off constraint of fuzz_data.h (#150) does not apply here.
+ * rand(), no locale, no platform state — so a selection reproduces byte for byte
+ * (`--verify-corpus` checks exactly that). These arrays are only ever timed,
+ * never hashed or compared against an oracle, so no cross-toolchain bit
+ * identity is required and fuzz_data.h's -ffp-contract=off constraint does not
+ * apply.
  *
- * There is a WEAKER property one caller does depend on, though. ta_bench_direct
- * prints a ratio between its own in-process run (CMake, -O3, no LTO) and a
- * ta_bench_cg subprocess (gcc -O3 -flto, single TU) — two independently
- * compiled copies of this header. That ratio is only meaningful if both halves
- * generate the SAME workload, so keep the generators here free of anything a
- * build flag can reorder: no reassociable reductions, no fast-math-sensitive
- * idioms. The current shapes satisfy this; the walk family is immune outright
- * (its scale factors are exact powers of two), and the rest are strict
- * sequential recurrences.
+ * There is a WEAKER property one caller depends on. ta_bench_direct prints a
+ * ratio between its own in-process run (CMake, -O3, no LTO) and a ta_bench_cg
+ * subprocess (gcc -O3 -flto, single TU) — two independently compiled copies of
+ * this header — and that ratio is only meaningful if both halves generate the
+ * same workload. So keep the generators free of anything a build flag can
+ * reorder: no reassociable reductions, no fast-math-sensitive idioms. The walk
+ * family is immune outright (its scale factors are exact powers of two) and the
+ * rest are strict sequential recurrences.
  *
- * WHY MORE THAN ONE SHAPE — the rolling min/max shared by MIN, MAX, MINMAX,
+ * WHY MORE THAN ONE SHAPE. The rolling min/max shared by MIN, MAX, MINMAX,
  * MIDPOINT, MIDPRICE, WILLR, STOCH and STOCHF caches the window extremum with
- * its index and rescans the whole window whenever that extremum falls out of
- * it, so its cost is input-dependent. What a corpus has to vary is how often
- * that rescan fires, i.e. how often the window extremum is its OLDEST bar:
+ * its index and rescans the whole window whenever that extremum falls out, so
+ * its cost is input-dependent. What a corpus must vary is how often that rescan
+ * fires — how often the window extremum is its OLDEST bar. On a driftless walk
+ * the rate decays as ~1/sqrt(period); on a trending leg it is set by the per-bar
+ * drift/noise ratio and is nearly independent of the period. The two classes
+ * therefore separate further the longer the window (1.1x the rescan rate at
+ * period 14, 3x at 200), and a lone zero-drift walk cannot see it. The trend
+ * case is majority-quiet, not pathological: within an uptrend the low stays
+ * pinned near the oldest bar while the high refreshes almost every bar, so the
+ * dual-extremum functions degrade on either trend direction and the
+ * single-extremum ones on one direction each. Real markets alternate trending
+ * and range-bound legs, which is what `trend-chop-*` covers.
  *
- *   - on a driftless walk the rate decays as ~1/sqrt(period), because the
- *     extremum of a long driftless window is seldom at its start: measured
- *     33%/23%/9% of bars (either extremum) at period 14/30/200;
- *   - on a trending leg the rate is set by the per-bar drift/noise ratio and is
- *     nearly independent of the period: 36%/30%/27% for trend-chop-1p at the
- *     default --trend-strength (~43% of the bars inside a trend leg itself).
- *
- * So the two classes separate further the longer the window — 1.1x the rescan
- * rate at period 14, 3x at period 200 — and a lone zero-drift walk cannot see
- * it. Note the trend case is a MAJORITY-quiet one, not a pathological one: it
- * is the minority of bars that rescan, just far more of them than on the walk.
- * Within an uptrend it is the low that is pinned near the oldest bar while the
- * high refreshes almost every bar, so the dual-extremum functions degrade on
- * either trend direction and the single-extremum ones on one direction each.
- * Real markets alternate trending and range-bound legs, which is why
- * `trend-chop-*` is the input class this corpus was missing (issue #147).
- *
- * THE TAIL SHAPES ARE NOT PEERS — `constant` is the worst case in the family,
- * at 2*(period-1) inner comparisons per bar, exactly TWICE `mono-up`/`mono-down`
- * (period-1). The reason is a tie-break, not the trend mechanism above: the
- * rescan loop compares with strict `>` / `<`, so on equal values it leaves
+ * THE TAIL SHAPES ARE NOT PEERS. `constant` is the family's worst case at
+ * 2*(period-1) inner comparisons per bar, exactly TWICE `mono-up`/`mono-down`.
+ * The reason is a tie-break, not the trend mechanism above: the rescan loop
+ * compares with strict `>` / `<`, so on equal values it leaves
  * highestIdx/lowestIdx parked on trailingIdx, the `< trailingIdx` guard refires
- * on the very next bar, and the `>= highest` / `<= lowest` fast-path arms — the
- * ones that would otherwise move the cached index onto the newest bar and end
- * the rescans — never execute at all. Flat input does this to BOTH extrema
- * indefinitely; a monotone ramp pins only one of the two (in an up-ramp the high
- * is always the newest bar), which is precisely why it costs half as much.
+ * on the next bar, and the `>= highest` / `<= lowest` fast-path arms — which
+ * would otherwise move the cached index onto the newest bar and end the rescans
+ * — never execute. Flat input does that to BOTH extrema indefinitely; a monotone
+ * ramp pins only one, which is why it costs half as much.
  *
- * `randwalk` stays the default and reproduces the pre-existing seed-42 series
- * bit for bit, so numbers taken before this corpus existed remain comparable.
- * Shapes are opt-in via --shape=NAME: a benchmark run costs the same as before
- * unless you ask for another class.
+ * THE GAP SHAPES exist for code that compares a bar with the PREVIOUS close, as
+ * true range does. The walk opens every bar on that close and gbm and trend-chop
+ * open it away from it, so there a branch on the gap is never taken or taken on
+ * most bars. gap-daily sits near a market that closes between bars, gap-intraday
+ * near one that does not.
+ *
+ * `randwalk` is the default and its seed-42 series is pinned, so numbers taken
+ * across releases stay comparable. Other shapes are opt-in via --shape=NAME.
  */
 
 #include <math.h>
@@ -112,6 +103,9 @@ enum {
     BENCH_MONO_UP,          /* strictly increasing — degenerate tail case        */
     BENCH_MONO_DOWN,        /* strictly decreasing — degenerate tail case        */
     BENCH_CONSTANT,         /* flat O=H=L=C — plateau, pins BOTH extrema         */
+    BENCH_PEG,              /* excursions off a level, then long holds on it     */
+    BENCH_GAP_DAILY,        /* overnight gap, 15% of the bar's log variance      */
+    BENCH_GAP_INTRADAY,     /* near-continuous, 2% of the variance in the gap    */
     BENCH_NSHAPES
 };
 
@@ -121,7 +115,9 @@ enum {
     BENCH_GEN_GBM,          /* lognormal, param = annualized volatility          */
     BENCH_GEN_TRENDCHOP,    /* alternating regimes, param = regime/period ratio  */
     BENCH_GEN_RAMP,         /* linear, param = +1 up / -1 down                   */
-    BENCH_GEN_FLAT          /* constant                                          */
+    BENCH_GEN_FLAT,         /* constant                                          */
+    BENCH_GEN_PEG,          /* returns to 3.30 and holds; see the generator      */
+    BENCH_GEN_GAP           /* jump + Brownian bar, param = jump variance share  */
 };
 
 /* What a shape is FOR. The rolling-extremum rescan rate depends only on the
@@ -146,7 +142,9 @@ enum {
 enum {
     BENCH_GRP_CONTROL = 0,  /* rank-order preserving: same rescan rate as randwalk */
     BENCH_GRP_STRESS,       /* varies how often the window extremum is its oldest bar */
-    BENCH_GRP_TAIL          /* analytic degenerate cases, not the target class     */
+    BENCH_GRP_TAIL,         /* analytic degenerate cases, not the target class     */
+    BENCH_GRP_FLATRUN,      /* long exact holds after moves: pegs, halted names    */
+    BENCH_GRP_GAP           /* realistic open/previous-close gap rate              */
 };
 
 typedef struct {
@@ -190,7 +188,13 @@ static const BenchShape BENCH_SHAPES[BENCH_NSHAPES] = {
     { "mono-down",        BENCH_GEN_RAMP,     -1.00, BENCH_GRP_TAIL,
       "strictly decreasing ramp: pins the high only, period-1 per bar" },
     { "constant",         BENCH_GEN_FLAT,      0.00, BENCH_GRP_TAIL,
-      "flat O=H=L=C: WORST case, pins both, 2*(period-1) per bar" }
+      "flat O=H=L=C: WORST case, pins both, 2*(period-1) per bar" },
+    { "peg",              BENCH_GEN_PEG,       0.00, BENCH_GRP_FLATRUN,
+      "40 bars of cent steps off 3.30, then 360 bars back on it, repeated" },
+    { "gap-daily",        BENCH_GEN_GAP,       0.15, BENCH_GRP_GAP,
+      "a market that closes overnight: the gap carries 15% of the variance" },
+    { "gap-intraday",     BENCH_GEN_GAP,       0.02, BENCH_GRP_GAP,
+      "a market that does not close: the gap carries 2% of the variance" }
 };
 
 /* ---- PRNGs ---------------------------------------------------------------
@@ -294,12 +298,16 @@ static void bench_shape_list(void)
         "randwalk-lo/-hi are the same path rescaled; gbm is an independent driftless path.\n"
         "Useful for magnitude/conditioning questions, not for the rescan rate.",
         "Rescan-rate stressors -- vary how often the window extremum is its oldest bar.",
-        "Degenerate tail -- analytic worst cases, not the class this corpus exists for."
+        "Degenerate tail -- analytic worst cases, not the class this corpus exists for.",
+        "Flat runs -- a price that keeps returning to one level and holding it.",
+        "Open/previous-close gap -- for functions that compare a bar with the previous\n"
+        "close (true range). On every other shape that gap beats the bar's range\n"
+        "never or on most bars; these two sit between, as real bars do."
     };
     int g, i;
     printf("Benchmark input corpus (--shape=NAME, default %s):\n",
            BENCH_SHAPES[BENCH_RANDWALK].name);
-    for( g = BENCH_GRP_CONTROL; g <= BENCH_GRP_TAIL; g++ )
+    for( g = BENCH_GRP_CONTROL; g <= BENCH_GRP_GAP; g++ )
     {
         printf("\n%s\n", GROUP_HDR[g]);
         for( i = 0; i < BENCH_NSHAPES; i++ )
@@ -382,6 +390,31 @@ static void bench_corpus_gen(const BenchCorpusCfg *cfg, int n,
         return;
     }
 
+    if( sh->gen == BENCH_GEN_PEG )
+    {
+        /* 3.30 is a level whose window mean does not round back to it at any
+         * period ta_bench_icount runs (5, 10, 20, 30), which is what makes a
+         * mean-anchored rolling variance rebuild on every held bar (#434). */
+        long cents = 330, prev;
+        for( i = 0; i < n; i++ ) {
+            prev = cents;
+            if( i % 400 < 40 ) {
+                cents += (long)(bench_sm_next(&rng.s) % 5u) - 2;
+                if( cents < 100 ) cents = 100;
+            }
+            else
+                cents = 330;
+            o[i] = (double)prev / 100.0;
+            c[i] = (double)cents / 100.0;
+            h[i] = fmax(o[i], c[i]);
+            l[i] = fmin(o[i], c[i]);
+            v[i] = 1000000.0;
+            oi[i] = 0.0;
+            if( periods ) periods[i] = 14.0;
+        }
+        return;
+    }
+
     if( sh->gen == BENCH_GEN_RAMP )
     {
         /* 100..1000 (or the reverse) over the whole series, so the ramp is
@@ -399,6 +432,41 @@ static void bench_corpus_gen(const BenchCorpusCfg *cfg, int n,
             v[i] = 1000000.0;
             oi[i] = 0.0;
             if( periods ) periods[i] = 14.0;
+        }
+        return;
+    }
+
+    if( sh->gen == BENCH_GEN_GAP )
+    {
+        /* Log price: a jump from the previous close to the open, then a
+         * Brownian bar from open to close whose high and low are drawn from the
+         * exact law of a bridge's extremes. High and low are drawn
+         * independently, which the joint law is not. */
+        const double sigma = 0.01;
+        double sj = sqrt(param) * sigma;
+        double s2 = (1.0 - param) * sigma * sigma;
+        double sd = sqrt(s2);
+        double logc = log(100.0);
+        for( i = 0; i < n; i++ ) {
+            double logo = logc + sj * bench_rng_normal(&rng);
+            double d = sd * bench_rng_normal(&rng);
+            double u1 = 1.0 - bench_sm_unit(&rng.s);
+            double u2 = 1.0 - bench_sm_unit(&rng.s);
+            double up = 0.5 * (d + sqrt(d * d - 2.0 * s2 * log(u1)));
+            double dn = 0.5 * (d - sqrt(d * d - 2.0 * s2 * log(u2)));
+            logc = logo + d;
+            o[i] = exp(logo);
+            c[i] = exp(logc);
+            h[i] = fmax(exp(logo + up), fmax(o[i], c[i]));
+            l[i] = fmin(exp(logo + dn), fmin(o[i], c[i]));
+            v[i] = 1000000.0 + 500000.0 * (bench_sm_unit(&rng.s) - 0.5);
+            oi[i] = 0.0;
+            if( periods ) {
+                period += (int)(bench_sm_next(&rng.s) % 7) - 3;
+                if( period < 2 ) period = 2;
+                if( period > 30 ) period = 30;
+                periods[i] = (double)period;
+            }
         }
         return;
     }

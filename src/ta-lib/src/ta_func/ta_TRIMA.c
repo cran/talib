@@ -73,6 +73,15 @@ TA_LIB_API int TA_TRIMA_Lookback( int optInTimePeriod )
    return optInTimePeriod - 1;
 }
 
+TA_LIB_API int TA_TRIMA_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_TRIMA_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
+}
+
 TA_LIB_API TA_RetCode TA_TRIMA( int    startIdx,
                                 int    endIdx,
                                 const double inReal[],
@@ -93,9 +102,9 @@ TA_LIB_API TA_RetCode TA_TRIMA( int    startIdx,
    double factor;
    double tempReal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -391,9 +400,9 @@ TA_RetCode TA_S_TRIMA( int    startIdx,
    double factor;
    double tempReal;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -512,24 +521,25 @@ TA_RetCode TA_S_TRIMA( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_TRIMA_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_TRIMA_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_TRIMA_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double numerator;
    double numeratorSub;
    double numeratorAdd;
+   double pad_0;
    double factor;
+   double pad_1;
    double tempReal;
    int ringPos_middleIdx;
    int ringCap_middleIdx;
    double *ring_middleIdx_inReal;
-   double *ringMirror_middleIdx_inReal;
    int ringPos_trailingIdx;
    int ringCap_trailingIdx;
    double *ring_trailingIdx_inReal;
-   double *ringMirror_trailingIdx_inReal;
 };
 
 /* Private function, not in public API. */
@@ -537,9 +547,7 @@ static void TA_TRIMA_ReleaseImpl( struct TA_TRIMA_Stream *sp )
 {
    if( !sp ) return;
    if( sp->ring_middleIdx_inReal ) TA_Free( sp->ring_middleIdx_inReal );
-   if( sp->ringMirror_middleIdx_inReal ) TA_Free( sp->ringMirror_middleIdx_inReal );
    if( sp->ring_trailingIdx_inReal ) TA_Free( sp->ring_trailingIdx_inReal );
-   if( sp->ringMirror_trailingIdx_inReal ) TA_Free( sp->ringMirror_trailingIdx_inReal );
    TA_Free( sp );
 }
 
@@ -548,6 +556,9 @@ static void TA_TRIMA_StepImpl( struct TA_TRIMA_Stream *sp, double inReal, double
 {
    if( sp->optInTimePeriod % 2 == 1 )
    {
+      int ringPosL_middleIdx;
+      int ringPosL_trailingIdx;
+
       if( sp->ringCap_middleIdx == 0 )
       {
          sp->ring_middleIdx_inReal[0] = inReal;
@@ -571,29 +582,31 @@ static void TA_TRIMA_StepImpl( struct TA_TRIMA_Stream *sp, double inReal, double
       /* Step (4) */
       sp->tempReal = sp->ring_trailingIdx_inReal[sp->ringPos_trailingIdx];
       *outReal= sp->numerator * sp->factor;
-      sp->ring_middleIdx_inReal[sp->ringPos_middleIdx] = inReal;
-      sp->ringPos_middleIdx = sp->ringPos_middleIdx + 1;
-      if( sp->ringPos_middleIdx >= sp->ringCap_middleIdx )
+      sp->cur_outReal = *outReal;
+      ringPosL_middleIdx = sp->ringPos_middleIdx;
+      sp->ring_middleIdx_inReal[ringPosL_middleIdx] = inReal;
+      ringPosL_middleIdx = ringPosL_middleIdx + 1;
+      if( ringPosL_middleIdx >= sp->ringCap_middleIdx )
       {
-         sp->ringPos_middleIdx = 0;
+         ringPosL_middleIdx = 0;
       }
-      sp->ring_trailingIdx_inReal[sp->ringPos_trailingIdx] = inReal;
-      sp->ringPos_trailingIdx = sp->ringPos_trailingIdx + 1;
-      if( sp->ringPos_trailingIdx >= sp->ringCap_trailingIdx )
+      sp->ringPos_middleIdx = ringPosL_middleIdx;
+      ringPosL_trailingIdx = sp->ringPos_trailingIdx;
+      sp->ring_trailingIdx_inReal[ringPosL_trailingIdx] = inReal;
+      ringPosL_trailingIdx = ringPosL_trailingIdx + 1;
+      if( ringPosL_trailingIdx >= sp->ringCap_trailingIdx )
       {
-         sp->ringPos_trailingIdx = 0;
+         ringPosL_trailingIdx = 0;
       }
+      sp->ringPos_trailingIdx = ringPosL_trailingIdx;
    }
    else
    {
-      if( sp->ringCap_middleIdx == 0 )
-      {
-         sp->ring_middleIdx_inReal[0] = inReal;
-      }
-      if( sp->ringCap_trailingIdx == 0 )
-      {
-         sp->ring_trailingIdx_inReal[0] = inReal;
-      }
+      int ringPosL_middleIdx;
+      int ringPosL_trailingIdx;
+      int ringCapL_middleIdx;
+      int ringCapL_trailingIdx;
+
       /* Step (1) */
       sp->numerator -= sp->numeratorSub;
       sp->numeratorSub -= sp->tempReal;
@@ -609,48 +622,34 @@ static void TA_TRIMA_StepImpl( struct TA_TRIMA_Stream *sp, double inReal, double
       /* Step (4) */
       sp->tempReal = sp->ring_trailingIdx_inReal[sp->ringPos_trailingIdx];
       *outReal= sp->numerator * sp->factor;
-      sp->ring_middleIdx_inReal[sp->ringPos_middleIdx] = inReal;
-      sp->ringPos_middleIdx = sp->ringPos_middleIdx + 1;
-      if( sp->ringPos_middleIdx >= sp->ringCap_middleIdx )
+      sp->cur_outReal = *outReal;
+      ringCapL_middleIdx = sp->ringCap_middleIdx;
+      ringPosL_middleIdx = sp->ringPos_middleIdx;
+      sp->ring_middleIdx_inReal[ringPosL_middleIdx] = inReal;
+      ringPosL_middleIdx = ringPosL_middleIdx + 1;
+      if( ringPosL_middleIdx >= ringCapL_middleIdx )
       {
-         sp->ringPos_middleIdx = 0;
+         ringPosL_middleIdx = 0;
       }
-      sp->ring_trailingIdx_inReal[sp->ringPos_trailingIdx] = inReal;
-      sp->ringPos_trailingIdx = sp->ringPos_trailingIdx + 1;
-      if( sp->ringPos_trailingIdx >= sp->ringCap_trailingIdx )
+      sp->ringPos_middleIdx = ringPosL_middleIdx;
+      ringCapL_trailingIdx = sp->ringCap_trailingIdx;
+      ringPosL_trailingIdx = sp->ringPos_trailingIdx;
+      sp->ring_trailingIdx_inReal[ringPosL_trailingIdx] = inReal;
+      ringPosL_trailingIdx = ringPosL_trailingIdx + 1;
+      if( ringPosL_trailingIdx >= ringCapL_trailingIdx )
       {
-         sp->ringPos_trailingIdx = 0;
+         ringPosL_trailingIdx = 0;
       }
+      sp->ringPos_trailingIdx = ringPosL_trailingIdx;
    }
 }
 
-static TA_RetCode TA_TRIMA_OpenImpl( struct TA_TRIMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_TRIMA_OpenBody( struct TA_TRIMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_TRIMA_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    if( optInTimePeriod % 2 == 1 )
    {
@@ -874,8 +873,6 @@ static TA_RetCode TA_TRIMA_OpenImpl( struct TA_TRIMA_Stream **stream, const doub
       { size_t allocN = (size_t)(sp->ringCap_middleIdx > 0 ? sp->ringCap_middleIdx : 1);
         sp->ring_middleIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_middleIdx_inReal ) { TA_TRIMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_middleIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_middleIdx_inReal ) { TA_TRIMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_middleIdx_inReal, inReal + (historyLen - sp->ringCap_middleIdx), sizeof(double) * (size_t)sp->ringCap_middleIdx );
       }
       sp->ringPos_middleIdx = 0;
@@ -884,13 +881,12 @@ static TA_RetCode TA_TRIMA_OpenImpl( struct TA_TRIMA_Stream **stream, const doub
       { size_t allocN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
         sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingIdx_inReal ) { TA_TRIMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdx_inReal ) { TA_TRIMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingIdx_inReal, inReal + (historyLen - sp->ringCap_trailingIdx), sizeof(double) * (size_t)sp->ringCap_trailingIdx );
       }
       sp->ringPos_trailingIdx = 0;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -1091,33 +1087,66 @@ static TA_RetCode TA_TRIMA_OpenImpl( struct TA_TRIMA_Stream **stream, const doub
       sp->factor = factor;
       sp->tempReal = tempReal;
       sp->ringCap_middleIdx = (int)(todayIdx - middleIdx);
-      if( sp->ringCap_middleIdx < 0 || sp->ringCap_middleIdx > historyLen ) { TA_TRIMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(388); }
+      if( sp->ringCap_middleIdx < 1 || sp->ringCap_middleIdx > historyLen ) { TA_TRIMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(388); }
       { size_t allocN = (size_t)(sp->ringCap_middleIdx > 0 ? sp->ringCap_middleIdx : 1);
         sp->ring_middleIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_middleIdx_inReal ) { TA_TRIMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_middleIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_middleIdx_inReal ) { TA_TRIMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_middleIdx_inReal, inReal + (historyLen - sp->ringCap_middleIdx), sizeof(double) * (size_t)sp->ringCap_middleIdx );
       }
       sp->ringPos_middleIdx = 0;
       sp->ringCap_trailingIdx = (int)(todayIdx - trailingIdx);
-      if( sp->ringCap_trailingIdx < 0 || sp->ringCap_trailingIdx > historyLen ) { TA_TRIMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(389); }
+      if( sp->ringCap_trailingIdx < 1 || sp->ringCap_trailingIdx > historyLen ) { TA_TRIMA_ReleaseImpl( sp ); return TA_INTERNAL_ERROR(389); }
       { size_t allocN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
         sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
         if( !sp->ring_trailingIdx_inReal ) { TA_TRIMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-        sp->ringMirror_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * allocN );
-        if( !sp->ringMirror_trailingIdx_inReal ) { TA_TRIMA_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
         memcpy( sp->ring_trailingIdx_inReal, inReal + (historyLen - sp->ringCap_trailingIdx), sizeof(double) * (size_t)sp->ringCap_trailingIdx );
       }
       sp->ringPos_trailingIdx = 0;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
    }
 
    return TA_INTERNAL_ERROR(390);
+}
+
+static TA_OPEN_BODY TA_RetCode TA_TRIMA_OpenFillFrame( struct TA_TRIMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_TRIMA_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_TRIMA_OpenSinkFrame( struct TA_TRIMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_TRIMA_OpenBody( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_TRIMA_OpenImpl( struct TA_TRIMA_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 30;
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_TRIMA_OpenFillFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_TRIMA_OpenSinkFrame( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -1139,8 +1168,7 @@ TA_LIB_API TA_RetCode TA_TRIMA_Open( TA_TRIMA_Stream **stream, const double inRe
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    return TA_TRIMA_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -1149,8 +1177,7 @@ TA_LIB_API TA_RetCode TA_TRIMA_OpenAndFill( TA_TRIMA_Stream **stream, const doub
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_TRIMA_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -1164,40 +1191,97 @@ TA_RetCode TA_TRIMA_OpenAndFillInternal( struct TA_TRIMA_Stream **stream, const 
 
 TA_LIB_API TA_RetCode TA_TRIMA_Update( TA_TRIMA_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_TRIMA_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_TRIMA_Peek( const TA_TRIMA_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_TRIMA_Stream scratch;
+   const struct TA_TRIMA_Stream *sp = stream;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.ring_middleIdx_inReal = stream->ringMirror_middleIdx_inReal;
-   memcpy( scratch.ring_middleIdx_inReal, stream->ring_middleIdx_inReal, sizeof(double) * (size_t)(stream->ringCap_middleIdx > 0 ? stream->ringCap_middleIdx : 1) );
-   scratch.ring_trailingIdx_inReal = stream->ringMirror_trailingIdx_inReal;
-   memcpy( scratch.ring_trailingIdx_inReal, stream->ring_trailingIdx_inReal, sizeof(double) * (size_t)(stream->ringCap_trailingIdx > 0 ? stream->ringCap_trailingIdx : 1) );
-   TA_TRIMA_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_TRIMA_UpdateAndFill( TA_TRIMA_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   if( sp->optInTimePeriod % 2 == 1 )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_TRIMA_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      double numerator;
+      double numeratorAdd;
+      double numeratorSub;
+      double tempReal;
+      double *ring_middleIdx_inReal;
+      double *ring_trailingIdx_inReal;
+      int pkSlot0 = -1;
+      double pkVal0 = 0.0;
+      int pkSlot1 = -1;
+      double pkVal1 = 0.0;
+
+      numerator = sp->numerator;
+      numeratorAdd = sp->numeratorAdd;
+      numeratorSub = sp->numeratorSub;
+      tempReal = sp->tempReal;
+      ring_middleIdx_inReal = sp->ring_middleIdx_inReal;
+      ring_trailingIdx_inReal = sp->ring_trailingIdx_inReal;
+      if( sp->ringCap_middleIdx == 0 )
+      {
+         pkSlot0 = 0;
+         pkVal0 = inReal;
+      }
+      if( sp->ringCap_trailingIdx == 0 )
+      {
+         pkSlot1 = 0;
+         pkVal1 = inReal;
+      }
+      /* Step (1) */
+      numerator -= numeratorSub;
+      numeratorSub -= tempReal;
+      tempReal = (sp->ringPos_middleIdx != pkSlot0) ? ring_middleIdx_inReal[sp->ringPos_middleIdx] : pkVal0;
+      numeratorSub += tempReal;
+      /* Step (2) */
+      numerator += numeratorAdd;
+      numeratorAdd -= tempReal;
+      tempReal = inReal;
+      numeratorAdd += tempReal;
+      /* Step (3) */
+      numerator += tempReal;
+      /* Step (4) */
+      tempReal = (sp->ringPos_trailingIdx != pkSlot1) ? ring_trailingIdx_inReal[sp->ringPos_trailingIdx] : pkVal1;
+      *outReal= numerator * sp->factor;
+   }
+   else
+   {
+      double numerator;
+      double numeratorAdd;
+      double numeratorSub;
+      double tempReal;
+      double *ring_middleIdx_inReal;
+      double *ring_trailingIdx_inReal;
+
+      numerator = sp->numerator;
+      numeratorAdd = sp->numeratorAdd;
+      numeratorSub = sp->numeratorSub;
+      tempReal = sp->tempReal;
+      ring_middleIdx_inReal = sp->ring_middleIdx_inReal;
+      ring_trailingIdx_inReal = sp->ring_trailingIdx_inReal;
+      /* Step (1) */
+      numerator -= numeratorSub;
+      numeratorSub -= tempReal;
+      tempReal = ring_middleIdx_inReal[sp->ringPos_middleIdx];
+      numeratorSub += tempReal;
+      /* Step (2) */
+      numeratorAdd -= tempReal;
+      numerator += numeratorAdd;
+      tempReal = inReal;
+      numeratorAdd += tempReal;
+      /* Step (3) */
+      numerator += tempReal;
+      /* Step (4) */
+      tempReal = ring_trailingIdx_inReal[sp->ringPos_trailingIdx];
+      *outReal= numerator * sp->factor;
    }
    return TA_SUCCESS;
 }
@@ -1205,6 +1289,174 @@ TA_LIB_API TA_RetCode TA_TRIMA_UpdateAndFill( TA_TRIMA_Stream *stream, const dou
 TA_LIB_API TA_RetCode TA_TRIMA_Close( TA_TRIMA_Stream *stream )
 {
    TA_TRIMA_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+/* Private function, not in public API. */
+void TA_TRIMA_StepTape( struct TA_TRIMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   if( sp->optInTimePeriod % 2 == 1 )
+   {
+      /* Step (1) */
+      sp->numerator -= sp->numeratorSub;
+      sp->numeratorSub -= sp->tempReal;
+      sp->tempReal = tape[(tapeBase - sp->ringCap_middleIdx) & tapeMask];
+      sp->numeratorSub += sp->tempReal;
+      /* Step (2) */
+      sp->numerator += sp->numeratorAdd;
+      sp->numeratorAdd -= sp->tempReal;
+      sp->tempReal = inReal;
+      sp->numeratorAdd += sp->tempReal;
+      /* Step (3) */
+      sp->numerator += sp->tempReal;
+      /* Step (4) */
+      sp->tempReal = tape[(tapeBase - sp->ringCap_trailingIdx) & tapeMask];
+      *outReal= sp->numerator * sp->factor;
+      sp->cur_outReal = *outReal;
+   }
+   else
+   {
+      /* Step (1) */
+      sp->numerator -= sp->numeratorSub;
+      sp->numeratorSub -= sp->tempReal;
+      sp->tempReal = tape[(tapeBase - sp->ringCap_middleIdx) & tapeMask];
+      sp->numeratorSub += sp->tempReal;
+      /* Step (2) */
+      sp->numeratorAdd -= sp->tempReal;
+      sp->numerator += sp->numeratorAdd;
+      sp->tempReal = inReal;
+      sp->numeratorAdd += sp->tempReal;
+      /* Step (3) */
+      sp->numerator += sp->tempReal;
+      /* Step (4) */
+      sp->tempReal = tape[(tapeBase - sp->ringCap_trailingIdx) & tapeMask];
+      *outReal= sp->numerator * sp->factor;
+      sp->cur_outReal = *outReal;
+   }
+   sp->outRangeCount++;
+}
+
+/* Private function, not in public API. */
+void TA_TRIMA_PeekTape( const struct TA_TRIMA_Stream *sp, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   if( sp->optInTimePeriod % 2 == 1 )
+   {
+      double numerator;
+      double numeratorAdd;
+      double numeratorSub;
+      double tempReal;
+      int pkSlot0 = -1;
+      double pkVal0 = 0.0;
+
+      numerator = sp->numerator;
+      numeratorAdd = sp->numeratorAdd;
+      numeratorSub = sp->numeratorSub;
+      tempReal = sp->tempReal;
+      pkSlot0 = tapeBase & tapeMask;
+      pkVal0 = inReal;
+      /* Step (1) */
+      numerator -= numeratorSub;
+      numeratorSub -= tempReal;
+      tempReal = (((tapeBase - sp->ringCap_middleIdx) & tapeMask) != pkSlot0) ? tape[(tapeBase - sp->ringCap_middleIdx) & tapeMask] : pkVal0;
+      numeratorSub += tempReal;
+      /* Step (2) */
+      numerator += numeratorAdd;
+      numeratorAdd -= tempReal;
+      tempReal = inReal;
+      numeratorAdd += tempReal;
+      /* Step (3) */
+      numerator += tempReal;
+      /* Step (4) */
+      tempReal = (((tapeBase - sp->ringCap_trailingIdx) & tapeMask) != pkSlot0) ? tape[(tapeBase - sp->ringCap_trailingIdx) & tapeMask] : pkVal0;
+      *outReal= numerator * sp->factor;
+   }
+   else
+   {
+      double numerator;
+      double numeratorAdd;
+      double numeratorSub;
+      double tempReal;
+
+      numerator = sp->numerator;
+      numeratorAdd = sp->numeratorAdd;
+      numeratorSub = sp->numeratorSub;
+      tempReal = sp->tempReal;
+      /* Step (1) */
+      numerator -= numeratorSub;
+      numeratorSub -= tempReal;
+      tempReal = tape[(tapeBase - sp->ringCap_middleIdx) & tapeMask];
+      numeratorSub += tempReal;
+      /* Step (2) */
+      numeratorAdd -= tempReal;
+      numerator += numeratorAdd;
+      tempReal = inReal;
+      numeratorAdd += tempReal;
+      /* Step (3) */
+      numerator += tempReal;
+      /* Step (4) */
+      tempReal = tape[(tapeBase - sp->ringCap_trailingIdx) & tapeMask];
+      *outReal= numerator * sp->factor;
+   }
+}
+
+/* Private function, not in public API. */
+int TA_TRIMA_TapeDetach( struct TA_TRIMA_Stream *sp )
+{
+   int reach = 0;
+   if( sp->ring_middleIdx_inReal ) { TA_Free( sp->ring_middleIdx_inReal ); sp->ring_middleIdx_inReal = NULL; }
+   if( sp->ringCap_middleIdx > reach ) reach = sp->ringCap_middleIdx;
+   if( sp->ring_trailingIdx_inReal ) { TA_Free( sp->ring_trailingIdx_inReal ); sp->ring_trailingIdx_inReal = NULL; }
+   if( sp->ringCap_trailingIdx > reach ) reach = sp->ringCap_trailingIdx;
+   return reach;
+}
+
+TA_LIB_API TA_RetCode TA_TRIMA_Value( const TA_TRIMA_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_TRIMA_OutRange( const TA_TRIMA_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_TRIMA_Advance( TA_TRIMA_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_TRIMA_Clone( const TA_TRIMA_Stream *stream, TA_TRIMA_Stream **clone )
+{
+   struct TA_TRIMA_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_TRIMA_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->ring_middleIdx_inReal = NULL;
+   sp->ring_trailingIdx_inReal = NULL;
+   if( stream->ring_middleIdx_inReal )
+   { size_t copyN = (size_t)(sp->ringCap_middleIdx > 0 ? sp->ringCap_middleIdx : 1);
+     sp->ring_middleIdx_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_middleIdx_inReal ) { TA_TRIMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_middleIdx_inReal, stream->ring_middleIdx_inReal, sizeof(double) * copyN ); }
+   if( stream->ring_trailingIdx_inReal )
+   { size_t copyN = (size_t)(sp->ringCap_trailingIdx > 0 ? sp->ringCap_trailingIdx : 1);
+     sp->ring_trailingIdx_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->ring_trailingIdx_inReal ) { TA_TRIMA_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->ring_trailingIdx_inReal, stream->ring_trailingIdx_inReal, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

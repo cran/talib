@@ -37,8 +37,36 @@ void test_abstract_set_server(CodegenPipe *cp, const char *lang);
  * TA_TEST_PASS on full parity. Used to lock cross-language introspection in CI. */
 ErrorNumber test_abstract_server_metadata( const char *functionFilter );
 
+/* How many functions the last test_abstract_server_metadata() compared. */
+int test_abstract_server_metadata_checked( void );
+
+/* --function matching. `entryMatches` answers for one entry of the CSV list;
+ * filterMatches() says whether any entry accepts `subject` (NULL filter: all
+ * do), and filterUnmatchedReport() prints the entries that accepted nothing
+ * over the whole run and returns how many. */
+typedef int (*FilterEntryMatches)( const char *subject, const char *entry );
+int filterMatches( const char *filter, const char *subject,
+                   FilterEntryMatches entryMatches );
+int filterMatchesName( const char *filter, const char *name );
+int filterUnmatchedReport( const char *filter );
+
 ErrorNumber freeLib( void );
 ErrorNumber allocLib( void );
+
+/* Every TA_CallFunc the suite makes goes through this guard: a call that is
+ * rejected must leave both range out-parameters as the caller had them, and
+ * freeLib() fails the run when one did not. After any failure the caller sees
+ * its own values again. */
+TA_RetCode regtest_guarded_call( const TA_ParamHolder *params,
+                                 TA_Integer startIdx, TA_Integer endIdx,
+                                 TA_Integer *outBegIdx, TA_Integer *outNbElement );
+long regtest_rejected_calls_judged( void );
+long regtest_rejected_calls_wrote_range( void );
+#ifndef TA_REGTEST_UNGUARDED_CALL
+   #define TA_CallFunc regtest_guarded_call
+#endif
+
+#include "ta_meta_frame.h"
 
 void reportError( const char *str, TA_RetCode retCode );
 
@@ -102,7 +130,8 @@ ErrorNumber checkDataSame( const TA_Real *data,
                            unsigned int nbElement );
 
 /* Two runs of the SAME call (separate output buffer vs in-place): bit-identical.
- * Elements holding a reserved buffer pattern are skipped.
+ * Slots holding a reserved pattern in buffer1 are skipped: buffer2 is a .in
+ * buffer, which keeps input values past the output.
  *
  * Return TA_TEST_PASS if no difference are found.
  */
@@ -113,6 +142,11 @@ ErrorNumber checkSameContent( TA_Real *buffer1,
  * the contract is a tolerance, not bit-identity. */
 ErrorNumber checkSameContentApprox( TA_Real *buffer1,
                                     TA_Real *buffer2 );
+
+/* Both arguments are outputs of calls on buffers cleared alike: a slot left at
+ * its pattern in one must hold it in the other. */
+ErrorNumber checkSameOutput( TA_Real *buffer1, TA_Real *buffer2 );
+ErrorNumber checkSameOutputApprox( TA_Real *buffer1, TA_Real *buffer2 );
 
 ErrorNumber checkExpectedValue( const TA_Real *data,
                                 TA_RetCode retCode, TA_RetCode expectedRetCode,
@@ -251,6 +285,16 @@ typedef enum
                           * #127; e.g. AD, OBV, SAR). */
 } TA_RangeStability;
 
+/* The most unstable-period ids one function may inherit. Two today (KC, through
+ * TA_EMA and TA_ATR); the cap only sizes the caller's array. */
+#define TA_MAX_SWEPT_UNST 4
+
+/* Set every id of a sweep set to the same value. The range sweep warms only the
+ * ids it is handed, so a function recursive through two different ids has to
+ * move both together or the unhandled leg stays cold while the convergence
+ * envelope tightens around it. */
+void sweep_set_unstable( const TA_FuncUnstId *ids, int nbIds, unsigned int value );
+
 ErrorNumber doRangeTest( RangeTestFunction testFunction,
                          TA_FuncUnstId unstId,
                          void *opaqueData,
@@ -269,6 +313,24 @@ ErrorNumber doRangeTestEx( RangeTestFunction testFunction,
                            void *opaqueData,
                            unsigned int nbOutput,
                            unsigned int integerTolerance );
+
+/* Same, for a function recursive through callees carrying DIFFERENT unstable
+ * ids: every id in the set is swept together. doRangeTestEx is the one-id case.
+ * The envelope reads the set's first member -- they all hold the same value.
+ *
+ * periodToIgnore: bars left uncompared by the TA_STABLE_CONVERGING envelope,
+ * counted from the output's start plus the swept unstable period. 0 takes the
+ * id's own grace (100, or 200 for T3 / STC / SWAK_BP). A function that inherits
+ * its id and converges more slowly than the id's owner names a longer one here,
+ * keyed on its name beside perFuncTol in test_codegen.c, not on a new id. */
+ErrorNumber doRangeTestMulti( RangeTestFunction testFunction,
+                              TA_RangeStability stability,
+                              const TA_FuncUnstId *unstIds,
+                              int nbUnstIds,
+                              void *opaqueData,
+                              unsigned int nbOutput,
+                              unsigned int integerTolerance,
+                              unsigned int periodToIgnore );
 
 /* Compare one computed value against an external-oracle golden.
  *
@@ -296,6 +358,13 @@ ErrorNumber doRangeTestEx( RangeTestFunction testFunction,
 int checkOracleValue( double got, double want,
                       double relTol, double absTol,
                       double *outErr, const char **outMode );
+
+/* 1 when TA_<funcName>'s batch loop is a vector kernel on this build
+ * (TA_VMATH_KERNEL), always 0 on a build without one. Its batch,
+ * TA_S_, OpenAndFill and Open values then agree with each other bit for bit,
+ * and with the same value from libm (Update, Peek, another language, a frozen
+ * release) only as fuzz_vmath_near allows. The one list of those functions. */
+int regtest_vmath_batch( const char *funcName );
 
 /* Print out info about a retCode */
 void printRetCode( TA_RetCode retCode );

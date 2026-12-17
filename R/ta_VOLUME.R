@@ -9,7 +9,7 @@
 #' @templateVar .formula ~volume + open + close
 #'
 ## splice:documentation:start
-#' @param maType A [list] of maType specifications on the form SMA(timePeriod = 7).
+#' @param maType A [list] of maType specifications on the form SMA(timePeriod = 20). Defaults to a single 20-period [SMA], one line per specification.
 ## splice:documentation:end
 #'
 #' @template description
@@ -17,7 +17,7 @@
 trading_volume <- function(
 	x,
 	cols,
-	maType = list(SMA(timePeriod = 7), SMA(timePeriod = 15)),
+	maType = list(SMA(timePeriod = 20)),
 	na.bridge = FALSE,
 	...
 ) {
@@ -45,7 +45,7 @@ tradingVolume <- trading_volume
 trading_volume.default <- function(
 	x,
 	cols,
-	maType = list(SMA(timePeriod = 7), SMA(timePeriod = 15)),
+	maType = list(SMA(timePeriod = 20)),
 	na.bridge = FALSE,
 	...
 ) {
@@ -76,11 +76,7 @@ trading_volume.default <- function(
 		as.double(constructed_series[[1]]),
 		lapply(
 			maType,
-			function(x) {
-				as.integer(
-					x
-				)
-			}
+			as.maSpec
 		),
 		## splice:call:end
 		as.logical(na.bridge)
@@ -100,7 +96,7 @@ trading_volume.default <- function(
 trading_volume.data.frame <- function(
 	x,
 	cols,
-	maType = list(SMA(timePeriod = 7), SMA(timePeriod = 15)),
+	maType = list(SMA(timePeriod = 20)),
 	na.bridge = FALSE,
 	...
 ) {
@@ -122,7 +118,7 @@ trading_volume.data.frame <- function(
 trading_volume.matrix <- function(
 	x,
 	cols,
-	maType = list(SMA(timePeriod = 7), SMA(timePeriod = 15)),
+	maType = list(SMA(timePeriod = 20)),
 	na.bridge = FALSE,
 	...
 ) {
@@ -144,7 +140,7 @@ trading_volume.matrix <- function(
 trading_volume.xts <- function(
 	x,
 	cols,
-	maType = list(SMA(timePeriod = 7), SMA(timePeriod = 15)),
+	maType = list(SMA(timePeriod = 20)),
 	na.bridge = FALSE,
 	...
 ) {
@@ -161,6 +157,22 @@ trading_volume.xts <- function(
 	)
 }
 
+#' @usage NULL
+VOLUME_lookback <- tradingVolume_lookback <- trading_volume_lookback <- function(
+	x,
+	cols,
+	maType = list(SMA(timePeriod = 20)),
+	na.bridge = FALSE,
+	...
+) {
+	.Call(
+		C_impl_ta_VOLUME_lookback,
+		lapply(
+			maType,
+			as.maSpec
+		)
+	)
+}
 
 #' @usage NULL
 #' @aliases trading_volume
@@ -169,7 +181,7 @@ trading_volume.xts <- function(
 trading_volume.numeric <- function(
 	x,
 	cols,
-	maType = list(SMA(timePeriod = 7), SMA(timePeriod = 15)),
+	maType = list(SMA(timePeriod = 20)),
 	na.bridge = FALSE,
 	...
 ) {
@@ -193,11 +205,7 @@ trading_volume.numeric <- function(
 		as.double(x),
 		lapply(
 			maType,
-			function(x) {
-				as.integer(
-					x
-				)
-			}
+			as.maSpec
 		),
 		## splice:numeric:end
 		as.logical(na.bridge)
@@ -209,260 +217,4 @@ trading_volume.numeric <- function(
 	class(x) <- NULL
 
 	x
-}
-
-
-#' @usage NULL
-#' @aliases trading_volume
-#'
-#' @export
-trading_volume.plotly <- function(
-	x,
-	cols,
-	maType = list(SMA(timePeriod = 7), SMA(timePeriod = 15)),
-	na.bridge = FALSE,
-	## splice:optional-plotly:start
-	## splice:optional-plotly:end
-	title,
-	...
-) {
-	## check that input value
-	## 'x' is <plotly>-object
-	assert_plotly_object(x)
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {plotly}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~ volume + open + close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- trading_volume(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		maType = maType,
-		na.bridge = TRUE
-	)
-
-	## the constructed indicator
-	## always returns excpected
-	## columns which can be passed
-	## down to add_last_values()
-	values_to_extract <- colnames(constructed_indicator)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {plotly}-object
-	## splice:plotly-assembly:start
-
-	## calculate direction of the
-	## candle for downstream coloring
-	##
-	## NOTE: this might a possible bug
-	##       if values are passed differently
-	##       form 'open' and 'close'
-	constructed_indicator$direction <- constructed_series$open >=
-		constructed_series$close
-
-	## construct theme object for
-	## coloring
-	## identify column names
-	## that are not 'idx' or 'direction'
-	trace_cols <- setdiff(
-		names(constructed_indicator),
-		c("idx", "direction")
-	)
-
-	## construct all traces
-	traces <- lapply(
-		trace_cols,
-		function(col) {
-			list(
-				y = stats::as.formula(
-					paste0("~", col)
-				),
-
-				## reformat extract SMA17 as SMA(17)
-				name = sub(
-					"^([A-Za-z]+)([0-9]+)$",
-					"\\1(\\2)",
-					col,
-					perl = TRUE
-				)
-			)
-		}
-	)
-
-	## modify the first trace
-	## assuming its volume
-	traces[[1]]$color <- ~direction
-	traces[[1]]$colors <- c(
-		.chart_variables$bullish_body,
-		.chart_variables$bearish_body
-	)
-	traces[[1]]$showlegend <- FALSE
-	traces[[1]]$type <- 'bar'
-	traces[[1]]["mode"] <- list(NULL)
-	## splice:plotly-assembly:end
-
-	plotly_object <- add_last_value_ly(
-		build_plotly(
-			init = plotly_init(),
-			traces = traces,
-			decorators = get0(
-				x = "decorators",
-				ifnotfound = list()
-			),
-			name = get0(
-				x = "name",
-				ifnotfound = NULL
-			),
-			data = constructed_indicator,
-			title = if (missing(title)) {
-				"Trading Volume"
-			} else {
-				title
-			}
-		),
-		data = constructed_indicator[, values_to_extract, drop = FALSE],
-		values_to_extract = values_to_extract
-	)
-
-	state <- .chart_state()
-	state$sub <- c(state$sub, list(plotly_object))
-
-	plotly_object
-}
-
-#' @usage NULL
-#' @aliases trading_volume
-#'
-#' @export
-trading_volume.ggplot <- function(
-	x,
-	cols,
-	maType = list(SMA(timePeriod = 7), SMA(timePeriod = 15)),
-	na.bridge = FALSE,
-	## splice:optional-ggplot:start
-	## splice:optional-ggplot:end
-	title,
-	...
-) {
-	## check ggplot2 availability
-	assert_ggplot2()
-
-	## check that input value
-	## 'cols' is a <formula>-objet
-	if (!missing(cols)) {
-		assert_formula(cols)
-	}
-
-	## construct series from
-	## {ggplot}-object
-	constructed_series <- series(
-		x = x,
-		formula = cols,
-		formula.default = ~ volume + open + close,
-		...
-	)
-
-	## construct indicator
-	## from the series
-	constructed_indicator <- trading_volume(
-		x = constructed_series,
-		cols = rebuild_formula(
-			names(constructed_series)
-		),
-		maType = maType,
-		na.bridge = TRUE
-	)
-
-	## the constructed indicator
-	## always returns expected
-	## columns which can be passed
-	## down to add_last_value_gg()
-	values_to_extract <- colnames(constructed_indicator)
-
-	## add conditional idx
-	constructed_indicator[["idx"]] <- add_idx(
-		constructed_series
-	)
-
-	## construct {ggplot2}-object
-	## splice:ggplot-assembly:start
-	constructed_indicator$direction <- constructed_series$open >=
-		constructed_series$close
-	trace_cols <- setdiff(
-		colnames(constructed_indicator),
-		c("idx", "direction")
-	)
-	layers <- list(
-		list(
-			y = trace_cols[1],
-			geom = "bar",
-			directiotimePeriod = "direction"
-		)
-	)
-	if (length(trace_cols) > 1L) {
-		for (col in trace_cols[-1]) {
-			layers <- c(
-				layers,
-				list(list(
-					y = col,
-					name = sub(
-						"^([A-Za-z]+)([0-9]+)$",
-						"\\1(\\2)",
-						col,
-						perl = TRUE
-					)
-				))
-			)
-		}
-	}
-	name <- "Volume"
-	## splice:ggplot-assembly:end
-
-	ggplot_object <- add_last_value_gg(
-		build_ggplot(
-			init = ggplot_init(),
-			layers = layers,
-			decorators = get0(
-				x = "decorators",
-				ifnotfound = list()
-			),
-			name = get0(
-				x = "name",
-				ifnotfound = NULL
-			),
-			data = constructed_indicator,
-			title = if (missing(title)) {
-				"Trading Volume"
-			} else {
-				title
-			}
-		),
-		data = constructed_indicator[, values_to_extract, drop = FALSE],
-		values_to_extract = values_to_extract,
-		name = get0(x = "name", ifnotfound = NULL)
-	)
-
-	state <- .chart_state()
-	state$sub <- c(state$sub, list(ggplot_object))
-
-	ggplot_object
 }

@@ -47,18 +47,24 @@
  *  Initial  Name/description
  *  -------------------------------------------------------------------
  *  MF       Mario Fortier
+ *  CC       Claude Code (AI assistant)
  *
  *
  * Change history:
  *
- *  MMDDYY BY   Description
+ *  MMDDYY BY    Description
  *  -------------------------------------------------------------------
- *  120802 MF   Template creation.
- *  101003 MF   Initial Coding
- *  062804 MF   Resolve div by zero bug on limit case.
- *  082326 MF   Fix #242. Cancellation-free sums (shifted data + reseed, as
- *              TA_VAR does since #118), per-factor degeneracy test and a
- *              range clamp.
+ *  120802 MF    Template creation.
+ *  101003 MF    Initial Coding
+ *  062804 MF    Resolve div by zero bug on limit case.
+ *  082326 MF    Fix #242. Cancellation-free sums (shifted data + reseed, as
+ *               TA_VAR does since #118), per-factor degeneracy test and a
+ *               range clamp.
+ *  090626 MF,CC Fix #395. Test the product too: it underflows to 0.0 while ssX
+ *               and ssY are still ordinary normals, and the divide then
+ *               returned NaN under TA_SUCCESS -- which the range clamp cannot
+ *               catch -- or a perfect correlation from a degenerate window.
+ *  092226 MF,CC #434 rebuild against each side's peak sum of squares.
  */
 
 TA_LIB_API int TA_CORREL_Lookback( int optInTimePeriod )
@@ -68,6 +74,15 @@ TA_LIB_API int TA_CORREL_Lookback( int optInTimePeriod )
    else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
       return -1;
    return optInTimePeriod - 1;
+}
+
+TA_LIB_API int TA_CORREL_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_CORREL_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
@@ -93,8 +108,8 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
    double ssX;
    double ssY;
    double spXY;
-   double leavingX;
-   double leavingY;
+   double peakX2;
+   double peakY2;
    double tempReal;
    double invPeriod;
    int lookbackTotal;
@@ -105,9 +120,9 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
    int windowStart;
    int barsSinceReseed;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -153,9 +168,10 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
     * 1e-5 spread that is three of them, and the correlation of two perfectly
     * correlated series came back as 0, as -1, or as -1.73 (#242).
     *
-    * Anchor on the first window value here; every later re-anchor uses the
-    * window mean, which is better centred but costs a pass this one cannot
-    * afford before the sums exist.
+    * Anchor on the first window value here; a rebuild anchors on the window
+    * mean instead (or on a window value when the mean leaves the window
+    * flat), which is better centred but costs a pass this one cannot afford
+    * before the sums exist.
     */
    shiftX = inReal0[trailingIdx];
    shiftY = inReal1[trailingIdx];
@@ -178,8 +194,8 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
    today = startIdx;
    outIdx = 0;
    barsSinceReseed = 32 * optInTimePeriod;
-   leavingX = 0.0;
-   leavingY = 0.0;
+   peakX2 = sumX2;
+   peakY2 = sumY2;
    do
    {
       /* Add the incoming value, measured against the shift. */
@@ -190,24 +206,20 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
       sumXY += x * y;
       sumY += y;
       sumY2 += y * y;
+      peakX2 = (sumX2 > peakX2) ? sumX2 : peakX2;
+      peakY2 = (sumY2 > peakY2) ? sumY2 : peakY2;
       ssX = sumX2 - sumX * sumX * invPeriod;
       ssY = sumY2 - sumY * sumY * invPeriod;
       spXY = sumXY - sumX * sumY * invPeriod;
-      /* Re-anchor and rebuild with a fresh two-pass when the shift has gone
-       * stale. Same three triggers as TA_VAR: either sum of squares has shrunk
-       * below 1e-6 of the squared deviations it is extracted from; OR the value
-       * the PREVIOUS bar removed sat so far from the shift that its squared term
-       * dwarfs what remains (a large outlier transiting the window buries the
-       * small terms below its ulp, and the residue it leaves is cancellation
-       * garbage); OR at least every 32 windows, so a slow drift stays bounded
-       * however long the series runs.
-       *
-       * One bar late is correct, not a compromise. leavingX/leavingY are set by
-       * the removal at the BOTTOM of the loop, so the bar on which the outlier
-       * actually leaves still computes its own output from sums that legitimately
-       * contain it. The trigger then fires on the NEXT bar -- the first one whose
-       * sums carry the residue -- and the reseed below recomputes that bar's
-       * output before it is written. No bar is ever emitted from the residue.
+      /* Rebuild with a fresh two-pass when either sum of squares has shrunk
+       * below 1e-6 of the LARGEST one held since the last rebuild, or at least
+       * every 32 windows. Measure against that peak, not the current sum: the
+       * rounding the running sums carry scales with the peak, so once a series
+       * settles back near its shift, or an outlier leaves the window, the
+       * current sum holds nothing but that rounding. Each side keeps its own
+       * peak: one peak shared by two series of different scale fires on every
+       * bar. The collapse is seen on the first bar whose sums carry it, and the
+       * rebuild recomputes that bar's output before it is written.
        *
        * The triggers watch ssX and ssY only, never spXY. A vanishing spXY is a
        * legitimate answer - two uncorrelated series - not a loss of digits, and
@@ -220,7 +232,7 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
        * startIdx-lookbackTotal+outIdx, which is >= outIdx.
        */
       barsSinceReseed -= 1;
-      if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 || leavingX > 1000000.0 * sumX2 || leavingY > 1000000.0 * sumY2 || barsSinceReseed <= 0 )
+      if( ssX < 0.000001 * peakX2 || ssY < 0.000001 * peakY2 || barsSinceReseed <= 0 )
       {
          barsSinceReseed = 32 * optInTimePeriod;
          windowStart = today - lookbackTotal;
@@ -255,14 +267,50 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
          ssX = sumX2 - sumX * sumX * invPeriod;
          ssY = sumY2 - sumY * sumY * invPeriod;
          spXY = sumXY - sumX * sumY * invPeriod;
+         /* A side flat to within the rounding of its own mean leaves its sum of
+          * squares at that rounding, which would fire the trigger again on every
+          * bar. Anchored on one of its own values it cannot, short of squares
+          * that underflow. sumXY depends on both shifts, so all five sums are
+          * redone.
+          */
+         if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 )
+         {
+            if( ssX < 0.000001 * sumX2 )
+            {
+               shiftX = inReal0[today];
+            }
+            if( ssY < 0.000001 * sumY2 )
+            {
+               shiftY = inReal1[today];
+            }
+            sumY2 = 0.0;
+            sumX2 = sumY2;
+            sumY = sumX2;
+            sumX = sumY;
+            sumXY = sumX;
+            for( j = windowStart; j <= today; j += 1 )
+            {
+               x = inReal0[j] - shiftX;
+               sumX += x;
+               sumX2 += x * x;
+               y = inReal1[j] - shiftY;
+               sumXY += x * y;
+               sumY += y;
+               sumY2 += y * y;
+            }
+            ssX = sumX2 - sumX * sumX * invPeriod;
+            ssY = sumY2 - sumY * sumY * invPeriod;
+            spXY = sumXY - sumX * sumY * invPeriod;
+         }
+         peakX2 = sumX2;
+         peakY2 = sumY2;
          /* A sum of squares is non-negative by definition, but this one is
           * extracted as a difference, so its SIGN is not guaranteed on a window
           * sitting inside a flat stretch. Enforce the invariant HERE and not at
-          * the divide: a negative ssX always reseeds on the same bar (it makes
-          * the first trigger's `negative < non-negative` true whenever sumX2 is
-          * positive, and sumX2 == 0 reduces that trigger to `ssX < 0`), so the
-          * divide below can rely on both being >= 0 and needs no sign test of
-          * its own. CHANGING THE TRIGGERS MEANS RE-CHECKING THIS.
+          * the divide: a negative ssX always reseeds on the same bar, because
+          * the peak it is compared with is never negative, so the divide below
+          * can rely on both being >= 0 and needs no sign test of its own.
+          * CHANGING THE TRIGGERS MEANS RE-CHECKING THIS.
           */
          if( ssX < 0.0 )
          {
@@ -297,21 +345,19 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
        *
        * sqrt(ssX*ssY) rather than sqrt(ssX)*sqrt(ssY): the guard has already
        * established both are positive, so the product needs no protection from
-       * a negative operand, and the second square root is worth ~25% of the
-       * runtime.
+       * a negative operand, and the second square root is worth ~14% of this
+       * function's runtime (measured, #395).
        *
-       * The product CAN overflow to +Inf, and the one-root form is chosen with
-       * that known. TA_REAL_MAX bounds optional PARAMETERS; a batch call's input
-       * arrays are not range-checked, so ssX and ssY are bounded only by the
-       * double range and their product exceeds it once |x| passes ~1e154. The
-       * two-root form would not overflow there -- but the form this replaces
-       * built exactly the same product (it tested ssX*ssY against TA_EPSILON), so
-       * the exposure is unchanged, and an Inf here yields 0.0 rather than a wrong
-       * correlation. Trading a quarter of the runtime for a case that already
-       * behaved this way, on inputs 117 orders past any price, is not a trade
-       * worth making. Revisit only if input range-checking is ever added.
+       * The product is then tested on its own, because neither factor's test
+       * implies it: at that fourth power it underflows to exactly 0.0 while ssX
+       * and ssY are still ordinary normals (#395). A zero divisor there gives
+       * NaN, which the clamp below does NOT catch -- NaN fails both comparisons
+       * -- or an infinity the clamp rewrites into a perfect correlation. Exact,
+       * not a band: an absolute band on the product is the #253 defect at a new
+       * address. At the other end the product overflows to +Inf and the quotient
+       * is 0.0, the degenerate answer anyway.
        */
-      if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 )
+      if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 && ssX * ssY > 0.0 )
       {
          tempReal = spXY / sqrt(ssX * ssY);
          /* A correlation coefficient cannot leave [-1,1]; rounding in the
@@ -320,9 +366,9 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
          if( tempReal > 1.0 )
          {
             tempReal = 1.0;
-         } else if( tempReal < 0 - 1.0 )
+         } else if( tempReal < -1.0 )
          {
-            tempReal = 0 - 1.0;
+            tempReal = -1.0;
          }
          outReal[outIdx++] = tempReal;
       } else 
@@ -330,13 +376,11 @@ TA_LIB_API TA_RetCode TA_CORREL( int    startIdx,
          outReal[outIdx++] = 0.0;
       }
       /* Remove the trailing values (prepares the next window). */
-      leavingX = trailingX * trailingX;
-      leavingY = trailingY * trailingY;
       sumX -= trailingX;
-      sumX2 -= leavingX;
+      sumX2 -= trailingX * trailingX;
       sumXY -= trailingX * trailingY;
       sumY -= trailingY;
-      sumY2 -= leavingY;
+      sumY2 -= trailingY * trailingY;
       today += 1;
    } while( today <= endIdx );
    *outNBElement= outIdx;
@@ -366,8 +410,8 @@ TA_RetCode TA_S_CORREL( int    startIdx,
    double ssX;
    double ssY;
    double spXY;
-   double leavingX;
-   double leavingY;
+   double peakX2;
+   double peakY2;
    double tempReal;
    double invPeriod;
    int lookbackTotal;
@@ -378,9 +422,9 @@ TA_RetCode TA_S_CORREL( int    startIdx,
    int windowStart;
    int barsSinceReseed;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -430,8 +474,8 @@ TA_RetCode TA_S_CORREL( int    startIdx,
    today = startIdx;
    outIdx = 0;
    barsSinceReseed = 32 * optInTimePeriod;
-   leavingX = 0.0;
-   leavingY = 0.0;
+   peakX2 = sumX2;
+   peakY2 = sumY2;
    do
    {
       x = (double)inReal0[today] - shiftX;
@@ -441,11 +485,13 @@ TA_RetCode TA_S_CORREL( int    startIdx,
       sumXY += x * y;
       sumY += y;
       sumY2 += y * y;
+      peakX2 = (sumX2 > peakX2) ? sumX2 : peakX2;
+      peakY2 = (sumY2 > peakY2) ? sumY2 : peakY2;
       ssX = sumX2 - sumX * sumX * invPeriod;
       ssY = sumY2 - sumY * sumY * invPeriod;
       spXY = sumXY - sumX * sumY * invPeriod;
       barsSinceReseed -= 1;
-      if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 || leavingX > 1000000.0 * sumX2 || leavingY > 1000000.0 * sumY2 || barsSinceReseed <= 0 )
+      if( ssX < 0.000001 * peakX2 || ssY < 0.000001 * peakY2 || barsSinceReseed <= 0 )
       {
          barsSinceReseed = 32 * optInTimePeriod;
          windowStart = today - lookbackTotal;
@@ -476,6 +522,37 @@ TA_RetCode TA_S_CORREL( int    startIdx,
          ssX = sumX2 - sumX * sumX * invPeriod;
          ssY = sumY2 - sumY * sumY * invPeriod;
          spXY = sumXY - sumX * sumY * invPeriod;
+         if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 )
+         {
+            if( ssX < 0.000001 * sumX2 )
+            {
+               shiftX = (double)inReal0[today];
+            }
+            if( ssY < 0.000001 * sumY2 )
+            {
+               shiftY = (double)inReal1[today];
+            }
+            sumY2 = 0.0;
+            sumX2 = sumY2;
+            sumY = sumX2;
+            sumX = sumY;
+            sumXY = sumX;
+            for( j = windowStart; j <= today; j += 1 )
+            {
+               x = (double)inReal0[j] - shiftX;
+               sumX += x;
+               sumX2 += x * x;
+               y = (double)inReal1[j] - shiftY;
+               sumXY += x * y;
+               sumY += y;
+               sumY2 += y * y;
+            }
+            ssX = sumX2 - sumX * sumX * invPeriod;
+            ssY = sumY2 - sumY * sumY * invPeriod;
+            spXY = sumXY - sumX * sumY * invPeriod;
+         }
+         peakX2 = sumX2;
+         peakY2 = sumY2;
          if( ssX < 0.0 )
          {
             ssX = 0.0;
@@ -488,28 +565,26 @@ TA_RetCode TA_S_CORREL( int    startIdx,
       trailingX = (double)inReal0[trailingIdx] - shiftX;
       trailingY = (double)inReal1[trailingIdx] - shiftY;
       trailingIdx += 1;
-      if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 )
+      if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 && ssX * ssY > 0.0 )
       {
          tempReal = spXY / sqrt(ssX * ssY);
          if( tempReal > 1.0 )
          {
             tempReal = 1.0;
-         } else if( tempReal < 0 - 1.0 )
+         } else if( tempReal < -1.0 )
          {
-            tempReal = 0 - 1.0;
+            tempReal = -1.0;
          }
          outReal[outIdx++] = tempReal;
       } else 
       {
          outReal[outIdx++] = 0.0;
       }
-      leavingX = trailingX * trailingX;
-      leavingY = trailingY * trailingY;
       sumX -= trailingX;
-      sumX2 -= leavingX;
+      sumX2 -= trailingX * trailingX;
       sumXY -= trailingX * trailingY;
       sumY -= trailingY;
-      sumY2 -= leavingY;
+      sumY2 -= trailingY * trailingY;
       today += 1;
    } while( today <= endIdx );
    *outNBElement= outIdx;
@@ -519,10 +594,11 @@ TA_RetCode TA_S_CORREL( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_CORREL_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_CORREL_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_CORREL_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double sumXY;
    double sumX;
@@ -531,8 +607,9 @@ struct TA_CORREL_Stream {
    double sumY2;
    double shiftX;
    double shiftY;
-   double leavingX;
-   double leavingY;
+   double peakX2;
+   double peakY2;
+   double pad_0;
    double invPeriod;
    int lookbackTotal;
    int trailingIdx;
@@ -543,9 +620,7 @@ struct TA_CORREL_Stream {
    int xPhys;
    int xMask;
    double *x_inReal0;
-   double *xMirror_inReal0;
    double *x_inReal1;
-   double *xMirror_inReal1;
 };
 
 /* Private function, not in public API. */
@@ -553,9 +628,7 @@ static void TA_CORREL_ReleaseImpl( struct TA_CORREL_Stream *sp )
 {
    if( !sp ) return;
    if( sp->x_inReal0 ) TA_Free( sp->x_inReal0 );
-   if( sp->xMirror_inReal0 ) TA_Free( sp->xMirror_inReal0 );
    if( sp->x_inReal1 ) TA_Free( sp->x_inReal1 );
-   if( sp->xMirror_inReal1 ) TA_Free( sp->xMirror_inReal1 );
    TA_Free( sp );
 }
 
@@ -571,19 +644,17 @@ static void TA_CORREL_StepImpl( struct TA_CORREL_Stream *sp, double inReal0, dou
    double spXY;
    double tempReal;
    int windowStart;
-   double sumXY = sp->sumXY;
-   double sumX = sp->sumX;
-   double sumY = sp->sumY;
-   double sumX2 = sp->sumX2;
-   double sumY2 = sp->sumY2;
+   double sumXY;
+   double sumX;
+   double sumY;
+   double sumX2;
+   double sumY2;
 
-   if( sp->today >= 1073741824 )
-   {
-      int rebaseShift = sp->trailingIdx & ~sp->xMask;
-      sp->today -= rebaseShift;
-      sp->trailingIdx -= rebaseShift;
-      sp->j -= rebaseShift;
-   }
+   sumXY = sp->sumXY;
+   sumX = sp->sumX;
+   sumY = sp->sumY;
+   sumX2 = sp->sumX2;
+   sumY2 = sp->sumY2;
    sp->x_inReal0[sp->today & sp->xMask] = inReal0;
    sp->x_inReal1[sp->today & sp->xMask] = inReal1;
    /* Add the incoming value, measured against the shift. */
@@ -594,24 +665,20 @@ static void TA_CORREL_StepImpl( struct TA_CORREL_Stream *sp, double inReal0, dou
    sumXY += x * y;
    sumY += y;
    sumY2 += y * y;
+   sp->peakX2 = (sumX2 > sp->peakX2) ? sumX2 : sp->peakX2;
+   sp->peakY2 = (sumY2 > sp->peakY2) ? sumY2 : sp->peakY2;
    ssX = sumX2 - sumX * sumX * sp->invPeriod;
    ssY = sumY2 - sumY * sumY * sp->invPeriod;
    spXY = sumXY - sumX * sumY * sp->invPeriod;
-   /* Re-anchor and rebuild with a fresh two-pass when the shift has gone
-    * stale. Same three triggers as TA_VAR: either sum of squares has shrunk
-    * below 1e-6 of the squared deviations it is extracted from; OR the value
-    * the PREVIOUS bar removed sat so far from the shift that its squared term
-    * dwarfs what remains (a large outlier transiting the window buries the
-    * small terms below its ulp, and the residue it leaves is cancellation
-    * garbage); OR at least every 32 windows, so a slow drift stays bounded
-    * however long the series runs.
-    *
-    * One bar late is correct, not a compromise. leavingX/leavingY are set by
-    * the removal at the BOTTOM of the loop, so the bar on which the outlier
-    * actually leaves still computes its own output from sums that legitimately
-    * contain it. The trigger then fires on the NEXT bar -- the first one whose
-    * sums carry the residue -- and the reseed below recomputes that bar's
-    * output before it is written. No bar is ever emitted from the residue.
+   /* Rebuild with a fresh two-pass when either sum of squares has shrunk
+    * below 1e-6 of the LARGEST one held since the last rebuild, or at least
+    * every 32 windows. Measure against that peak, not the current sum: the
+    * rounding the running sums carry scales with the peak, so once a series
+    * settles back near its shift, or an outlier leaves the window, the
+    * current sum holds nothing but that rounding. Each side keeps its own
+    * peak: one peak shared by two series of different scale fires on every
+    * bar. The collapse is seen on the first bar whose sums carry it, and the
+    * rebuild recomputes that bar's output before it is written.
     *
     * The triggers watch ssX and ssY only, never spXY. A vanishing spXY is a
     * legitimate answer - two uncorrelated series - not a loss of digits, and
@@ -624,7 +691,7 @@ static void TA_CORREL_StepImpl( struct TA_CORREL_Stream *sp, double inReal0, dou
     * startIdx-lookbackTotal+outIdx, which is >= outIdx.
     */
    sp->barsSinceReseed -= 1;
-   if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 || sp->leavingX > 1000000.0 * sumX2 || sp->leavingY > 1000000.0 * sumY2 || sp->barsSinceReseed <= 0 )
+   if( ssX < 0.000001 * sp->peakX2 || ssY < 0.000001 * sp->peakY2 || sp->barsSinceReseed <= 0 )
    {
       sp->barsSinceReseed = 32 * sp->optInTimePeriod;
       windowStart = sp->today - sp->lookbackTotal;
@@ -659,14 +726,50 @@ static void TA_CORREL_StepImpl( struct TA_CORREL_Stream *sp, double inReal0, dou
       ssX = sumX2 - sumX * sumX * sp->invPeriod;
       ssY = sumY2 - sumY * sumY * sp->invPeriod;
       spXY = sumXY - sumX * sumY * sp->invPeriod;
+      /* A side flat to within the rounding of its own mean leaves its sum of
+       * squares at that rounding, which would fire the trigger again on every
+       * bar. Anchored on one of its own values it cannot, short of squares
+       * that underflow. sumXY depends on both shifts, so all five sums are
+       * redone.
+       */
+      if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 )
+      {
+         if( ssX < 0.000001 * sumX2 )
+         {
+            sp->shiftX = sp->x_inReal0[sp->today & sp->xMask];
+         }
+         if( ssY < 0.000001 * sumY2 )
+         {
+            sp->shiftY = sp->x_inReal1[sp->today & sp->xMask];
+         }
+         sumY2 = 0.0;
+         sumX2 = sumY2;
+         sumY = sumX2;
+         sumX = sumY;
+         sumXY = sumX;
+         for( sp->j = windowStart; sp->j <= sp->today; sp->j += 1 )
+         {
+            x = sp->x_inReal0[sp->j & sp->xMask] - sp->shiftX;
+            sumX += x;
+            sumX2 += x * x;
+            y = sp->x_inReal1[sp->j & sp->xMask] - sp->shiftY;
+            sumXY += x * y;
+            sumY += y;
+            sumY2 += y * y;
+         }
+         ssX = sumX2 - sumX * sumX * sp->invPeriod;
+         ssY = sumY2 - sumY * sumY * sp->invPeriod;
+         spXY = sumXY - sumX * sumY * sp->invPeriod;
+      }
+      sp->peakX2 = sumX2;
+      sp->peakY2 = sumY2;
       /* A sum of squares is non-negative by definition, but this one is
        * extracted as a difference, so its SIGN is not guaranteed on a window
        * sitting inside a flat stretch. Enforce the invariant HERE and not at
-       * the divide: a negative ssX always reseeds on the same bar (it makes
-       * the first trigger's `negative < non-negative` true whenever sumX2 is
-       * positive, and sumX2 == 0 reduces that trigger to `ssX < 0`), so the
-       * divide below can rely on both being >= 0 and needs no sign test of
-       * its own. CHANGING THE TRIGGERS MEANS RE-CHECKING THIS.
+       * the divide: a negative ssX always reseeds on the same bar, because
+       * the peak it is compared with is never negative, so the divide below
+       * can rely on both being >= 0 and needs no sign test of its own.
+       * CHANGING THE TRIGGERS MEANS RE-CHECKING THIS.
        */
       if( ssX < 0.0 )
       {
@@ -701,21 +804,19 @@ static void TA_CORREL_StepImpl( struct TA_CORREL_Stream *sp, double inReal0, dou
     *
     * sqrt(ssX*ssY) rather than sqrt(ssX)*sqrt(ssY): the guard has already
     * established both are positive, so the product needs no protection from
-    * a negative operand, and the second square root is worth ~25% of the
-    * runtime.
+    * a negative operand, and the second square root is worth ~14% of this
+    * function's runtime (measured, #395).
     *
-    * The product CAN overflow to +Inf, and the one-root form is chosen with
-    * that known. TA_REAL_MAX bounds optional PARAMETERS; a batch call's input
-    * arrays are not range-checked, so ssX and ssY are bounded only by the
-    * double range and their product exceeds it once |x| passes ~1e154. The
-    * two-root form would not overflow there -- but the form this replaces
-    * built exactly the same product (it tested ssX*ssY against TA_EPSILON), so
-    * the exposure is unchanged, and an Inf here yields 0.0 rather than a wrong
-    * correlation. Trading a quarter of the runtime for a case that already
-    * behaved this way, on inputs 117 orders past any price, is not a trade
-    * worth making. Revisit only if input range-checking is ever added.
+    * The product is then tested on its own, because neither factor's test
+    * implies it: at that fourth power it underflows to exactly 0.0 while ssX
+    * and ssY are still ordinary normals (#395). A zero divisor there gives
+    * NaN, which the clamp below does NOT catch -- NaN fails both comparisons
+    * -- or an infinity the clamp rewrites into a perfect correlation. Exact,
+    * not a band: an absolute band on the product is the #253 defect at a new
+    * address. At the other end the product overflows to +Inf and the quotient
+    * is 0.0, the degenerate answer anyway.
     */
-   if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 )
+   if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 && ssX * ssY > 0.0 )
    {
       tempReal = spXY / sqrt(ssX * ssY);
       /* A correlation coefficient cannot leave [-1,1]; rounding in the
@@ -724,9 +825,9 @@ static void TA_CORREL_StepImpl( struct TA_CORREL_Stream *sp, double inReal0, dou
       if( tempReal > 1.0 )
       {
          tempReal = 1.0;
-      } else if( tempReal < 0 - 1.0 )
+      } else if( tempReal < -1.0 )
       {
-         tempReal = 0 - 1.0;
+         tempReal = -1.0;
       }
       *outReal= tempReal;
    } else 
@@ -734,14 +835,13 @@ static void TA_CORREL_StepImpl( struct TA_CORREL_Stream *sp, double inReal0, dou
       *outReal= 0.0;
    }
    /* Remove the trailing values (prepares the next window). */
-   sp->leavingX = trailingX * trailingX;
-   sp->leavingY = trailingY * trailingY;
    sumX -= trailingX;
-   sumX2 -= sp->leavingX;
+   sumX2 -= trailingX * trailingX;
    sumXY -= trailingX * trailingY;
    sumY -= trailingY;
-   sumY2 -= sp->leavingY;
+   sumY2 -= trailingY * trailingY;
    sp->today += 1;
+   sp->cur_outReal = *outReal;
    sp->sumXY = sumXY;
    sp->sumX = sumX;
    sp->sumY = sumY;
@@ -749,33 +849,12 @@ static void TA_CORREL_StepImpl( struct TA_CORREL_Stream *sp, double inReal0, dou
    sp->sumY2 = sumY2;
 }
 
-static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_CORREL_OpenBody( struct TA_CORREL_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_CORREL_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inReal0 || !inReal1 || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       double sumXY = 0.0;
@@ -792,8 +871,8 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
       double ssX;
       double ssY;
       double spXY;
-      double leavingX = 0.0;
-      double leavingY = 0.0;
+      double peakX2 = 0.0;
+      double peakY2 = 0.0;
       double tempReal;
       double invPeriod = 0.0;
       int lookbackTotal = 0;
@@ -833,9 +912,10 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
        * 1e-5 spread that is three of them, and the correlation of two perfectly
        * correlated series came back as 0, as -1, or as -1.73 (#242).
        *
-       * Anchor on the first window value here; every later re-anchor uses the
-       * window mean, which is better centred but costs a pass this one cannot
-       * afford before the sums exist.
+       * Anchor on the first window value here; a rebuild anchors on the window
+       * mean instead (or on a window value when the mean leaves the window
+       * flat), which is better centred but costs a pass this one cannot afford
+       * before the sums exist.
        */
       shiftX = inReal0[trailingIdx];
       shiftY = inReal1[trailingIdx];
@@ -858,8 +938,8 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
       today = startIdx;
       outIdx = 0;
       barsSinceReseed = 32 * optInTimePeriod;
-      leavingX = 0.0;
-      leavingY = 0.0;
+      peakX2 = sumX2;
+      peakY2 = sumY2;
       do
       {
          /* Add the incoming value, measured against the shift. */
@@ -870,24 +950,20 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
          sumXY += x * y;
          sumY += y;
          sumY2 += y * y;
+         peakX2 = (sumX2 > peakX2) ? sumX2 : peakX2;
+         peakY2 = (sumY2 > peakY2) ? sumY2 : peakY2;
          ssX = sumX2 - sumX * sumX * invPeriod;
          ssY = sumY2 - sumY * sumY * invPeriod;
          spXY = sumXY - sumX * sumY * invPeriod;
-         /* Re-anchor and rebuild with a fresh two-pass when the shift has gone
-          * stale. Same three triggers as TA_VAR: either sum of squares has shrunk
-          * below 1e-6 of the squared deviations it is extracted from; OR the value
-          * the PREVIOUS bar removed sat so far from the shift that its squared term
-          * dwarfs what remains (a large outlier transiting the window buries the
-          * small terms below its ulp, and the residue it leaves is cancellation
-          * garbage); OR at least every 32 windows, so a slow drift stays bounded
-          * however long the series runs.
-          *
-          * One bar late is correct, not a compromise. leavingX/leavingY are set by
-          * the removal at the BOTTOM of the loop, so the bar on which the outlier
-          * actually leaves still computes its own output from sums that legitimately
-          * contain it. The trigger then fires on the NEXT bar -- the first one whose
-          * sums carry the residue -- and the reseed below recomputes that bar's
-          * output before it is written. No bar is ever emitted from the residue.
+         /* Rebuild with a fresh two-pass when either sum of squares has shrunk
+          * below 1e-6 of the LARGEST one held since the last rebuild, or at least
+          * every 32 windows. Measure against that peak, not the current sum: the
+          * rounding the running sums carry scales with the peak, so once a series
+          * settles back near its shift, or an outlier leaves the window, the
+          * current sum holds nothing but that rounding. Each side keeps its own
+          * peak: one peak shared by two series of different scale fires on every
+          * bar. The collapse is seen on the first bar whose sums carry it, and the
+          * rebuild recomputes that bar's output before it is written.
           *
           * The triggers watch ssX and ssY only, never spXY. A vanishing spXY is a
           * legitimate answer - two uncorrelated series - not a loss of digits, and
@@ -900,7 +976,7 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
           * startIdx-lookbackTotal+outIdx, which is >= outIdx.
           */
          barsSinceReseed -= 1;
-         if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 || leavingX > 1000000.0 * sumX2 || leavingY > 1000000.0 * sumY2 || barsSinceReseed <= 0 )
+         if( ssX < 0.000001 * peakX2 || ssY < 0.000001 * peakY2 || barsSinceReseed <= 0 )
          {
             barsSinceReseed = 32 * optInTimePeriod;
             windowStart = today - lookbackTotal;
@@ -935,14 +1011,50 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
             ssX = sumX2 - sumX * sumX * invPeriod;
             ssY = sumY2 - sumY * sumY * invPeriod;
             spXY = sumXY - sumX * sumY * invPeriod;
+            /* A side flat to within the rounding of its own mean leaves its sum of
+             * squares at that rounding, which would fire the trigger again on every
+             * bar. Anchored on one of its own values it cannot, short of squares
+             * that underflow. sumXY depends on both shifts, so all five sums are
+             * redone.
+             */
+            if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 )
+            {
+               if( ssX < 0.000001 * sumX2 )
+               {
+                  shiftX = inReal0[today];
+               }
+               if( ssY < 0.000001 * sumY2 )
+               {
+                  shiftY = inReal1[today];
+               }
+               sumY2 = 0.0;
+               sumX2 = sumY2;
+               sumY = sumX2;
+               sumX = sumY;
+               sumXY = sumX;
+               for( j = windowStart; j <= today; j += 1 )
+               {
+                  x = inReal0[j] - shiftX;
+                  sumX += x;
+                  sumX2 += x * x;
+                  y = inReal1[j] - shiftY;
+                  sumXY += x * y;
+                  sumY += y;
+                  sumY2 += y * y;
+               }
+               ssX = sumX2 - sumX * sumX * invPeriod;
+               ssY = sumY2 - sumY * sumY * invPeriod;
+               spXY = sumXY - sumX * sumY * invPeriod;
+            }
+            peakX2 = sumX2;
+            peakY2 = sumY2;
             /* A sum of squares is non-negative by definition, but this one is
              * extracted as a difference, so its SIGN is not guaranteed on a window
              * sitting inside a flat stretch. Enforce the invariant HERE and not at
-             * the divide: a negative ssX always reseeds on the same bar (it makes
-             * the first trigger's `negative < non-negative` true whenever sumX2 is
-             * positive, and sumX2 == 0 reduces that trigger to `ssX < 0`), so the
-             * divide below can rely on both being >= 0 and needs no sign test of
-             * its own. CHANGING THE TRIGGERS MEANS RE-CHECKING THIS.
+             * the divide: a negative ssX always reseeds on the same bar, because
+             * the peak it is compared with is never negative, so the divide below
+             * can rely on both being >= 0 and needs no sign test of its own.
+             * CHANGING THE TRIGGERS MEANS RE-CHECKING THIS.
              */
             if( ssX < 0.0 )
             {
@@ -977,21 +1089,19 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
           *
           * sqrt(ssX*ssY) rather than sqrt(ssX)*sqrt(ssY): the guard has already
           * established both are positive, so the product needs no protection from
-          * a negative operand, and the second square root is worth ~25% of the
-          * runtime.
+          * a negative operand, and the second square root is worth ~14% of this
+          * function's runtime (measured, #395).
           *
-          * The product CAN overflow to +Inf, and the one-root form is chosen with
-          * that known. TA_REAL_MAX bounds optional PARAMETERS; a batch call's input
-          * arrays are not range-checked, so ssX and ssY are bounded only by the
-          * double range and their product exceeds it once |x| passes ~1e154. The
-          * two-root form would not overflow there -- but the form this replaces
-          * built exactly the same product (it tested ssX*ssY against TA_EPSILON), so
-          * the exposure is unchanged, and an Inf here yields 0.0 rather than a wrong
-          * correlation. Trading a quarter of the runtime for a case that already
-          * behaved this way, on inputs 117 orders past any price, is not a trade
-          * worth making. Revisit only if input range-checking is ever added.
+          * The product is then tested on its own, because neither factor's test
+          * implies it: at that fourth power it underflows to exactly 0.0 while ssX
+          * and ssY are still ordinary normals (#395). A zero divisor there gives
+          * NaN, which the clamp below does NOT catch -- NaN fails both comparisons
+          * -- or an infinity the clamp rewrites into a perfect correlation. Exact,
+          * not a band: an absolute band on the product is the #253 defect at a new
+          * address. At the other end the product overflows to +Inf and the quotient
+          * is 0.0, the degenerate answer anyway.
           */
-         if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 )
+         if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 && ssX * ssY > 0.0 )
          {
             tempReal = spXY / sqrt(ssX * ssY);
             /* A correlation coefficient cannot leave [-1,1]; rounding in the
@@ -1000,9 +1110,9 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
             if( tempReal > 1.0 )
             {
                tempReal = 1.0;
-            } else if( tempReal < 0 - 1.0 )
+            } else if( tempReal < -1.0 )
             {
-               tempReal = 0 - 1.0;
+               tempReal = -1.0;
             }
             outReal[outIdx++ * outStride] = tempReal;
          } else 
@@ -1010,13 +1120,11 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
             outReal[outIdx++ * outStride] = 0.0;
          }
          /* Remove the trailing values (prepares the next window). */
-         leavingX = trailingX * trailingX;
-         leavingY = trailingY * trailingY;
          sumX -= trailingX;
-         sumX2 -= leavingX;
+         sumX2 -= trailingX * trailingX;
          sumXY -= trailingX * trailingY;
          sumY -= trailingY;
-         sumY2 -= leavingY;
+         sumY2 -= trailingY * trailingY;
          today += 1;
       } while( today <= endIdx );
       *outNBElement= outIdx;
@@ -1033,8 +1141,8 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
       sp->sumY2 = sumY2;
       sp->shiftX = shiftX;
       sp->shiftY = shiftY;
-      sp->leavingX = leavingX;
-      sp->leavingY = leavingY;
+      sp->peakX2 = peakX2;
+      sp->peakY2 = peakY2;
       sp->invPeriod = invPeriod;
       sp->lookbackTotal = lookbackTotal;
       sp->trailingIdx = trailingIdx;
@@ -1048,12 +1156,8 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
       sp->xMask = sp->xPhys - 1;
       sp->x_inReal0 = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inReal0 ) { TA_CORREL_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inReal0 = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inReal0 ) { TA_CORREL_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       sp->x_inReal1 = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inReal1 ) { TA_CORREL_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inReal1 = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inReal1 ) { TA_CORREL_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       { int fillJ;
         for( fillJ = historyLen - sp->xCap; fillJ < historyLen; fillJ++ )
         {
@@ -1063,9 +1167,46 @@ static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const do
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CORREL_OpenFillFrame( struct TA_CORREL_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_CORREL_OpenBody( stream, inReal0, inReal1, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_CORREL_OpenSinkFrame( struct TA_CORREL_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_CORREL_OpenBody( stream, inReal0, inReal1, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_CORREL_OpenImpl( struct TA_CORREL_Stream **stream, const double inReal0[], const double inReal1[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inReal0 || !inReal1 || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 30;
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_CORREL_OpenFillFrame( stream, inReal0, inReal1, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_CORREL_OpenSinkFrame( stream, inReal0, inReal1, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -1087,8 +1228,7 @@ TA_LIB_API TA_RetCode TA_CORREL_Open( TA_CORREL_Stream **stream, const double in
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal0 || !inReal1 || !outReal ) return TA_BAD_PARAM;
    return TA_CORREL_OpenInternal( stream, inReal0, inReal1, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -1097,8 +1237,7 @@ TA_LIB_API TA_RetCode TA_CORREL_OpenAndFill( TA_CORREL_Stream **stream, const do
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal0 || !inReal1 || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal0 || (const void *)outReal == (const void *)inReal1 ) return TA_BAD_PARAM;
    return TA_CORREL_OpenAndFillInternal( stream, inReal0, inReal1, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -1112,40 +1251,231 @@ TA_RetCode TA_CORREL_OpenAndFillInternal( struct TA_CORREL_Stream **stream, cons
 
 TA_LIB_API TA_RetCode TA_CORREL_Update( TA_CORREL_Stream *stream, double inReal0, double inReal1, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal0 ) || !TA_IS_FINITE( inReal1 ) ) return TA_BAD_PARAM;
    TA_CORREL_StepImpl( stream, inReal0, inReal1, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_CORREL_Peek( const TA_CORREL_Stream *stream, double inReal0, double inReal1, double *outReal )
 {
-   struct TA_CORREL_Stream scratch;
+   const struct TA_CORREL_Stream *sp = stream;
+   double x;
+   double y;
+   double ssX;
+   double ssY;
+   double spXY;
+   double tempReal;
+   int windowStart;
+   int barsSinceReseed;
+   int j;
+   double peakX2;
+   double peakY2;
+   double shiftX;
+   double shiftY;
+   double sumX;
+   double sumX2;
+   double sumXY;
+   double sumY;
+   double sumY2;
+   double *x_inReal0;
+   double *x_inReal1;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
+   double pkVal1 = 0.0;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal0 ) || !TA_IS_FINITE( inReal1 ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.x_inReal0 = stream->xMirror_inReal0;
-   memcpy( scratch.x_inReal0, stream->x_inReal0, sizeof(double) * (size_t)stream->xPhys );
-   scratch.x_inReal1 = stream->xMirror_inReal1;
-   memcpy( scratch.x_inReal1, stream->x_inReal1, sizeof(double) * (size_t)stream->xPhys );
-   TA_CORREL_StepImpl( &scratch, inReal0, inReal1, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_CORREL_UpdateAndFill( TA_CORREL_Stream *stream, const double inReal0[], const double inReal1[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal0 || !inReal1 || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal0 || (const void *)outReal == (const void *)inReal1 ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   barsSinceReseed = sp->barsSinceReseed;
+   j = sp->j;
+   peakX2 = sp->peakX2;
+   peakY2 = sp->peakY2;
+   shiftX = sp->shiftX;
+   shiftY = sp->shiftY;
+   sumX = sp->sumX;
+   sumX2 = sp->sumX2;
+   sumXY = sp->sumXY;
+   sumY = sp->sumY;
+   sumY2 = sp->sumY2;
+   x_inReal0 = sp->x_inReal0;
+   x_inReal1 = sp->x_inReal1;
+   pkSlot0 = sp->today & sp->xMask;
+   pkVal0 = inReal0;
+   pkVal1 = inReal1;
+   /* Add the incoming value, measured against the shift. */
+   x = (((sp->today & sp->xMask) != pkSlot0) ? x_inReal0[sp->today & sp->xMask] : pkVal0) - shiftX;
+   sumX += x;
+   sumX2 += x * x;
+   y = (((sp->today & sp->xMask) != pkSlot0) ? x_inReal1[sp->today & sp->xMask] : pkVal1) - shiftY;
+   sumXY += x * y;
+   sumY += y;
+   sumY2 += y * y;
+   peakX2 = (sumX2 > peakX2) ? sumX2 : peakX2;
+   peakY2 = (sumY2 > peakY2) ? sumY2 : peakY2;
+   ssX = sumX2 - sumX * sumX * sp->invPeriod;
+   ssY = sumY2 - sumY * sumY * sp->invPeriod;
+   spXY = sumXY - sumX * sumY * sp->invPeriod;
+   /* Rebuild with a fresh two-pass when either sum of squares has shrunk
+    * below 1e-6 of the LARGEST one held since the last rebuild, or at least
+    * every 32 windows. Measure against that peak, not the current sum: the
+    * rounding the running sums carry scales with the peak, so once a series
+    * settles back near its shift, or an outlier leaves the window, the
+    * current sum holds nothing but that rounding. Each side keeps its own
+    * peak: one peak shared by two series of different scale fires on every
+    * bar. The collapse is seen on the first bar whose sums carry it, and the
+    * rebuild recomputes that bar's output before it is written.
+    *
+    * The triggers watch ssX and ssY only, never spXY. A vanishing spXY is a
+    * legitimate answer - two uncorrelated series - not a loss of digits, and
+    * reseeding on it would rebuild the window on every bar of ordinary data.
+    * This is where the analogy with TA_VAR stops: variance has one extracted
+    * quantity and all of it is signal.
+    *
+    * Reading the window here is safe when outReal aliases an input: the
+    * outputs written so far occupy [0, outIdx-1] while windowStart is
+    * startIdx-lookbackTotal+outIdx, which is >= outIdx.
+    */
+   barsSinceReseed -= 1;
+   if( ssX < 0.000001 * peakX2 || ssY < 0.000001 * peakY2 || barsSinceReseed <= 0 )
    {
-      if( !TA_IS_FINITE( inReal0[i] ) || !TA_IS_FINITE( inReal1[i] ) ) return TA_BAD_PARAM;
-      TA_CORREL_StepImpl( stream, inReal0[i], inReal1[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      barsSinceReseed = 32 * sp->optInTimePeriod;
+      windowStart = sp->today - sp->lookbackTotal;
+      /* Both means in one pass over the window: the rebuild below is the
+       * only O(period) work on this function's hot path, so it is walked
+       * twice, not three times.
+       */
+      tempReal = 0.0;
+      shiftY = 0.0;
+      for( j = windowStart; j <= sp->today; j += 1 )
+      {
+         tempReal += ((j & sp->xMask) != pkSlot0) ? x_inReal0[j & sp->xMask] : pkVal0;
+         shiftY += ((j & sp->xMask) != pkSlot0) ? x_inReal1[j & sp->xMask] : pkVal1;
+      }
+      shiftX = tempReal * sp->invPeriod;
+      shiftY = shiftY * sp->invPeriod;
+      sumY2 = 0.0;
+      sumX2 = sumY2;
+      sumY = sumX2;
+      sumX = sumY;
+      sumXY = sumX;
+      for( j = windowStart; j <= sp->today; j += 1 )
+      {
+         x = (((j & sp->xMask) != pkSlot0) ? x_inReal0[j & sp->xMask] : pkVal0) - shiftX;
+         sumX += x;
+         sumX2 += x * x;
+         y = (((j & sp->xMask) != pkSlot0) ? x_inReal1[j & sp->xMask] : pkVal1) - shiftY;
+         sumXY += x * y;
+         sumY += y;
+         sumY2 += y * y;
+      }
+      ssX = sumX2 - sumX * sumX * sp->invPeriod;
+      ssY = sumY2 - sumY * sumY * sp->invPeriod;
+      spXY = sumXY - sumX * sumY * sp->invPeriod;
+      /* A side flat to within the rounding of its own mean leaves its sum of
+       * squares at that rounding, which would fire the trigger again on every
+       * bar. Anchored on one of its own values it cannot, short of squares
+       * that underflow. sumXY depends on both shifts, so all five sums are
+       * redone.
+       */
+      if( ssX < 0.000001 * sumX2 || ssY < 0.000001 * sumY2 )
+      {
+         if( ssX < 0.000001 * sumX2 )
+         {
+            shiftX = ((sp->today & sp->xMask) != pkSlot0) ? x_inReal0[sp->today & sp->xMask] : pkVal0;
+         }
+         if( ssY < 0.000001 * sumY2 )
+         {
+            shiftY = ((sp->today & sp->xMask) != pkSlot0) ? x_inReal1[sp->today & sp->xMask] : pkVal1;
+         }
+         sumY2 = 0.0;
+         sumX2 = sumY2;
+         sumY = sumX2;
+         sumX = sumY;
+         sumXY = sumX;
+         for( j = windowStart; j <= sp->today; j += 1 )
+         {
+            x = (((j & sp->xMask) != pkSlot0) ? x_inReal0[j & sp->xMask] : pkVal0) - shiftX;
+            sumX += x;
+            sumX2 += x * x;
+            y = (((j & sp->xMask) != pkSlot0) ? x_inReal1[j & sp->xMask] : pkVal1) - shiftY;
+            sumXY += x * y;
+            sumY += y;
+            sumY2 += y * y;
+         }
+         ssX = sumX2 - sumX * sumX * sp->invPeriod;
+         ssY = sumY2 - sumY * sumY * sp->invPeriod;
+         spXY = sumXY - sumX * sumY * sp->invPeriod;
+      }
+      peakX2 = sumX2;
+      peakY2 = sumY2;
+      /* A sum of squares is non-negative by definition, but this one is
+       * extracted as a difference, so its SIGN is not guaranteed on a window
+       * sitting inside a flat stretch. Enforce the invariant HERE and not at
+       * the divide: a negative ssX always reseeds on the same bar, because
+       * the peak it is compared with is never negative, so the divide below
+       * can rely on both being >= 0 and needs no sign test of its own.
+       * CHANGING THE TRIGGERS MEANS RE-CHECKING THIS.
+       */
+      if( ssX < 0.0 )
+      {
+         ssX = 0.0;
+      }
+      if( ssY < 0.0 )
+      {
+         ssY = 0.0;
+      }
+   }
+   /* Output the new coefficient.
+    *
+    * Each sum of squares is tested against its OWN scale, not the pair
+    * against a fixed band. The product ssX*ssY carries the fourth power of
+    * the window's spread, so an absolute threshold on it rejects a perfectly
+    * well-defined correlation as soon as the data is small - and, worse,
+    * lets a pair of NEGATIVE sums through, their signs cancelling into a
+    * plausible-looking result of the wrong sign. Testing each factor
+    * separately is what forecloses both.
+    *
+    * The literal is TA_EPSILON. This is deliberately NOT TA_IS_ZERO_SCALED,
+    * whose fabs() would admit a LARGE NEGATIVE ssX -- exactly the operand
+    * that must never reach the square root. A plain `>` rejects it, and it
+    * is also the cheaper test: the two fabs() cost ~7% of this function's
+    * runtime, and buy a wrong answer.
+    *
+    * sqrt(ssX*ssY) rather than sqrt(ssX)*sqrt(ssY): the guard has already
+    * established both are positive, so the product needs no protection from
+    * a negative operand, and the second square root is worth ~14% of this
+    * function's runtime (measured, #395).
+    *
+    * The product is then tested on its own, because neither factor's test
+    * implies it: at that fourth power it underflows to exactly 0.0 while ssX
+    * and ssY are still ordinary normals (#395). A zero divisor there gives
+    * NaN, which the clamp below does NOT catch -- NaN fails both comparisons
+    * -- or an infinity the clamp rewrites into a perfect correlation. Exact,
+    * not a band: an absolute band on the product is the #253 defect at a new
+    * address. At the other end the product overflows to +Inf and the quotient
+    * is 0.0, the degenerate answer anyway.
+    */
+   if( ssX > 0.00000000000001 * sumX2 && ssY > 0.00000000000001 * sumY2 && ssX * ssY > 0.0 )
+   {
+      tempReal = spXY / sqrt(ssX * ssY);
+      /* A correlation coefficient cannot leave [-1,1]; rounding in the
+       * three sums can still put it a few ulp outside.
+       */
+      if( tempReal > 1.0 )
+      {
+         tempReal = 1.0;
+      } else if( tempReal < -1.0 )
+      {
+         tempReal = -1.0;
+      }
+      *outReal= tempReal;
+   } else 
+   {
+      *outReal= 0.0;
    }
    return TA_SUCCESS;
 }
@@ -1153,6 +1483,56 @@ TA_LIB_API TA_RetCode TA_CORREL_UpdateAndFill( TA_CORREL_Stream *stream, const d
 TA_LIB_API TA_RetCode TA_CORREL_Close( TA_CORREL_Stream *stream )
 {
    TA_CORREL_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CORREL_Value( const TA_CORREL_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CORREL_OutRange( const TA_CORREL_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CORREL_Advance( TA_CORREL_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_CORREL_Clone( const TA_CORREL_Stream *stream, TA_CORREL_Stream **clone )
+{
+   struct TA_CORREL_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_CORREL_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->x_inReal0 = NULL;
+   sp->x_inReal1 = NULL;
+   if( stream->x_inReal0 )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inReal0 = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inReal0 ) { TA_CORREL_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inReal0, stream->x_inReal0, sizeof(double) * copyN ); }
+   if( stream->x_inReal1 )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inReal1 = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inReal1 ) { TA_CORREL_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inReal1, stream->x_inReal1, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

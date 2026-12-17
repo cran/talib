@@ -93,6 +93,10 @@
  * without copying the implementation. The comparison here is bit-exact except
  * that two zeros of either sign are accepted for each other; the sign is
  * checked by the dedicated cross-tier arm in stream_verify, not here.
+ *
+ *   SERVER_VERIFY: all six at periods 2, 31 and 199, shape 0, both placements.
+ *   The large-period pass reaches 64 to 81; only 199 and the block boundary are
+ *   this file's to witness. Aliased calls cannot route.
  */
 
 /**** Headers ****/
@@ -102,6 +106,7 @@
 
 #include "ta_test_priv.h"
 #include "ta_utility.h"
+#include "server_verify.h"
 
 /**** External functions declarations. ****/
 /* None */
@@ -280,13 +285,11 @@ static void reExpected( RollingFunc which, int at, int period,
    case RE_WILLR:
       reNaiveWindow( reHigh, at, period, &lo, &hiOfHigh );
       reNaiveWindow( reLow,  at, period, &loOfLow, &hi );
-      /* Spelled exactly as the implementation does it -- dividing by
-       * (range / -100) is not bit-identical to dividing by the range and
-       * then scaling, and this comparison is bit-exact. */
-      {
-         double diff = (hiOfHigh - loOfLow) / (-100.0);
-         *exp0 = (diff != 0.0) ? (hiOfHigh - reClose[at]) / diff : 0.0;
-      }
+      /* The definition, and deliberately without the implementation's
+       * flat-window guard or its [-100,0] clamp: every shape here has a range
+       * of 3.0 with the close inside it, so neither is reachable, and an
+       * oracle carrying the clamp could not report it if it ever fired. */
+      *exp0 = ((hiOfHigh - reClose[at]) / (hiOfHigh - loOfLow)) * (-100.0);
       break;
    default:
       *exp0 = 0.0;
@@ -404,6 +407,47 @@ ErrorNumber test_func_rolling_extremum( TA_History *history )
                      }
                   }
 
+                  /* The routed slice. Deliberately thin: every extra call is a
+                   * round trip to four servers, and the axis the rest of the
+                   * suite misses is the period, not the shape or the length. */
+                  if( shape == 0 && len == 2*period + 1
+                      && (period == 2 || period == 31 || period == 199)
+                      && server_verify_active() )
+                  {
+                     const TA_Real *svIn[4];
+                     const TA_Real *svOut[3];
+                     int cmpBefore = server_verify_comparisons();
+                     ErrorNumber svErr;
+                     int n = 0;
+
+                     if( f == RE_MIDPRICE || f == RE_WILLR )
+                     {
+                        svIn[n++] = reHigh;
+                        svIn[n++] = reLow;
+                     }
+                     if( f != RE_MIDPRICE )
+                        svIn[n++] = reClose;
+                     svIn[n] = NULL;
+
+                     svOut[0] = reOut0;
+                     svOut[1] = (nbOut == 2) ? reOut1 : NULL;
+                     svOut[2] = NULL;
+
+                     svErr = server_verify( reName[f], startIdx, endIdx, RE_NB_BARS,
+                                            retCode, outBegIdx, outNBElement,
+                                            svIn, (double[]){ (double)period }, 1,
+                                            svOut, NULL );
+                     if( svErr != TA_TEST_PASS )
+                        return svErr;
+                     if( server_verify_comparisons() == cmpBefore )
+                     {
+                        printf( "Fail: rolling extremum %s(shape=%d,period=%d,[%d,%d]) "
+                                "routed but compared no server\n",
+                                reName[f], shape, period, startIdx, endIdx );
+                        return TA_SV_ROUTED_VACUOUS;
+                     }
+                  }
+
                   nbCase++;
                   if( period > 30 ) nbHeapCase++;
 
@@ -447,14 +491,12 @@ ErrorNumber test_func_rolling_extremum( TA_History *history )
     * no other test reaches, so a change that quietly stopped reaching it would
     * make this file look green for the wrong reason.
     */
-   if( nbHeapCase == 0 )
+   if( nbCase == 0 || nbHeapCase == 0 )
    {
-      printf( "Fail: no case ran at a period above the CIRCBUF stack buffer\n" );
+      printf( "Fail: rolling extremum sweep ran %d case(s), %d of them above the "
+              "CIRCBUF stack buffer -- neither may be zero\n", nbCase, nbHeapCase );
       return TA_REGTEST_ROLLING_EXTREMUM_VACUOUS;
    }
-
-   printf( "\n  Rolling extremum block scan: %d case(s) vs a naive window scan, "
-           "%d above the CIRCBUF stack buffer\n", nbCase, nbHeapCase );
 
    return TA_TEST_PASS;
 }

@@ -44,6 +44,8 @@
  *  -------------------------------------------------------------------
  *  112400 MF   First version.
  *  072026 MF,CC Add checkOracleValue (abs-near-zero / rel-away tolerance).
+ *  092526 MF,CC doRangeTestMulti restores the unstable periods it sweeps.
+ *  092926 MF,CC STC ignores 200 bars in the range envelope, as T3 does.
  *
  */
 
@@ -61,26 +63,22 @@
 #include <stdlib.h>
 #include <time.h>
 #include <math.h>
+#define TA_REGTEST_UNGUARDED_CALL
 #include "ta_test_priv.h"
+#include "test_codegen.h"
 #include "ta_utility.h"
 #include "ta_memory.h"
+#include "meta_ride.h"
 
 
 /**** External functions declarations. ****/
 /* None */
 
 /**** External variables declarations. ****/
-extern int nbProfiledCall;
-extern double timeInProfiledCall;
-extern double worstProfiledCall;
-extern int insufficientClockPrecision;
 
 /**** Global variables definitions.    ****/
 
 /* Global temporary buffers used while testing. */
-#define RESV_PATTERN_MEMGUARD_1   (2.4789205E-150)
-#define RESV_PATTERN_MEMGUARD_2   (4.2302468E-165)
-
 #define RESV_PATTERN_PREFIX       (9.1349043E-200)
 #define RESV_PATTERN_SUFFIX       (8.1489031E-158)
 #define RESV_PATTERN_IMPROBABLE   (-2.849284E-199)
@@ -93,13 +91,13 @@ extern int insufficientClockPrecision;
 #define TA_BUF_SUFFIX 100
 #define TA_BUF_SIZE   (TA_BUF_PREFIX+MAX_NB_TEST_ELEMENT+TA_BUF_SUFFIX)
 
+#define TA_RANGE_SUFFIX 8
+
 #define TA_NB_OUT 3
 #define TA_NB_IN  1
 #define TA_NB_OUT_IN (TA_NB_OUT+TA_NB_IN)
 
-TA_Real memoryGuard1 = RESV_PATTERN_MEMGUARD_1; /* Magic number to detect problem. */
 TA_Real buf[NB_GLOBAL_BUFFER][TA_NB_OUT_IN][TA_BUF_SIZE];     /* The global buffers. */
-TA_Real memoryGuard2 = RESV_PATTERN_MEMGUARD_2; /* Magic number to detect problem. */
 
 #define NB_TOTAL_ELEMENTS (sizeof(buf)/sizeof(TA_Real))
 
@@ -128,9 +126,42 @@ static int dataWithinReasonableRange( TA_Real val1, TA_Real val2,
                                       TA_FuncUnstId unstId,
                                       unsigned int integerTolerance );
 
+/* The grace of the sweep in progress: bars the convergence envelope leaves
+ * uncompared, counted from the start of the output plus the unstable period.
+ * 0 is the default, chosen by the unstable id in dataWithinReasonableRange();
+ * doRangeTestMulti sets a caller's own, and clears it when the sweep ends. */
+static unsigned int g_rangePeriodToIgnore = 0;
+
+/* Values the sweep in progress actually held to a tolerance, counted where
+ * the comparison is made. A TA_STABLE_CONVERGING sweep whose grace swallows
+ * every reachable bar compares nothing and would pass: doRangeTestMulti fails
+ * it instead, so a grace, a lookback or a corpus that outgrows the data is
+ * caught rather than waived. */
+static unsigned long g_rangeNbCompared = 0;
+
+static unsigned int rangeGrace( TA_FuncUnstId unstId )
+{
+   if( g_rangePeriodToIgnore != 0 )
+      return g_rangePeriodToIgnore;
+   switch( unstId )
+   {
+   case TA_FUNC_UNST_T3:
+   /* STC's two stochastic stages amplify the slow EMA's transient: at 150
+    * the sweep fails on every seed. */
+   case TA_FUNC_UNST_STC:
+   /* SWAK_BP's pole radius is 0.97 at its defaults: the seed's transient is
+    * still 4% of its start at bar 100. */
+   case TA_FUNC_UNST_SWAK_BP:
+      return 200;
+   default:
+      return 100;
+   }
+}
+
 static ErrorNumber doRangeTestForOneOutput( RangeTestFunction testFunction,
                                             TA_RangeStability stability,
-                                            TA_FuncUnstId unstId,
+                                            const TA_FuncUnstId *unstIds,
+                                            int nbUnstIds,
                                             void *opaqueData,
                                             unsigned int outputNb,
                                             unsigned int integerTolerance );
@@ -138,17 +169,6 @@ static ErrorNumber doRangeTestForOneOutput( RangeTestFunction testFunction,
 static TA_RangeStability classify_range_stability( TA_FuncUnstId unstId,
                                                    unsigned int integerTolerance );
 
-static TA_RetCode CallTestFunction( RangeTestFunction testFunction,
-                                    TA_Integer    startIdx,
-                                    TA_Integer    endIdx,
-                                    TA_Real      *outputBuffer,
-                                    TA_Integer   *outputBufferInt,
-                                    TA_Integer   *outBegIdx,
-                                    TA_Integer   *outNbElement,
-                                    TA_Integer   *lookback,
-                                    void         *opaqueData,
-                                    unsigned int  outputNb,
-                                    unsigned int *isOutputInteger );
 
 /**** Local variables definitions.     ****/
 
@@ -194,6 +214,10 @@ ErrorNumber allocLib()
    return TA_TEST_PASS;
 }
 
+static long rejectedJudged;
+static long rejectedWroteRange;
+static long rideMismatchesReported;
+
 ErrorNumber freeLib()
 {
    TA_RetCode retCode;
@@ -208,7 +232,73 @@ ErrorNumber freeLib()
       return TA_TESTUTIL_SHUTDOWN_FAILED;
    }
 
+   if( meta_ride_mismatches() > rideMismatchesReported )
+   {
+      printf( "Failed: %ld call(s) contradicted their function's metadata\n",
+              meta_ride_mismatches() - rideMismatchesReported );
+      rideMismatchesReported = meta_ride_mismatches();
+      return TA_META_RIDE_MISMATCH;
+   }
+
+   if( rejectedWroteRange > 0 )
+   {
+      printf( "Failed: %ld rejected TA_CallFunc call(s) wrote a range out-parameter\n",
+              rejectedWroteRange );
+      rejectedWroteRange = 0;
+      return TA_REJECTED_CALL_WROTE_RANGE;
+   }
+
    return TA_TEST_PASS;
+}
+
+#define RANGE_SENTINEL (-7654321)
+
+TA_RetCode regtest_guarded_call( const TA_ParamHolder *params,
+                                 TA_Integer startIdx, TA_Integer endIdx,
+                                 TA_Integer *outBegIdx, TA_Integer *outNbElement )
+{
+   TA_Integer keptBeg, keptNb;
+   TA_RetCode retCode;
+
+   if( !outBegIdx || !outNbElement )
+      return TA_CallFunc( params, startIdx, endIdx, outBegIdx, outNbElement );
+
+   keptBeg = *outBegIdx;
+   keptNb  = *outNbElement;
+   *outBegIdx = *outNbElement = RANGE_SENTINEL;
+   retCode = TA_CallFunc( params, startIdx, endIdx, outBegIdx, outNbElement );
+
+   if( retCode == TA_SUCCESS )
+   {
+      meta_ride_call( params, startIdx, endIdx, *outBegIdx, *outNbElement );
+      return retCode;
+   }
+
+   /* Nothing is held after an allocation failure or an internal error. */
+   if( retCode != TA_ALLOC_ERR && !( (int)retCode >= 5000 && (int)retCode <= 5999 ) )
+   {
+      rejectedJudged++;
+      if( *outBegIdx != RANGE_SENTINEL || *outNbElement != RANGE_SENTINEL )
+      {
+         if( rejectedWroteRange++ < 8 )
+            printf( "Failed: TA_CallFunc( %d, %d ) answered %d and wrote the range (%d, %d)\n",
+                    (int)startIdx, (int)endIdx, (int)retCode,
+                    (int)*outBegIdx, (int)*outNbElement );
+      }
+   }
+   *outBegIdx    = keptBeg;
+   *outNbElement = keptNb;
+   return retCode;
+}
+
+long regtest_rejected_calls_judged( void )
+{
+   return rejectedJudged;
+}
+
+long regtest_rejected_calls_wrote_range( void )
+{
+   return rejectedWroteRange;
 }
 
 void reportError( const char *str, TA_RetCode retCode )
@@ -362,21 +452,6 @@ ErrorNumber checkForNAN( const TA_Real *buffer,
          printf( "Fail: Out of range writing in suffix buffer (%d,%f)\n", idx, theBuffer[idx] );
          return TA_TEST_TFRR_OVERLAP_OR_NAN_5;
       }
-
-      idx++;
-   }
-
-   /* Make sure the global memory guard are untouch. */
-   if( memoryGuard1 != RESV_PATTERN_MEMGUARD_1 )
-   {
-      printf( "Fail: MemoryGuard1 have been modified (%f,%f)\n", memoryGuard1, RESV_PATTERN_MEMGUARD_1 );
-      return TA_TEST_TFRR_OVERLAP_OR_NAN_6;
-   }
-
-   if( memoryGuard2 != RESV_PATTERN_MEMGUARD_2 )
-   {
-      printf( "Fail: MemoryGuard2 have been modified (%f,%f)\n", memoryGuard2, RESV_PATTERN_MEMGUARD_2 );
-      return TA_TEST_TFRR_OVERLAP_OR_NAN_7;
    }
 
    /* Everything looks good! */
@@ -409,6 +484,51 @@ ErrorNumber checkSameContent( TA_Real *buffer1,
    }
 
    return TA_TEST_PASS;
+}
+
+static ErrorNumber checkSameOutputTol( const TA_Real *buffer1,
+                                       const TA_Real *buffer2,
+                                       int approx )
+{
+   const TA_Real *theBuffer1;
+   const TA_Real *theBuffer2;
+   unsigned int i;
+
+   theBuffer1 = buffer1 - TA_BUF_PREFIX;
+   theBuffer2 = buffer2 - TA_BUF_PREFIX;
+
+   for( i=0; i < TA_BUF_SIZE; i++ )
+   {
+      if( !approx ||
+          (theBuffer1[i] == RESV_PATTERN_SUFFIX) || (theBuffer1[i] == RESV_PATTERN_PREFIX) ||
+          (theBuffer2[i] == RESV_PATTERN_SUFFIX) || (theBuffer2[i] == RESV_PATTERN_PREFIX) )
+      {
+         if( memcmp( &theBuffer1[i], &theBuffer2[i], sizeof(TA_Real) ) != 0 )
+         {
+            printf( "Fail: two outputs expected identical differ at [%d]: %.17g (%a) vs %.17g (%a)\n",
+                     i, theBuffer1[i], theBuffer1[i], theBuffer2[i], theBuffer2[i] );
+            return TA_TEST_TFRR_CHECK_SAME_CONTENT;
+         }
+      }
+      else if( !TA_REAL_EQ( theBuffer1[i], theBuffer2[i], 1e-12 ) )
+      {
+         printf( "Fail: two implementations differ at [%d]: %.17g vs %.17g\n",
+                  i, theBuffer1[i], theBuffer2[i] );
+         return TA_TEST_TFRR_CHECK_SAME_CONTENT;
+      }
+   }
+
+   return TA_TEST_PASS;
+}
+
+ErrorNumber checkSameOutput( TA_Real *buffer1, TA_Real *buffer2 )
+{
+   return checkSameOutputTol( buffer1, buffer2, 0 );
+}
+
+ErrorNumber checkSameOutputApprox( TA_Real *buffer1, TA_Real *buffer2 )
+{
+   return checkSameOutputTol( buffer1, buffer2, 1 );
 }
 
 ErrorNumber checkSameContentApprox( TA_Real *buffer1,
@@ -579,6 +699,98 @@ static TA_RangeStability classify_range_stability( TA_FuncUnstId unstId,
    return TA_STABLE_EPSILON;
 }
 
+void sweep_set_unstable( const TA_FuncUnstId *ids, int nbIds, unsigned int value )
+{
+   int i;
+   for( i = 0; i < nbIds; i++ )
+      TA_SetUnstablePeriod( ids[i], value );
+}
+
+/* 1023 filter characters hold at most 512 non-empty entries. */
+#define FILTER_COPY_SIZE 1024
+static unsigned char g_filterEntryHit[FILTER_COPY_SIZE / 2];
+
+/* Tries EVERY entry, never just up to the first hit: an entry is reported as
+ * unmatched unless it matched something itself, and with RSI,STOCHRSI the name
+ * STOCHRSI matches both. */
+int filterMatches( const char *filter, const char *subject,
+                   FilterEntryMatches entryMatches )
+{
+   char copy[FILTER_COPY_SIZE];
+   char *token;
+   int idx, matched = 0;
+
+   if( filter == NULL )
+      return 1;
+
+   strncpy( copy, filter, sizeof(copy)-1 );
+   copy[sizeof(copy)-1] = '\0';
+
+   for( idx = 0, token = strtok( copy, "," ); token != NULL;
+        idx++, token = strtok( NULL, "," ) )
+   {
+      if( entryMatches( subject, token ) )
+      {
+         g_filterEntryHit[idx] = 1;
+         matched = 1;
+      }
+   }
+   return matched;
+}
+
+static int nameEntryMatches( const char *name, const char *entry )
+{
+   if( strlen(entry) <= 2 )
+      return codegen_short_filter_token_matches( name, entry );
+   return strstr( name, entry ) != NULL;
+}
+
+int filterMatchesName( const char *filter, const char *name )
+{
+   return filterMatches( filter, name, nameEntryMatches );
+}
+
+int filterUnmatchedReport( const char *filter )
+{
+   char copy[FILTER_COPY_SIZE];
+   char *token;
+   int idx, nbEntries = 0, nbUnmatched = 0;
+
+   if( filter == NULL )
+      return 0;
+
+   strncpy( copy, filter, sizeof(copy)-1 );
+   copy[sizeof(copy)-1] = '\0';
+
+   for( idx = 0, token = strtok( copy, "," ); token != NULL;
+        idx++, token = strtok( NULL, "," ) )
+   {
+      nbEntries++;
+      if( g_filterEntryHit[idx] )
+         continue;
+      if( nbUnmatched++ == 0 )
+         printf( "\nFAILED: --function matched nothing for:" );
+      printf( " %s", token );
+   }
+
+   if( nbEntries == 0 )
+   {
+      printf( "\nFAILED: --function= names no entry, so nothing ran.\n" );
+      return 1;
+   }
+   if( nbUnmatched == 0 )
+      return 0;
+
+   printf( "\n" );
+   printf( "        An entry must match a GROUP TAG in ta_regtest.c's DO_TEST list\n" );
+   printf( "        (plain run and --codegen) or a function name (--codegen,\n" );
+   printf( "        --xlang-hash and --ref).\n" );
+   printf( "        Some functions have no hand-written group (the plain vector\n" );
+   printf( "        math, OBV): reach those with --codegen or\n" );
+   printf( "        --xlang-hash, or add the name to its group's tag.\n" );
+   return nbUnmatched;
+}
+
 ErrorNumber doRangeTest( RangeTestFunction testFunction,
                          TA_FuncUnstId unstId,
                          void *opaqueData,
@@ -600,8 +812,26 @@ ErrorNumber doRangeTestEx( RangeTestFunction testFunction,
                            unsigned int nbOutput,
                            unsigned int integerTolerance )
 {
+   /* One id is the common case; the set form below is the general one. */
+   return doRangeTestMulti( testFunction, stability,
+                            &unstId, unstId == TA_TEST_UNST_NONE ? 0 : 1,
+                            opaqueData, nbOutput, integerTolerance, 0 );
+}
+
+ErrorNumber doRangeTestMulti( RangeTestFunction testFunction,
+                              TA_RangeStability stability,
+                              const TA_FuncUnstId *unstIds,
+                              int nbUnstIds,
+                              void *opaqueData,
+                              unsigned int nbOutput,
+                              unsigned int integerTolerance,
+                              unsigned int periodToIgnore )
+{
    unsigned int outputNb;
+   unsigned int savedUnst[TA_FUNC_UNST_COUNT];
+   int id;
    ErrorNumber errNb;
+   TA_FuncUnstId unstId = nbUnstIds > 0 ? unstIds[0] : TA_TEST_UNST_NONE;
 
    /* Guard: keep the stability class and the unstable-period id consistent.
     *  - CONVERGING needs an unstable period to warm up the recursion (so the
@@ -610,8 +840,8 @@ ErrorNumber doRangeTestEx( RangeTestFunction testFunction,
     *    is the vestigial-flag trap that let a bug hide behind the loose
     *    convergence tolerance (IMI #14, MFI #4). Fail loudly instead.
     *  - SKIP is exempt: an accumulation seeded at startIdx may still legitimately
-    *    sweep an internal EMA's unstable period while its values are left
-    *    uncompared (e.g. ADOSC passes unstId=EMA with TA_DO_NOT_COMPARE). */
+    *    sweep an internal recursion's unstable period while its values are left
+    *    uncompared (e.g. SUPERTREND, through ATR). */
    if( stability == TA_STABLE_CONVERGING && unstId == TA_TEST_UNST_NONE )
    {
       printf( "Fail: doRangeTest CONVERGING class has no unstable-period id\n" );
@@ -629,23 +859,45 @@ ErrorNumber doRangeTestEx( RangeTestFunction testFunction,
       return TA_TESTUTIL_DRT_STABILITY_MISMATCH;
    }
 
+   /* The caller gets back the unstable periods it had. */
+   for( id = 0; id < TA_FUNC_UNST_COUNT; id++ )
+      savedUnst[id] = TA_GetUnstablePeriod( (TA_FuncUnstId)id );
+
+   g_rangePeriodToIgnore = periodToIgnore;
+   g_rangeNbCompared = 0;
+
    /* Test all the outputs individually. */
-   for( outputNb=0; outputNb < nbOutput; outputNb++ )
+   errNb = TA_TEST_PASS;
+   for( outputNb=0; errNb == TA_TEST_PASS && outputNb < nbOutput; outputNb++ )
    {
       errNb = doRangeTestForOneOutput( testFunction,
                                        stability,
-                                       unstId,
+                                       unstIds,
+                                       nbUnstIds,
                                        opaqueData,
                                        outputNb,
                                        integerTolerance );
       if( errNb != TA_TEST_PASS )
-      {
          printf( "Failed: For output #%d of %d\n", outputNb+1, nbOutput );
-         return errNb;
-      }
    }
 
-   return TA_TEST_PASS;
+   for( id = 0; id < TA_FUNC_UNST_COUNT; id++ )
+      TA_SetUnstablePeriod( (TA_FuncUnstId)id, savedUnst[id] );
+   g_rangePeriodToIgnore = 0;
+
+   /* The floor: a converging function the sweep never held to its envelope
+    * has not been range-tested. Nothing is reachable past
+    * MAX_RANGE_SIZE - lookback - 1 bars, so a grace at least that long, or a
+    * lookback that leaves fewer bars than the grace, lands here. */
+   if( errNb == TA_TEST_PASS && stability == TA_STABLE_CONVERGING
+       && g_rangeNbCompared == 0 )
+   {
+      printf( "Fail: doRangeTest CONVERGING sweep compared no value: every "
+              "reachable bar fell inside the grace (periodToIgnore %u, or the "
+              "id's own when 0)\n", periodToIgnore );
+      return TA_TESTUTIL_DRT_NO_COMPARISON;
+   }
+   return errNb;
 }
 
 void printRetCode( TA_RetCode retCode )
@@ -663,11 +915,15 @@ void printRetCode( TA_RetCode retCode )
 /**** Local functions definitions.     ****/
 static ErrorNumber doRangeTestForOneOutput( RangeTestFunction testFunction,
                                             TA_RangeStability stability,
-                                            TA_FuncUnstId unstId,
+                                            const TA_FuncUnstId *unstIds,
+                                            int nbUnstIds,
                                             void *opaqueData,
                                             unsigned int outputNb,
                                             unsigned int integerTolerance )
 {
+   /* The envelope needs one id to read the swept value back and to pick
+    * periodToIgnore; every member carries the same value, so the first will do. */
+   TA_FuncUnstId unstId = nbUnstIds > 0 ? unstIds[0] : TA_TEST_UNST_NONE;
    TA_RetCode retCode;
    TA_Integer refOutBeg, refOutNbElement, refLookback;
    TA_Integer fixSize;
@@ -702,11 +958,11 @@ static ErrorNumber doRangeTestForOneOutput( RangeTestFunction testFunction,
        * on the whole range by keeping that unstable period
        * to zero.
        */
-      TA_SetUnstablePeriod( unstId, 0 );
+      sweep_set_unstable( unstIds, nbUnstIds, 0 );
    }
 
    outputIsInteger = 0;
-   retCode = CallTestFunction( testFunction, 0, MAX_RANGE_END, refBuffer, refBufferInt,
+   retCode = testFunction( 0, MAX_RANGE_END, refBuffer, refBufferInt,
                            &refOutBeg, &refOutNbElement, &refLookback,
                            opaqueData, outputNb, &outputIsInteger );
 
@@ -765,7 +1021,7 @@ static ErrorNumber doRangeTestForOneOutput( RangeTestFunction testFunction,
       {
          for( unstablePeriod=0; unstablePeriod <= MAX_RANGE_SIZE; unstablePeriod++ )
          {
-            TA_SetUnstablePeriod( unstId, unstablePeriod );
+            sweep_set_unstable( unstIds, nbUnstIds, (unsigned int)unstablePeriod );
 
             errNb = doRangeTestFixSize( testFunction, opaqueData,
                                         refOutBeg, refOutNbElement, refLookback,
@@ -841,12 +1097,12 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
    (void)refLookback;
 
    /* Allocate the output buffer (+prefix and suffix memory guard). */
-   outputBuffer = (TA_Real *)TA_Malloc( (fixSize+2) * sizeof( TA_Real ) );
+   outputBuffer = (TA_Real *)TA_Malloc( (fixSize+1+TA_RANGE_SUFFIX) * sizeof( TA_Real ) );
 
    if( !outputBuffer )
       return TA_TESTUTIL_DRT_ALLOC_ERR;
 
-   outputBufferInt = (TA_Integer *)TA_Malloc( (fixSize+2) * sizeof( TA_Integer ) );
+   outputBufferInt = (TA_Integer *)TA_Malloc( (fixSize+1+TA_RANGE_SUFFIX) * sizeof( TA_Integer ) );
 
    if( !outputBufferInt )
    {
@@ -855,10 +1111,12 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
    }
 
    outputBuffer[0] = RESV_PATTERN_PREFIX;
-   outputBuffer[fixSize+1] = RESV_PATTERN_SUFFIX;
+   for( i=1; i <= TA_RANGE_SUFFIX; i++ )
+      outputBuffer[fixSize+i] = RESV_PATTERN_SUFFIX;
 
    outputBufferInt[0] = RESV_PATTERN_PREFIX_INT;
-   outputBufferInt[fixSize+1] = RESV_PATTERN_SUFFIX_INT;
+   for( i=1; i <= TA_RANGE_SUFFIX; i++ )
+      outputBufferInt[fixSize+i] = RESV_PATTERN_SUFFIX_INT;
 
    /* Initialize the outputs with improbable values. */
    for( i=1; i <= fixSize; i++ )
@@ -872,7 +1130,7 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
    {
       /* Call the TA function. */
       endIdx = startIdx+fixSize-1;
-      retCode = CallTestFunction( testFunction, startIdx, endIdx,
+      retCode = testFunction( startIdx, endIdx,
                               &outputBuffer[1], &outputBufferInt[1],
                               &outputBegIdx, &outputNbElement, &lookback,
                               opaqueData, outputNb, &outputIsInteger );
@@ -900,17 +1158,6 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
             {
                /* Whenever startIdx is greater than lookback, some data
                 * shall be return. Same idea with endIdx.
-                *
-                * Note:
-                *  some output will never start at the startIdx, particularly
-                *  when a TA function have multiple output. Usually, the first output
-                *  will be between startIdx/endIdx and other outputs may have a "gap"
-                *  from the startIdx.
-                *
-                * Example:
-                *    Stochastic %K is between startIdx/endIdx, but %D output will
-                *    have less data because it is a MA of %K. A gap will then
-                *    exist for the %D output.
                 */
                printf( "Fail: doRangeTestFixSize data missing (%d,%d,%d)\n", startIdx, endIdx, lookback );
 
@@ -922,7 +1169,7 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
          else
          {
             /* Some output was returned. Are the returned index correct? */
-            if( (outputBegIdx < startIdx) || (outputBegIdx > endIdx) || (outputBegIdx < refOutBeg))
+            if( (outputBegIdx != max(lookback,startIdx)) || (outputBegIdx > endIdx) || (outputBegIdx < refOutBeg))
             {
                printf( "Fail: doRangeTestFixSize bad outBegIdx\n" );
                printf( "Fail: doRangeTestFixSize (%d,%d,%d,%d,%d)\n", startIdx, endIdx, outputBegIdx, outputNbElement, fixSize );
@@ -937,7 +1184,8 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
                printf( "Fail: doRangeTestFixSize Incorrect outputNbElement\n" );
                printf( "Fail: doRangeTestFixSize (%d,%d,%d,%d,%d)\n", startIdx, endIdx, outputBegIdx, outputNbElement, fixSize );
                printf( "Fail: doRangeTestFixSize refOutBeg,refOutNbElement (%d,%d)\n", refOutBeg, refOutNbElement );
-               TA_Free(  outputBuffer );
+               TA_Free( outputBuffer );
+               TA_Free( outputBufferInt );
                return TA_TESTUTIL_DRT_BAD_OUTNBLEMENT;
             }
 
@@ -962,6 +1210,9 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
                    * "skip" is uniform across output types and cannot desync from
                    * the real path in dataWithinReasonableRange() (the legacy
                    * integerTolerance == TA_DO_NOT_COMPARE gate is kept too). */
+                  if( stability != TA_STABLE_SKIP
+                      && integerTolerance != TA_DO_NOT_COMPARE )
+                     g_rangeNbCompared++;
                   if( outputBufferInt[1+i] != refBufferInt[relativeIdx+i]
                       && stability != TA_STABLE_SKIP
                       && integerTolerance != TA_DO_NOT_COMPARE )
@@ -1011,18 +1262,7 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
             }
          }
 
-         /* Everything below is about MEMORY, not values, so it runs on BOTH arms.
-          * It used to sit inside the `else` above, which meant the zero-output
-          * call -- the one case where the contract says the function must not
-          * write at ALL -- was the one case with no guard on it whatsoever:
-          * neither the out-of-bound probe, nor the prefix, nor the suffix. A
-          * function that scribbled on the caller's output buffer and then
-          * reported zero elements was invisible here, and invisible to every
-          * value gate as well, there being no values to compare (issue #235).
-          * On that path outputSizeByOptimalLogic evaluates to 0, so the probe
-          * below reads slot 0 -- which is exactly the "wrote a value it then
-          * discarded" assertion.
-          */
+         /* Runs on both arms: a call that reports no output must write nothing. */
          /* Verify out-of-bound writing in the output buffer. */
          outputSizeByOptimalLogic = max(lookback,startIdx);
          if( outputSizeByOptimalLogic > endIdx )
@@ -1030,9 +1270,24 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
          else
             outputSizeByOptimalLogic = endIdx-outputSizeByOptimalLogic+1;
 
-         if( (fixSize != outputNbElement) && (outputBuffer[1+outputSizeByOptimalLogic] != RESV_PATTERN_IMPROBABLE) )
+         if( outputNbElement != outputSizeByOptimalLogic )
          {
-            printf( "Fail: doRangeTestFixSize out-of-bound output (%e)\n", outputBuffer[1+outputSizeByOptimalLogic] );
+            printf( "Fail: doRangeTestFixSize outNbElement %d, expected %d\n", outputNbElement, outputSizeByOptimalLogic );
+            printf( "Fail: doRangeTestFixSize (%d,%d,%d,%d,%d)\n", startIdx, endIdx, outputBegIdx, outputNbElement, fixSize );
+            printf( "Fail: doRangeTestFixSize refOutBeg,refOutNbElement (%d,%d)\n", refOutBeg, refOutNbElement );
+            TA_Free( outputBuffer );
+            TA_Free( outputBufferInt );
+            return TA_TESTUTIL_DRT_BAD_OUTNBLEMENT;
+         }
+
+         for( i=outputSizeByOptimalLogic; i < fixSize; i++ )
+         {
+            if( outputBuffer[1+i] != RESV_PATTERN_IMPROBABLE )
+               break;
+         }
+         if( i < fixSize )
+         {
+            printf( "Fail: doRangeTestFixSize out-of-bound output at [%d] (%e)\n", i, outputBuffer[1+i] );
             printf( "Fail: doRangeTestFixSize (%d,%d,%d,%d,%d)\n", startIdx, endIdx, outputBegIdx, outputNbElement, fixSize );
             printf( "Fail: doRangeTestFixSize refOutBeg,refOutNbElement (%d,%d)\n", refOutBeg, refOutNbElement );
             TA_Free( outputBuffer );
@@ -1040,9 +1295,14 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
             return TA_TESTUTIL_DRT_OUT_OF_BOUND_OUT;
          }
 
-         if( (fixSize != outputNbElement) && (outputBufferInt[1+outputSizeByOptimalLogic] != RESV_PATTERN_IMPROBABLE_INT) )
+         for( i=outputSizeByOptimalLogic; i < fixSize; i++ )
          {
-            printf( "Fail: doRangeTestFixSize out-of-bound output  (%d)\n", outputBufferInt[1+outputSizeByOptimalLogic] );
+            if( outputBufferInt[1+i] != RESV_PATTERN_IMPROBABLE_INT )
+               break;
+         }
+         if( i < fixSize )
+         {
+            printf( "Fail: doRangeTestFixSize out-of-bound output at [%d] (%d)\n", i, outputBufferInt[1+i] );
             printf( "Fail: doRangeTestFixSize (%d,%d,%d,%d,%d)\n", startIdx, endIdx, outputBegIdx, outputNbElement, fixSize );
             printf( "Fail: doRangeTestFixSize refOutBeg,refOutNbElement (%d,%d)\n", refOutBeg, refOutNbElement );
             TA_Free( outputBuffer );
@@ -1071,9 +1331,15 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
             return TA_TESTUTIL_DRT_BAD_PREFIX;
          }
 
-         if( outputBuffer[fixSize+1] != RESV_PATTERN_SUFFIX )
+         for( i=1; i <= TA_RANGE_SUFFIX; i++ )
          {
-            printf( "Fail: doRangeTestFixSize bad RESV_PATTERN_SUFFIX (%e)\n", outputBuffer[fixSize+1] );
+            if( (outputBuffer[fixSize+i] != RESV_PATTERN_SUFFIX) ||
+                (outputBufferInt[fixSize+i] != RESV_PATTERN_SUFFIX_INT) )
+               break;
+         }
+         if( i <= TA_RANGE_SUFFIX && outputBuffer[fixSize+i] != RESV_PATTERN_SUFFIX )
+         {
+            printf( "Fail: doRangeTestFixSize bad RESV_PATTERN_SUFFIX at [%d] (%e)\n", fixSize+i-1, outputBuffer[fixSize+i] );
             printf( "Fail: doRangeTestFixSize (%d,%d,%d,%d,%d)\n", startIdx, endIdx, outputBegIdx, outputNbElement, fixSize );
             printf( "Fail: doRangeTestFixSize refOutBeg,refOutNbElement (%d,%d)\n", refOutBeg, refOutNbElement );
             TA_Free( outputBuffer );
@@ -1081,9 +1347,9 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
             return TA_TESTUTIL_DRT_BAD_SUFFIX;
          }
 
-         if( outputBufferInt[fixSize+1] != RESV_PATTERN_SUFFIX_INT )
+         if( i <= TA_RANGE_SUFFIX )
          {
-            printf( "Fail: doRangeTestFixSize bad RESV_PATTERN_SUFFIX_INT (%d)\n", outputBufferInt[fixSize+1] );
+            printf( "Fail: doRangeTestFixSize bad RESV_PATTERN_SUFFIX_INT at [%d] (%d)\n", fixSize+i-1, outputBufferInt[fixSize+i] );
             printf( "Fail: doRangeTestFixSize (%d,%d,%d,%d,%d)\n", startIdx, endIdx, outputBegIdx, outputNbElement, fixSize );
             printf( "Fail: doRangeTestFixSize refOutBeg,refOutNbElement (%d,%d)\n", refOutBeg, refOutNbElement );
             TA_Free( outputBuffer );
@@ -1091,16 +1357,12 @@ static ErrorNumber doRangeTestFixSize( RangeTestFunction testFunction,
             return TA_TESTUTIL_DRT_BAD_SUFFIX;
          }
 
-         /* Clean-up for next test. */
-         if( outputIsInteger )
+         /* Reset both: a slot left over from the previous call would hide one
+          * this call failed to write. */
+         for( i=1; i <= fixSize; i++ )
          {
-            for( i=1; i <= fixSize; i++ )
-               outputBufferInt[i] = RESV_PATTERN_IMPROBABLE_INT;
-         }
-         else
-         {
-            for( i=1; i <= fixSize; i++ )
-               outputBuffer[i] = RESV_PATTERN_IMPROBABLE;
+            outputBuffer[i] = RESV_PATTERN_IMPROBABLE;
+            outputBufferInt[i] = RESV_PATTERN_IMPROBABLE_INT;
          }
 
          /* Skip some startIdx at random. Limit case are still
@@ -1156,6 +1418,19 @@ static int dataWithinReasonableRange( TA_Real val1, TA_Real val2,
     * compare (formerly signalled by integerTolerance == TA_DO_NOT_COMPARE). */
    if( stability == TA_STABLE_SKIP )
       return 1;
+
+   /* TA_STABLE_CONVERGING: inside the grace nothing is held, so it is decided
+    * first and not counted; past it the value is counted as compared whatever
+    * the branches below conclude, bit-identical included. */
+   if( stability == TA_STABLE_CONVERGING )
+   {
+      if( outputPosition + TA_GetUnstablePeriod( unstId ) + 1
+          <= rangeGrace( unstId ) )
+         return 1;
+      g_rangeNbCompared++;
+   }
+   else if( stability != TA_STABLE_SKIP )
+      g_rangeNbCompared++;
 
    /* Bitwise-identical is always coherent, incl. NaN==NaN (ACOS/ASIN
     * on out-of-domain price data). */
@@ -1237,22 +1512,11 @@ static int dataWithinReasonableRange( TA_Real val1, TA_Real val2,
     *                  place. This is useful for functions
     *                  that cannot be compare when changing
     *                  the range (like the accumulative
-    *                  algorithm used for TA_AD and TA_ADOSC).
+    *                  algorithm used for TA_AD).
     */
 
 
-   /* Some functions requires a longer unstable period.
-    * These are trap here.
-    */
-   switch( unstId )
-   {
-   case TA_FUNC_UNST_T3:
-      periodToIgnore = 200;
-      break;
-   default:
-      periodToIgnore = 100;
-      break;
-   }
+   periodToIgnore = rangeGrace( unstId );
 
    if( integerTolerance == 10 )
    {
@@ -1384,75 +1648,6 @@ static int dataWithinReasonableRange( TA_Real val1, TA_Real val2,
    return 1; /* Value equal within tolerance. */
 }
 
-static TA_RetCode CallTestFunction( RangeTestFunction testFunction,
-                                    TA_Integer    startIdx,
-                                    TA_Integer    endIdx,
-                                    TA_Real      *outputBuffer,
-                                    TA_Integer   *outputBufferInt,
-                                    TA_Integer   *outBegIdx,
-                                    TA_Integer   *outNbElement,
-                                    TA_Integer   *lookback,
-                                    void         *opaqueData,
-                                    unsigned int  outputNb,
-                                    unsigned int *isOutputInteger )
-{
-   /* Call the function and do profiling. */
-   TA_RetCode retCode;
-   double clockDelta;
-
-#ifdef WIN32
-   LARGE_INTEGER startClock;
-   LARGE_INTEGER endClock;
-#else
-   clock_t startClock;
-   clock_t endClock;
-#endif
-
-#ifdef WIN32
-   QueryPerformanceCounter(&startClock);
-#else
-   startClock = clock();
-#endif
-	retCode = testFunction( startIdx,
-                  endIdx,
-                  outputBuffer,
-                  outputBufferInt,
-                  outBegIdx,
-                  outNbElement,
-                  lookback,
-                  opaqueData,
-                  outputNb,
-                  isOutputInteger );
-
-	/* Profile only functions producing at least 20 values. */
-	if( *outNbElement < 20 )
-	{
-		return retCode;
-	}
-
-#ifdef WIN32
-   QueryPerformanceCounter(&endClock);
-   clockDelta = (double)((__int64)endClock.QuadPart - (__int64) startClock.QuadPart);
-#else
-   endClock = clock();
-   clockDelta = (double)(endClock - startClock);
-#endif
-
-   if( clockDelta <= 0 )
-   {
-	   insufficientClockPrecision = 1;
-   }
-   else
-   {
-      if( clockDelta > worstProfiledCall )
-         worstProfiledCall = clockDelta;
-      timeInProfiledCall += clockDelta;
-      nbProfiledCall++;
-   }
-
-   return retCode;
-}
-
 /* See ta_test_priv.h for the rationale (why relative-only is wrong for any
  * value that can cross zero). */
 int checkOracleValue( double got, double want,
@@ -1469,4 +1664,22 @@ int checkOracleValue( double got, double want,
    if( outErr )  *outErr  = ( relTerm >= absTol && aw > 0.0 ) ? ( ad / aw ) : ad;
 
    return ad <= ( absTol + relTerm );
+}
+
+/* Hand-kept beside the generator's own choice of which loops become
+ * TA_VMATH_MAP. A name missing here fails a kernel build loudly; a name too
+ * many loosens that function's comparisons on a kernel build only. */
+static const char *const vmathBatchFunc[] = {
+   "ACOS", "ASIN", "ATAN", "COS", "COSH", "EXP",
+   "LN", "LOG10", "SIN", "SINH", "TAN", "TANH"
+};
+
+int regtest_vmath_batch( const char *funcName )
+{
+   unsigned int i;
+
+   for( i = 0; i < sizeof(vmathBatchFunc)/sizeof(vmathBatchFunc[0]); i++ )
+      if( strcmp( vmathBatchFunc[i], funcName ) == 0 )
+         return TA_VMATH_KERNEL;
+   return 0;
 }

@@ -55,7 +55,13 @@
  *  -------------------------------------------------------------------
  *  120802 MF   Template creation.
  *  052603 MF   Adapt code to compile with .NET Managed C++
+ *  100726 MF,CC  #492. Under an Auto level the bars its two EMAs' cancelling costs.
  */
+
+static TA_COLD int adosc_auto_offset( int optInFastPeriod, int optInSlowPeriod )
+{
+   return TA_GLOBALS_UNSTABLE_AUTO(TA_FUNC_UNST_EMA,Ema,((15 * min(optInFastPeriod,optInSlowPeriod) + 3 * (min(max(optInFastPeriod,optInSlowPeriod) / 2,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 4,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 8,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 16,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 32,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 64,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 128,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 256,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 512,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 1024,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 2048,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 4096,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 8192,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 16384,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 32768,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 65536,min(optInFastPeriod,optInSlowPeriod))) + 7) / 8),((15 * min(optInFastPeriod,optInSlowPeriod) + 3 * (min(max(optInFastPeriod,optInSlowPeriod) / 2,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 4,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 8,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 16,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 32,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 64,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 128,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 256,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 512,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 1024,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 2048,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 4096,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 8192,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 16384,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 32768,min(optInFastPeriod,optInSlowPeriod)) + min(max(optInFastPeriod,optInSlowPeriod) / 65536,min(optInFastPeriod,optInSlowPeriod))) + 7) / 8));
+}
 
 TA_LIB_API int TA_ADOSC_Lookback( int optInFastPeriod, int optInSlowPeriod )
 {
@@ -76,8 +82,20 @@ TA_LIB_API int TA_ADOSC_Lookback( int optInFastPeriod, int optInSlowPeriod )
    {
       slowestPeriod = optInFastPeriod;
    }
-   /* Adjust startIdx to account for the lookback period. */
-   return TA_EMA_Lookback(slowestPeriod);
+   /* Both EMAs seed on one value at one bar, so two starts differ by a fast
+    * term less a slow one, and the two can cancel in the first outputs: an
+    * Auto level is held against what is left.
+    */
+   return TA_EMA_Lookback(slowestPeriod) + TA_GLOBALS_UNSTABLE_OFFSET(TA_FUNC_UNST_EMA,adosc_auto_offset(optInFastPeriod, optInSlowPeriod));
+}
+
+TA_LIB_API int TA_ADOSC_DisplayShift( int optInFastPeriod, int optInSlowPeriod, int outputIdx )
+{
+   if( TA_ADOSC_Lookback( optInFastPeriod, optInSlowPeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_FMA_MULTIVERSION
@@ -96,7 +114,6 @@ TA_LIB_API TA_RetCode TA_ADOSC( int    startIdx,
    int today;
    int outIdx;
    int lookbackTotal;
-   int slowestPeriod;
    double high;
    double low;
    double close;
@@ -109,9 +126,9 @@ TA_LIB_API TA_RetCode TA_ADOSC( int    startIdx,
    double one_minus_fastk;
    double ad;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
@@ -157,19 +174,8 @@ TA_LIB_API TA_RetCode TA_ADOSC( int    startIdx,
     *     This gives more flexibility to the user if they want to
     *     experiment with unusual parameter settings.
     */
-   /* Identify the slowest period.
-    * This infomration is used soleley to bootstrap
-    * the algorithm (skip the lookback period).
-    */
-   if( optInFastPeriod < optInSlowPeriod )
-   {
-      slowestPeriod = optInSlowPeriod;
-   } else 
-   {
-      slowestPeriod = optInFastPeriod;
-   }
    /* Adjust startIdx to account for the lookback period. */
-   lookbackTotal = TA_EMA_Lookback(slowestPeriod);
+   lookbackTotal = TA_ADOSC_Lookback(optInFastPeriod,optInSlowPeriod);
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -187,11 +193,21 @@ TA_LIB_API TA_RetCode TA_ADOSC( int    startIdx,
     * calculate the "ad".
     */
    ad = 0.0;
-   /* Constants for EMA */
-   fastk = 2.0 / ((double)optInFastPeriod + 1.0);
-   one_minus_fastk = 1.0 - fastk;
-   slowk = 2.0 / ((double)optInSlowPeriod + 1.0);
-   one_minus_slowk = 1.0 - slowk;
+   /* Constants for EMA. Each pair must sum to exactly 1.0, or a flat A/D
+    * line drifts off its level.
+    */
+   one_minus_fastk = (double)(optInFastPeriod - 1) / (double)(optInFastPeriod + 1);
+   fastk = 1.0 - one_minus_fastk;
+   if( one_minus_fastk < 0.5 )
+   {
+      one_minus_fastk = 1.0 - fastk;
+   }
+   one_minus_slowk = (double)(optInSlowPeriod - 1) / (double)(optInSlowPeriod + 1);
+   slowk = 1.0 - one_minus_slowk;
+   if( one_minus_slowk < 0.5 )
+   {
+      one_minus_slowk = 1.0 - slowk;
+   }
    /* Initialize the two EMA
     *
     * Use the same range of initialization inputs for
@@ -262,7 +278,6 @@ TA_RetCode TA_S_ADOSC( int    startIdx,
    int today;
    int outIdx;
    int lookbackTotal;
-   int slowestPeriod;
    double high;
    double low;
    double close;
@@ -275,9 +290,9 @@ TA_RetCode TA_S_ADOSC( int    startIdx,
    double one_minus_fastk;
    double ad;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
@@ -301,14 +316,7 @@ TA_RetCode TA_S_ADOSC( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
-   if( optInFastPeriod < optInSlowPeriod )
-   {
-      slowestPeriod = optInSlowPeriod;
-   } else 
-   {
-      slowestPeriod = optInFastPeriod;
-   }
-   lookbackTotal = TA_EMA_Lookback(slowestPeriod);
+   lookbackTotal = TA_ADOSC_Lookback(optInFastPeriod,optInSlowPeriod);
    if( startIdx < lookbackTotal )
    {
       startIdx = lookbackTotal;
@@ -322,10 +330,18 @@ TA_RetCode TA_S_ADOSC( int    startIdx,
    *outBegIdx= startIdx;
    today = startIdx - lookbackTotal;
    ad = 0.0;
-   fastk = 2.0 / ((double)optInFastPeriod + 1.0);
-   one_minus_fastk = 1.0 - fastk;
-   slowk = 2.0 / ((double)optInSlowPeriod + 1.0);
-   one_minus_slowk = 1.0 - slowk;
+   one_minus_fastk = (double)(optInFastPeriod - 1) / (double)(optInFastPeriod + 1);
+   fastk = 1.0 - one_minus_fastk;
+   if( one_minus_fastk < 0.5 )
+   {
+      one_minus_fastk = 1.0 - fastk;
+   }
+   one_minus_slowk = (double)(optInSlowPeriod - 1) / (double)(optInSlowPeriod + 1);
+   slowk = 1.0 - one_minus_slowk;
+   if( one_minus_slowk < 0.5 )
+   {
+      one_minus_slowk = 1.0 - slowk;
+   }
    high = (double)inHigh[today];
    low = (double)inLow[today];
    tmp = high - low;
@@ -374,23 +390,28 @@ TA_RetCode TA_S_ADOSC( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_ADOSC_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_ADOSC_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_ADOSC_Value). */
+   double cur_outReal;
    int optInFastPeriod;
    int optInSlowPeriod;
    double slowEMA;
+   double pad_0;
    double slowk;
    double one_minus_slowk;
+   double pad_1;
    double fastEMA;
+   double pad_2;
    double fastk;
    double one_minus_fastk;
+   double pad_3;
    double ad;
 };
 
 /* Private function, not in public API. */
-static void TA_ADOSC_StepImpl( struct TA_ADOSC_Stream *sp, double inHigh, double inLow, double inClose, double inVolume, double *outReal )
+static TA_FMA_STEP_INLINE void TA_ADOSC_StepImpl( struct TA_ADOSC_Stream *sp, double inHigh, double inLow, double inClose, double inVolume, double *outReal )
 {
    double high;
    double low;
@@ -408,19 +429,17 @@ static void TA_ADOSC_StepImpl( struct TA_ADOSC_Stream *sp, double inHigh, double
    sp->fastEMA = fma(sp->one_minus_fastk, sp->fastEMA, sp->fastk * sp->ad);
    sp->slowEMA = fma(sp->one_minus_slowk, sp->slowEMA, sp->slowk * sp->ad);
    *outReal= sp->fastEMA - sp->slowEMA;
+   sp->cur_outReal = *outReal;
 }
 
-static TA_RetCode TA_ADOSC_OpenImpl( struct TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_ADOSC_OpenImpl( struct TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_ADOSC_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
    if( (int)optInFastPeriod == TA_INTEGER_DEFAULT )
       optInFastPeriod = 3;
@@ -430,7 +449,7 @@ static TA_RetCode TA_ADOSC_OpenImpl( struct TA_ADOSC_Stream **stream, const doub
       optInSlowPeriod = 10;
    else if( (int)optInSlowPeriod < 2 || (int)optInSlowPeriod > 100000 )
       return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -438,15 +457,11 @@ static TA_RetCode TA_ADOSC_OpenImpl( struct TA_ADOSC_Stream **stream, const doub
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int today;
       int outIdx;
       int lookbackTotal;
-      int slowestPeriod;
       double high;
       double low;
       double close;
@@ -480,19 +495,8 @@ static TA_RetCode TA_ADOSC_OpenImpl( struct TA_ADOSC_Stream **stream, const doub
        *     This gives more flexibility to the user if they want to
        *     experiment with unusual parameter settings.
        */
-      /* Identify the slowest period.
-       * This infomration is used soleley to bootstrap
-       * the algorithm (skip the lookback period).
-       */
-      if( optInFastPeriod < optInSlowPeriod )
-      {
-         slowestPeriod = optInSlowPeriod;
-      } else 
-      {
-         slowestPeriod = optInFastPeriod;
-      }
       /* Adjust startIdx to account for the lookback period. */
-      lookbackTotal = TA_EMA_Lookback(slowestPeriod);
+      lookbackTotal = TA_ADOSC_Lookback(optInFastPeriod,optInSlowPeriod);
       if( startIdx < lookbackTotal )
       {
          startIdx = lookbackTotal;
@@ -510,11 +514,21 @@ static TA_RetCode TA_ADOSC_OpenImpl( struct TA_ADOSC_Stream **stream, const doub
        * calculate the "ad".
        */
       ad = 0.0;
-      /* Constants for EMA */
-      fastk = 2.0 / ((double)optInFastPeriod + 1.0);
-      one_minus_fastk = 1.0 - fastk;
-      slowk = 2.0 / ((double)optInSlowPeriod + 1.0);
-      one_minus_slowk = 1.0 - slowk;
+      /* Constants for EMA. Each pair must sum to exactly 1.0, or a flat A/D
+       * line drifts off its level.
+       */
+      one_minus_fastk = (double)(optInFastPeriod - 1) / (double)(optInFastPeriod + 1);
+      fastk = 1.0 - one_minus_fastk;
+      if( one_minus_fastk < 0.5 )
+      {
+         one_minus_fastk = 1.0 - fastk;
+      }
+      one_minus_slowk = (double)(optInSlowPeriod - 1) / (double)(optInSlowPeriod + 1);
+      slowk = 1.0 - one_minus_slowk;
+      if( one_minus_slowk < 0.5 )
+      {
+         one_minus_slowk = 1.0 - slowk;
+      }
       /* Initialize the two EMA
        *
        * Use the same range of initialization inputs for
@@ -582,13 +596,23 @@ static TA_RetCode TA_ADOSC_OpenImpl( struct TA_ADOSC_Stream **stream, const doub
       sp->ad = ad;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_ADOSC_OpenInternal( struct TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, double *outReal )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_ADOSC_OpenImplFma( struct TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_ADOSC_OpenImpl( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_ADOSC_OpenImplPlain( struct TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_ADOSC_OpenImpl( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_ADOSC_OpenSinkFma( struct TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, double *outReal )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -602,22 +626,35 @@ TA_RetCode TA_ADOSC_OpenInternal( struct TA_ADOSC_Stream **stream, const double 
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_ADOSC_OpenInternal( struct TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, double *outReal )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outReal = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_ADOSC_OpenImplFma( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 ) : TA_ADOSC_OpenImplPlain( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_ADOSC_Open( TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int historyLen, int optInFastPeriod, int optInSlowPeriod, double *outReal )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
-   return TA_ADOSC_OpenInternal( stream, inHigh, inLow, inClose, inVolume, 0, historyLen, optInFastPeriod, optInSlowPeriod, outReal );
+   return TA_FMA_AVAILABLE ? TA_ADOSC_OpenSinkFma( stream, inHigh, inLow, inClose, inVolume, 0, historyLen, optInFastPeriod, optInSlowPeriod, outReal ) : TA_ADOSC_OpenInternal( stream, inHigh, inLow, inClose, inVolume, 0, historyLen, optInFastPeriod, optInSlowPeriod, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_ADOSC_OpenAndFill( TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int historyLen, int optInFastPeriod, int optInSlowPeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !inVolume || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inClose || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
    return TA_ADOSC_OpenAndFillInternal( stream, inHigh, inLow, inClose, inVolume, 0, historyLen, optInFastPeriod, optInSlowPeriod, outBegIdx, outNBElement, outReal );
@@ -626,48 +663,94 @@ TA_LIB_API TA_RetCode TA_ADOSC_OpenAndFill( TA_ADOSC_Stream **stream, const doub
 /* Private function, not in public API. */
 TA_RetCode TA_ADOSC_OpenAndFillInternal( struct TA_ADOSC_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int startIdx, int historyLen, int optInFastPeriod, int optInSlowPeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
-   return TA_ADOSC_OpenImpl( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, outBegIdx, outNBElement, outReal, 1 );
+   return TA_FMA_AVAILABLE ? TA_ADOSC_OpenImplFma( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, outBegIdx, outNBElement, outReal, 1 ) : TA_ADOSC_OpenImplPlain( stream, inHigh, inLow, inClose, inVolume, startIdx, historyLen, optInFastPeriod, optInSlowPeriod, outBegIdx, outNBElement, outReal, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_ADOSC_Update( TA_ADOSC_Stream *stream, double inHigh, double inLow, double inClose, double inVolume, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
    TA_ADOSC_StepImpl( stream, inHigh, inLow, inClose, inVolume, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_ADOSC_Peek( const TA_ADOSC_Stream *stream, double inHigh, double inLow, double inClose, double inVolume, double *outReal )
 {
-   struct TA_ADOSC_Stream scratch;
+   const struct TA_ADOSC_Stream *sp = stream;
+   double high;
+   double low;
+   double close;
+   double tmp;
+   double ad;
+   double fastEMA;
+   double slowEMA;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) || !TA_IS_FINITE( inVolume ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_ADOSC_StepImpl( &scratch, inHigh, inLow, inClose, inVolume, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_ADOSC_UpdateAndFill( TA_ADOSC_Stream *stream, const double inHigh[], const double inLow[], const double inClose[], const double inVolume[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inHigh || !inLow || !inClose || !inVolume || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inClose || (const void *)outReal == (const void *)inVolume ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   ad = sp->ad;
+   fastEMA = sp->fastEMA;
+   slowEMA = sp->slowEMA;
+   high = inHigh;
+   low = inLow;
+   tmp = high - low;
+   close = inClose;
+   if( tmp > 0.0 )
    {
-      if( !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inClose[i] ) || !TA_IS_FINITE( inVolume[i] ) ) return TA_BAD_PARAM;
-      TA_ADOSC_StepImpl( stream, inHigh[i], inLow[i], inClose[i], inVolume[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      ad += (close - low - (high - close)) / tmp * (double)inVolume;
    }
+   fastEMA = fma(sp->one_minus_fastk, fastEMA, sp->fastk * ad);
+   slowEMA = fma(sp->one_minus_slowk, slowEMA, sp->slowk * ad);
+   *outReal= fastEMA - slowEMA;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_ADOSC_Close( TA_ADOSC_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_ADOSC_Value( const TA_ADOSC_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_ADOSC_OutRange( const TA_ADOSC_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_ADOSC_Advance( TA_ADOSC_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_ADOSC_Clone( const TA_ADOSC_Stream *stream, TA_ADOSC_Stream **clone )
+{
+   struct TA_ADOSC_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_ADOSC_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

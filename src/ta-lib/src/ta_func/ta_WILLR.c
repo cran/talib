@@ -47,14 +47,19 @@
  *  Initial  Name/description
  *  -------------------------------------------------------------------
  *  MF       Mario Fortier
+ *  CC       Claude Code (AI assistant)
  *
  *
  * Change history:
  *
- *  MMDDYY BY   Description
+ *  MMDDYY BY    Description
  *  -------------------------------------------------------------------
- *  010802 MF   Template creation.
- *  052603 MF   Adapt code to compile with .NET Managed C++
+ *  010802 MF    Template creation.
+ *  052603 MF    Adapt code to compile with .NET Managed C++
+ *  090626 MF,CC Fix #395. Divide by the range, scale after, then clamp: the
+ *               hoisted `(highest-lowest)/-100.0` underflowed to 0.0 on a
+ *               denormal range that the guard still called "not flat", and
+ *               the pre-scaled divisor left the documented [-100,0] bound.
  */
 
 TA_LIB_API int TA_WILLR_Lookback( int optInTimePeriod )
@@ -64,6 +69,15 @@ TA_LIB_API int TA_WILLR_Lookback( int optInTimePeriod )
    else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
       return -1;
    return optInTimePeriod - 1;
+}
+
+TA_LIB_API int TA_WILLR_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_WILLR_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_WILLR( int    startIdx,
@@ -87,7 +101,7 @@ TA_LIB_API TA_RetCode TA_WILLR( int    startIdx,
    double lowest;
    double highest;
    double tmp;
-   double diff;
+   double tempReal;
    int outIdx;
    int nbInitialElementNeeded;
    int trailingIdx;
@@ -98,9 +112,9 @@ TA_LIB_API TA_RetCode TA_WILLR( int    startIdx,
    int m;
    int blockNext;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -137,8 +151,6 @@ TA_LIB_API TA_RetCode TA_WILLR( int    startIdx,
       *outNBElement= 0;
       return TA_SUCCESS;
    }
-   /* Initialize 'diff', just to avoid warning. */
-   diff = 0.0;
    /* Proceed with the calculation for the requested range.
     * Note that this algorithm allows the input and
     * output to be the same buffer.
@@ -251,10 +263,32 @@ TA_LIB_API TA_RetCode TA_WILLR( int    startIdx,
       }
       highest = sufHighest[0];
       lowest = sufLowest[0];
-      diff = (highest - lowest) / (0 - 100.0);
-      if( diff != 0.0 )
+      /* Divide by the range itself and scale after: the guard has to test the
+       * very expression the division uses, or a scaling step can carry a
+       * guarded-non-zero into a zero divisor. It is also what puts a close on
+       * the period low at exactly -100.
+       *
+       * The band is the range against ITS OWN two extremes, not a fixed
+       * constant: the range carries the quote unit, so a constant answers
+       * "flat" for every window of an instrument quoted below it (issue #253).
+       * It absorbs the machine-flat window an exact test would divide into
+       * [-100,0] noise (issue #107 / STOCH).
+       *
+       * The clamp is unreachable while lowest <= close <= highest -- the
+       * quotient is <= 1 under any rounding mode. Its domain is the close
+       * outside its own bar, which nothing here validates.
+       */
+      if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
       {
-         outReal[outIdx++] = (highest - inClose[today]) / diff;
+         tempReal = (highest - inClose[today]) / (highest - lowest) * -100.0;
+         if( tempReal > 0.0 )
+         {
+            tempReal = 0.0;
+         } else if( tempReal < -100.0 )
+         {
+            tempReal = -100.0;
+         }
+         outReal[outIdx++] = tempReal;
       } else 
       {
          outReal[outIdx++] = 0.0;
@@ -315,10 +349,17 @@ TA_LIB_API TA_RetCode TA_WILLR( int    startIdx,
             {
                lowest = preLowest[m - 1];
             }
-            diff = (highest - lowest) / (0 - 100.0);
-            if( diff != 0.0 )
+            if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
             {
-               outReal[outIdx++] = (highest - inClose[today + m - 1]) / diff;
+               tempReal = (highest - inClose[today + m - 1]) / (highest - lowest) * -100.0;
+               if( tempReal > 0.0 )
+               {
+                  tempReal = 0.0;
+               } else if( tempReal < -100.0 )
+               {
+                  tempReal = -100.0;
+               }
+               outReal[outIdx++] = tempReal;
             } else 
             {
                outReal[outIdx++] = 0.0;
@@ -363,7 +404,7 @@ TA_RetCode TA_S_WILLR( int    startIdx,
    double lowest;
    double highest;
    double tmp;
-   double diff;
+   double tempReal;
    int outIdx;
    int nbInitialElementNeeded;
    int trailingIdx;
@@ -374,9 +415,9 @@ TA_RetCode TA_S_WILLR( int    startIdx,
    int m;
    int blockNext;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -405,7 +446,6 @@ TA_RetCode TA_S_WILLR( int    startIdx,
       *outNBElement= 0;
       return TA_SUCCESS;
    }
-   diff = 0.0;
    outIdx = 0;
    today = startIdx;
    trailingIdx = startIdx - nbInitialElementNeeded;
@@ -494,10 +534,17 @@ TA_RetCode TA_S_WILLR( int    startIdx,
       }
       highest = sufHighest[0];
       lowest = sufLowest[0];
-      diff = (highest - lowest) / (0 - 100.0);
-      if( diff != 0.0 )
+      if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
       {
-         outReal[outIdx++] = (highest - (double)inClose[today]) / diff;
+         tempReal = (highest - (double)inClose[today]) / (highest - lowest) * -100.0;
+         if( tempReal > 0.0 )
+         {
+            tempReal = 0.0;
+         } else if( tempReal < -100.0 )
+         {
+            tempReal = -100.0;
+         }
+         outReal[outIdx++] = tempReal;
       } else 
       {
          outReal[outIdx++] = 0.0;
@@ -550,10 +597,17 @@ TA_RetCode TA_S_WILLR( int    startIdx,
             {
                lowest = preLowest[m - 1];
             }
-            diff = (highest - lowest) / (0 - 100.0);
-            if( diff != 0.0 )
+            if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
             {
-               outReal[outIdx++] = (highest - (double)inClose[today + m - 1]) / diff;
+               tempReal = (highest - (double)inClose[today + m - 1]) / (highest - lowest) * -100.0;
+               if( tempReal > 0.0 )
+               {
+                  tempReal = 0.0;
+               } else if( tempReal < -100.0 )
+               {
+                  tempReal = -100.0;
+               }
+               outReal[outIdx++] = tempReal;
             } else 
             {
                outReal[outIdx++] = 0.0;
@@ -579,14 +633,14 @@ TA_RetCode TA_S_WILLR( int    startIdx,
 /* Using willr_ALT1 for TA_ALT={STREAM,ALL_LANGUAGES} */
 
 struct TA_WILLR_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_WILLR_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_WILLR_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    double lowest;
    double highest;
-   double diff;
    int trailingIdx;
    int lowestIdx;
    int highestIdx;
@@ -596,11 +650,8 @@ struct TA_WILLR_Stream {
    int xPhys;
    int xMask;
    double *x_inHigh;
-   double *xMirror_inHigh;
    double *x_inLow;
-   double *xMirror_inLow;
    double *x_inClose;
-   double *xMirror_inClose;
 };
 
 /* Private function, not in public API. */
@@ -608,11 +659,8 @@ static void TA_WILLR_ReleaseImpl( struct TA_WILLR_Stream *sp )
 {
    if( !sp ) return;
    if( sp->x_inHigh ) TA_Free( sp->x_inHigh );
-   if( sp->xMirror_inHigh ) TA_Free( sp->xMirror_inHigh );
    if( sp->x_inLow ) TA_Free( sp->x_inLow );
-   if( sp->xMirror_inLow ) TA_Free( sp->xMirror_inLow );
    if( sp->x_inClose ) TA_Free( sp->x_inClose );
-   if( sp->xMirror_inClose ) TA_Free( sp->xMirror_inClose );
    TA_Free( sp );
 }
 
@@ -620,16 +668,8 @@ static void TA_WILLR_ReleaseImpl( struct TA_WILLR_Stream *sp )
 static void TA_WILLR_StepImpl( struct TA_WILLR_Stream *sp, double inHigh, double inLow, double inClose, double *outReal )
 {
    double tmp;
+   double tempReal;
 
-   if( sp->today >= 1073741824 )
-   {
-      int rebaseShift = sp->trailingIdx & ~sp->xMask;
-      sp->today -= rebaseShift;
-      sp->trailingIdx -= rebaseShift;
-      sp->highestIdx -= rebaseShift;
-      sp->i -= rebaseShift;
-      sp->lowestIdx -= rebaseShift;
-   }
    sp->x_inHigh[sp->today & sp->xMask] = inHigh;
    sp->x_inLow[sp->today & sp->xMask] = inLow;
    sp->x_inClose[sp->today & sp->xMask] = inClose;
@@ -650,12 +690,10 @@ static void TA_WILLR_StepImpl( struct TA_WILLR_Stream *sp, double inHigh, double
             sp->lowest = tmp;
          }
       }
-      sp->diff = (sp->highest - sp->lowest) / (0 - 100.0);
    } else if( tmp <= sp->lowest )
    {
       sp->lowestIdx = sp->today;
       sp->lowest = tmp;
-      sp->diff = (sp->highest - sp->lowest) / (0 - 100.0);
    }
    /* Set the highest high */
    tmp = sp->x_inHigh[sp->today & sp->xMask];
@@ -674,57 +712,44 @@ static void TA_WILLR_StepImpl( struct TA_WILLR_Stream *sp, double inHigh, double
             sp->highest = tmp;
          }
       }
-      sp->diff = (sp->highest - sp->lowest) / (0 - 100.0);
    } else if( tmp >= sp->highest )
    {
       sp->highestIdx = sp->today;
       sp->highest = tmp;
-      sp->diff = (sp->highest - sp->lowest) / (0 - 100.0);
    }
-   if( sp->diff != 0.0 )
+   /* Same rule, band and clamp as the block scan above. */
+   if( !TA_IS_ZERO_SCALED(sp->highest - sp->lowest, fabs(sp->highest) + fabs(sp->lowest)) )
    {
-      *outReal= (sp->highest - sp->x_inClose[sp->today & sp->xMask]) / sp->diff;
+      tempReal = (sp->highest - sp->x_inClose[sp->today & sp->xMask]) / (sp->highest - sp->lowest) * -100.0;
+      if( tempReal > 0.0 )
+      {
+         tempReal = 0.0;
+      } else if( tempReal < -100.0 )
+      {
+         tempReal = -100.0;
+      }
+      *outReal= tempReal;
    } else 
    {
       *outReal= 0.0;
    }
    sp->trailingIdx += 1;
    sp->today += 1;
+   sp->cur_outReal = *outReal;
 }
 
-static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_OPEN_INLINE TA_RetCode TA_WILLR_OpenBody( struct TA_WILLR_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_WILLR_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
-
-   if( !stream ) return TA_BAD_PARAM;
-   *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
-   if( !inHigh || !inLow || !inClose || !outReal ) return TA_BAD_PARAM;
-   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
-      optInTimePeriod = 14;
-   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
-      return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
-   {
-      *outBegIdx = 0;
-      *outNBElement = 0;
-      return TA_INSUFFICIENT_HISTORY;
-   }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       double lowest = 0.0;
       double highest = 0.0;
       double tmp;
-      double diff = 0.0;
+      double tempReal;
       int outIdx;
       int nbInitialElementNeeded;
       int trailingIdx = 0;
@@ -751,8 +776,6 @@ static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const doub
          *outNBElement= 0;
          return TA_INSUFFICIENT_HISTORY;
       }
-      /* Initialize 'diff', just to avoid warning. */
-      diff = 0.0;
       /* Proceed with the calculation for the requested range.
        * Note that this algorithm allows the input and
        * output to be the same buffer.
@@ -777,11 +800,10 @@ static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const doub
       outIdx = 0;
       today = startIdx;
       trailingIdx = startIdx - nbInitialElementNeeded;
-      highestIdx = 0 - 1;
+      highestIdx = -1;
       lowestIdx = highestIdx;
       lowest = 0.0;
       highest = lowest;
-      diff = highest;
       while( today <= endIdx )
       {
          /* Set the lowest low */
@@ -801,12 +823,10 @@ static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const doub
                   lowest = tmp;
                }
             }
-            diff = (highest - lowest) / (0 - 100.0);
          } else if( tmp <= lowest )
          {
             lowestIdx = today;
             lowest = tmp;
-            diff = (highest - lowest) / (0 - 100.0);
          }
          /* Set the highest high */
          tmp = inHigh[today];
@@ -825,16 +845,23 @@ static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const doub
                   highest = tmp;
                }
             }
-            diff = (highest - lowest) / (0 - 100.0);
          } else if( tmp >= highest )
          {
             highestIdx = today;
             highest = tmp;
-            diff = (highest - lowest) / (0 - 100.0);
          }
-         if( diff != 0.0 )
+         /* Same rule, band and clamp as the block scan above. */
+         if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
          {
-            outReal[outIdx++ * outStride] = (highest - inClose[today]) / diff;
+            tempReal = (highest - inClose[today]) / (highest - lowest) * -100.0;
+            if( tempReal > 0.0 )
+            {
+               tempReal = 0.0;
+            } else if( tempReal < -100.0 )
+            {
+               tempReal = -100.0;
+            }
+            outReal[outIdx++ * outStride] = tempReal;
          } else 
          {
             outReal[outIdx++ * outStride] = 0.0;
@@ -855,7 +882,6 @@ static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const doub
       sp->optInTimePeriod = optInTimePeriod;
       sp->lowest = lowest;
       sp->highest = highest;
-      sp->diff = diff;
       sp->trailingIdx = trailingIdx;
       sp->lowestIdx = lowestIdx;
       sp->highestIdx = highestIdx;
@@ -868,16 +894,10 @@ static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const doub
       sp->xMask = sp->xPhys - 1;
       sp->x_inHigh = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inHigh ) { TA_WILLR_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inHigh = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inHigh ) { TA_WILLR_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       sp->x_inLow = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inLow ) { TA_WILLR_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inLow = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inLow ) { TA_WILLR_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       sp->x_inClose = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inClose ) { TA_WILLR_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inClose = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inClose ) { TA_WILLR_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       { int fillJ;
         for( fillJ = historyLen - sp->xCap; fillJ < historyLen; fillJ++ )
         {
@@ -888,9 +908,46 @@ static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const doub
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
+}
+
+static TA_OPEN_BODY TA_RetCode TA_WILLR_OpenFillFrame( struct TA_WILLR_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   return TA_WILLR_OpenBody( stream, inHigh, inLow, inClose, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+}
+
+static TA_OPEN_BODY TA_RetCode TA_WILLR_OpenSinkFrame( struct TA_WILLR_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
+{
+   double sink_outReal = 0;
+   TA_RetCode retCode = TA_WILLR_OpenBody( stream, inHigh, inLow, inClose, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      if( outReal ) *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
+static TA_RetCode TA_WILLR_OpenImpl( struct TA_WILLR_Stream **stream, const double inHigh[], const double inLow[], const double inClose[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   *stream = NULL;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( !inHigh || !inLow || !inClose || !outReal ) return TA_BAD_PARAM;
+   if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
+      optInTimePeriod = 14;
+   else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
+      return TA_BAD_PARAM;
+   if( startIdx >= historyLen )
+   {
+      *outBegIdx = 0;
+      *outNBElement = 0;
+      return TA_INSUFFICIENT_HISTORY;
+   }
+
+   return outStride ? TA_WILLR_OpenFillFrame( stream, inHigh, inLow, inClose, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal ) : TA_WILLR_OpenSinkFrame( stream, inHigh, inLow, inClose, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
 }
 
 /* Private function, not in public API. */
@@ -912,8 +969,7 @@ TA_LIB_API TA_RetCode TA_WILLR_Open( TA_WILLR_Stream **stream, const double inHi
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !outReal ) return TA_BAD_PARAM;
    return TA_WILLR_OpenInternal( stream, inHigh, inLow, inClose, 0, historyLen, optInTimePeriod, outReal );
 }
@@ -922,8 +978,7 @@ TA_LIB_API TA_RetCode TA_WILLR_OpenAndFill( TA_WILLR_Stream **stream, const doub
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !inClose || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inClose ) return TA_BAD_PARAM;
    return TA_WILLR_OpenAndFillInternal( stream, inHigh, inLow, inClose, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -937,42 +992,107 @@ TA_RetCode TA_WILLR_OpenAndFillInternal( struct TA_WILLR_Stream **stream, const 
 
 TA_LIB_API TA_RetCode TA_WILLR_Update( TA_WILLR_Stream *stream, double inHigh, double inLow, double inClose, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
    TA_WILLR_StepImpl( stream, inHigh, inLow, inClose, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_WILLR_Peek( const TA_WILLR_Stream *stream, double inHigh, double inLow, double inClose, double *outReal )
 {
-   struct TA_WILLR_Stream scratch;
+   const struct TA_WILLR_Stream *sp = stream;
+   double tmp;
+   double tempReal;
+   double highest;
+   int highestIdx;
+   int i;
+   double lowest;
+   int lowestIdx;
+   double *x_inClose;
+   double *x_inHigh;
+   double *x_inLow;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
+   double pkVal1 = 0.0;
+   double pkVal2 = 0.0;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) || !TA_IS_FINITE( inClose ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.x_inHigh = stream->xMirror_inHigh;
-   memcpy( scratch.x_inHigh, stream->x_inHigh, sizeof(double) * (size_t)stream->xPhys );
-   scratch.x_inLow = stream->xMirror_inLow;
-   memcpy( scratch.x_inLow, stream->x_inLow, sizeof(double) * (size_t)stream->xPhys );
-   scratch.x_inClose = stream->xMirror_inClose;
-   memcpy( scratch.x_inClose, stream->x_inClose, sizeof(double) * (size_t)stream->xPhys );
-   TA_WILLR_StepImpl( &scratch, inHigh, inLow, inClose, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_WILLR_UpdateAndFill( TA_WILLR_Stream *stream, const double inHigh[], const double inLow[], const double inClose[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inHigh || !inLow || !inClose || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow || (const void *)outReal == (const void *)inClose ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   highest = sp->highest;
+   highestIdx = sp->highestIdx;
+   i = sp->i;
+   lowest = sp->lowest;
+   lowestIdx = sp->lowestIdx;
+   x_inClose = sp->x_inClose;
+   x_inHigh = sp->x_inHigh;
+   x_inLow = sp->x_inLow;
+   pkSlot0 = sp->today & sp->xMask;
+   pkVal0 = inHigh;
+   pkVal1 = inLow;
+   pkVal2 = inClose;
+   /* Set the lowest low */
+   tmp = ((sp->today & sp->xMask) != pkSlot0) ? x_inLow[sp->today & sp->xMask] : pkVal1;
+   if( lowestIdx < sp->trailingIdx )
    {
-      if( !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) || !TA_IS_FINITE( inClose[i] ) ) return TA_BAD_PARAM;
-      TA_WILLR_StepImpl( stream, inHigh[i], inLow[i], inClose[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      lowestIdx = sp->trailingIdx;
+      lowest = ((lowestIdx & sp->xMask) != pkSlot0) ? x_inLow[lowestIdx & sp->xMask] : pkVal1;
+      i = lowestIdx;
+      TA_UNROLL(4)
+      while( ++i <= sp->today )
+      {
+         tmp = ((i & sp->xMask) != pkSlot0) ? x_inLow[i & sp->xMask] : pkVal1;
+         if( tmp < lowest )
+         {
+            lowestIdx = i;
+            lowest = tmp;
+         }
+      }
+   } else if( tmp <= lowest )
+   {
+      lowestIdx = sp->today;
+      lowest = tmp;
+   }
+   /* Set the highest high */
+   tmp = ((sp->today & sp->xMask) != pkSlot0) ? x_inHigh[sp->today & sp->xMask] : pkVal0;
+   if( highestIdx < sp->trailingIdx )
+   {
+      highestIdx = sp->trailingIdx;
+      highest = ((highestIdx & sp->xMask) != pkSlot0) ? x_inHigh[highestIdx & sp->xMask] : pkVal0;
+      i = highestIdx;
+      TA_UNROLL(4)
+      while( ++i <= sp->today )
+      {
+         tmp = ((i & sp->xMask) != pkSlot0) ? x_inHigh[i & sp->xMask] : pkVal0;
+         if( tmp > highest )
+         {
+            highestIdx = i;
+            highest = tmp;
+         }
+      }
+   } else if( tmp >= highest )
+   {
+      highestIdx = sp->today;
+      highest = tmp;
+   }
+   /* Same rule, band and clamp as the block scan above. */
+   if( !TA_IS_ZERO_SCALED(highest - lowest, fabs(highest) + fabs(lowest)) )
+   {
+      tempReal = (highest - (((sp->today & sp->xMask) != pkSlot0) ? x_inClose[sp->today & sp->xMask] : pkVal2)) / (highest - lowest) * -100.0;
+      if( tempReal > 0.0 )
+      {
+         tempReal = 0.0;
+      } else if( tempReal < -100.0 )
+      {
+         tempReal = -100.0;
+      }
+      *outReal= tempReal;
+   } else 
+   {
+      *outReal= 0.0;
    }
    return TA_SUCCESS;
 }
@@ -980,6 +1100,62 @@ TA_LIB_API TA_RetCode TA_WILLR_UpdateAndFill( TA_WILLR_Stream *stream, const dou
 TA_LIB_API TA_RetCode TA_WILLR_Close( TA_WILLR_Stream *stream )
 {
    TA_WILLR_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_WILLR_Value( const TA_WILLR_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_WILLR_OutRange( const TA_WILLR_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_WILLR_Advance( TA_WILLR_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_WILLR_Clone( const TA_WILLR_Stream *stream, TA_WILLR_Stream **clone )
+{
+   struct TA_WILLR_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_WILLR_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->x_inHigh = NULL;
+   sp->x_inLow = NULL;
+   sp->x_inClose = NULL;
+   if( stream->x_inHigh )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inHigh = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inHigh ) { TA_WILLR_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inHigh, stream->x_inHigh, sizeof(double) * copyN ); }
+   if( stream->x_inLow )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inLow = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inLow ) { TA_WILLR_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inLow, stream->x_inLow, sizeof(double) * copyN ); }
+   if( stream->x_inClose )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inClose = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inClose ) { TA_WILLR_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inClose, stream->x_inClose, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

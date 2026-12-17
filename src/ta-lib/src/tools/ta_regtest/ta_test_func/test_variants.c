@@ -78,6 +78,10 @@
  *      every output pointer non-NULL and pairwise distinct.
  * startIdx < lookback is deliberately allowed: the clamp and the empty-range
  * early return are part of the shared body.
+ *
+ *   SERVER_VERIFY: the zero-volume regimes at the defaults and the full range, on
+ *   volume-reading functions only, plus the candle-precision vector under its own
+ *   custom settings; the TA_S_ half has no float path to route to.
  */
 
 #include <stdio.h>
@@ -89,13 +93,15 @@
 #include "ta_utility.h"
 #include "ta_variant_frame.h"
 #include "fuzz_data.h"
+#include "server_verify.h"
 
 /**** Local definitions. ****/
 
 #define V_MAX_BARS   300   /* history is 252 bars; assert, never clamp */
 #define V_MAX_INPUT    6   /* widest is OHLCV + one spare */
-#define V_MAX_OUTPUT   3   /* BBANDS/MACD/MINMAXINDEX are the widest */
-#define V_MAX_OPT      8   /* SAREXT */
+#define V_MAX_OUTPUT   4   /* HA is the widest */
+#define V_RANGE_SENTINEL (-7654321)
+#define V_MAX_OPT      16
 /* Candidate values probed per optional parameter. An enum contributes one per
  * member, so the bound is a fact about enums.yaml and comes from the generated
  * frame rather than being guessed here; 7 is what the integer/real kinds need. */
@@ -115,17 +121,18 @@
  * a property of the data, not of any one indicator — so they belong here, once,
  * for all 167 functions, rather than being re-hand-written per function.
  *
- * The nine FUZZ_* shapes are reused verbatim from fuzz_data.h (the same
- * generator --fuzz-064 and --xlang-hash drive), which already covers flat bars
- * (FUZZ_CONSTANT), ties, extreme magnitudes, signed zeros and exact zero-sum
- * bars. Only the zero-volume regime is added here: every fuzz shape emits
- * `v[i] = 1000.0 + t`, so NO existing generator in the tree ever produces a zero
- * or all-zero volume window — which is exactly what the sumVol guards in
- * CMF/VWMA/MFI/AD/ADOSC/OBV/NVI/PVI branch on.
+ * The FUZZ_* shapes are reused verbatim from fuzz_data.h (the same generator
+ * `ta_regtest --ref` and --xlang-hash drive), which already covers flat bars
+ * (FUZZ_CONSTANT), ties, extreme magnitudes, signed zeros, exact zero-sum bars
+ * and bars at the edges of the input domain. Only the zero-volume regime is
+ * added here: every fuzz shape keeps volume at 1000 or more, so NO existing
+ * generator in the tree ever produces a zero or all-zero volume window — which
+ * is exactly what the sumVol guards in CMF/VWMA/MFI/AD/ADOSC/OBV/NVI/PVI branch
+ * on.
  *
- * Adding zero volume as a tenth FUZZ_* shape was deliberately avoided: the fuzz
- * shape list is iterated by --fuzz-064, whose oracle is a frozen v0.6.4 binary,
- * so a new shape silently changes what that gate compares. This list is local. */
+ * Zero volume stays out of the FUZZ_* shapes: that list is what
+ * `ta_regtest --ref` compares against every frozen release, so a new shape
+ * silently changes the comparison for all of them at once. This list is local. */
 typedef enum
 {
    V_REG_HISTORY = 0,      /* the real 252-bar series (primary; full param sweep) */
@@ -139,7 +146,7 @@ static const char *regime_name( int regime )
 {
    static const char * const fuzzNames[FUZZ_NSHAPES] = {
       "randwalk", "mono-up", "mono-down", "constant", "tie-heavy",
-      "extreme", "with-zeros", "candle", "zerosum" };
+      "extreme", "with-zeros", "candle", "zerosum", "domain-max" };
    if( regime == V_REG_HISTORY )          return "history";
    if( regime == V_REG_ZERO_VOLUME )      return "zero-volume";
    if( regime == V_REG_FLAT_ZERO_VOLUME ) return "flat+zero-volume";
@@ -177,6 +184,7 @@ typedef struct
    long nbCompare;    /* variant comparisons actually performed */
    long nbValueCmp;   /* of those, ones that compared >0 output elements */
    long nbOutputCmp;  /* actual memcmp calls — incremented AT the comparison */
+   long nbRejectKept; /* agreed rejections whose two range pairs were judged */
 } VariantCtx;
 
 /**** Local functions declarations. ****/
@@ -185,8 +193,10 @@ static void build_regime( VariantCtx *ctx, int regime, const TA_History *history
 static int  build_candidates( const TA_VOptSpec *spec, double *out );
 static void set_canaries( VariantCtx *ctx, const TA_VariantEntry *e );
 static int  canaries_intact( VariantCtx *ctx, const TA_VariantEntry *e );
+static int  sv_routed_vector( const VariantCtx *ctx, const TA_VariantEntry *e );
 static ErrorNumber run_one_vector( VariantCtx *ctx, const TA_VariantEntry *e,
-                                   const double *optIn, int startIdx, int endIdx );
+                                   const double *optIn, int startIdx, int endIdx,
+                                   int routeSV );
 static ErrorNumber run_one_function( VariantCtx *ctx, const TA_VariantEntry *e );
 
 /**** Global functions definitions.  ****/
@@ -210,12 +220,11 @@ ErrorNumber test_func_variants( TA_History *history )
    nb = (int)history->nbBars;
    ctx.nb = nb;
    ctx.nbFunc = ctx.nbVector = ctx.nbCompare = ctx.nbValueCmp = ctx.nbOutputCmp = 0;
+   ctx.nbRejectKept = 0;
 
-   /* TA_EMA_Lookback reads the unstable period and TA_EMA branches on the
-    * compatibility mode; neutralise both so a leftover setting from an
-    * earlier test group cannot colour these results. */
+   /* TA_EMA_Lookback reads the unstable period; neutralise it so a leftover
+    * setting from an earlier test group cannot colour these results. */
    TA_SetUnstablePeriod( TA_FUNC_UNST_ALL, 0 );
-   TA_SetCompatibility( TA_COMPATIBILITY_DEFAULT );
 
    for( i = 0; i < V_MAX_INPUT; i++ )
    {
@@ -299,18 +308,21 @@ ErrorNumber test_func_variants( TA_History *history )
 
    /* Non-vacuity. A gate that silently compared nothing is worse than no gate:
     * it reads as coverage. Fail on zero rather than printing a cheerful zero. */
-   if( ctx.nbFunc == 0 || ctx.nbCompare == 0 || ctx.nbValueCmp == 0 ||
-       ctx.nbOutputCmp == 0 )
+   if( ctx.nbFunc == 0 || ctx.nbVector == 0 || ctx.nbCompare == 0 ||
+       ctx.nbValueCmp == 0 || ctx.nbOutputCmp == 0 )
    {
-      printf( "\nVariant gate Fail: vacuous run (%ld functions, %ld comparisons, "
-              "%ld of them with output elements, %ld output memcmp(s))\n",
-              ctx.nbFunc, ctx.nbCompare, ctx.nbValueCmp, ctx.nbOutputCmp );
+      printf( "\nVariant gate Fail: vacuous run (%ld functions, %ld vectors, "
+              "%ld comparisons, %ld of them with output elements, "
+              "%ld output memcmp(s))\n",
+              ctx.nbFunc, ctx.nbVector, ctx.nbCompare, ctx.nbValueCmp,
+              ctx.nbOutputCmp );
       return TA_TESTUTIL_TFRR_BAD_CALCULATION;
    }
-
-   printf( "\n  Variant parity: %ld functions x %ld vectors, %ld TA_/TA_S_ "
-           "comparisons (%ld with output, %ld output memcmp(s)), bit-identical\n",
-           ctx.nbFunc, ctx.nbVector, ctx.nbCompare, ctx.nbValueCmp, ctx.nbOutputCmp );
+   if( ctx.nbRejectKept == 0 )
+   {
+      printf( "\nVariant gate Fail: no rejected call had its range pair judged\n" );
+      return TA_TESTUTIL_TFRR_BAD_CALCULATION;
+   }
    (void)nbDelegating;
 
    return TA_TEST_PASS;
@@ -394,6 +406,31 @@ ErrorNumber test_candle_precision( TA_History *history )
    rcD = TA_CDLDOJI  ( 10, 10, dO, dH, dL, dC, &begD, &nbD, outD );
    rcS = TA_S_CDLDOJI( 10, 10, fO, fH, fL, fC, &begS, &nbS, outS );
 
+   /* Routed HERE, before the restore below: the vector only means anything
+    * under the settings pinned above, and server_verify pushes the live
+    * settings with every call. */
+   if( rcD == TA_SUCCESS && server_verify_active() )
+   {
+      int cmpBefore = server_verify_comparisons();
+      ErrorNumber svErr = server_verify( "CDLDOJI", 10, 10, NB,
+                                         rcD, begD, nbD,
+                                         (const TA_Real*[]){ dO, dH, dL, dC, NULL },
+                                         NULL, 0,
+                                         NULL, (const TA_Integer*[]){ outD, NULL } );
+      if( svErr != TA_TEST_PASS )
+      {
+         TA_RestoreCandleDefaultSettings( TA_AllCandleSettings );
+         return svErr;
+      }
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "\nCandle precision [CDLDOJI]: routed but compared no server "
+                 "despite live pipes\n" );
+         TA_RestoreCandleDefaultSettings( TA_AllCandleSettings );
+         return TA_SV_ROUTED_VACUOUS;
+      }
+   }
+
    /* Restore before any early return so a failure here cannot leak custom candle
     * globals into the tests that follow. */
    rcRestore = TA_RestoreCandleDefaultSettings( TA_AllCandleSettings );
@@ -422,9 +459,6 @@ ErrorNumber test_candle_precision( TA_History *history )
               " range in double, not float.\n", outD[0], outS[0] );
       return TA_TESTUTIL_TFRR_BAD_CALCULATION;
    }
-
-   printf( "\n  Candle precision (issue #138): CDLDOJI TA_/TA_S_ parity on a high/low"
-           " span past the float ULP -- bit-identical (out=%d)\n", outD[0] );
 
    return TA_TEST_PASS;
 }
@@ -592,17 +626,36 @@ static int canaries_intact( VariantCtx *ctx, const TA_VariantEntry *e )
    return 1;
 }
 
+/* No generator in the tree emits a zero-volume window, so these regimes are the
+ * only way most of the volume-reading functions reach their sumVol guard on a
+ * server. On a function that never reads volume the regime is a price shape
+ * --codegen already ships, and routing it would buy four round trips and a
+ * streaming replay for nothing. */
+static int sv_routed_vector( const VariantCtx *ctx, const TA_VariantEntry *e )
+{
+   int i;
+
+   if( ctx->regime != V_REG_ZERO_VOLUME && ctx->regime != V_REG_FLAT_ZERO_VOLUME )
+      return 0;
+   for( i = 0; i < e->nbInput; i++ )
+      if( e->inputKind[i] == TA_VIN_VOLUME )
+         return 1;
+   return 0;
+}
+
 /* Drive both variants at one (parameter vector, range) point and assert they
  * agree exactly. */
 static ErrorNumber run_one_vector( VariantCtx *ctx, const TA_VariantEntry *e,
-                                   const double *optIn, int startIdx, int endIdx )
+                                   const double *optIn, int startIdx, int endIdx,
+                                   int routeSV )
 {
    const double *dPtr[V_MAX_INPUT];
    const float  *fPtr[V_MAX_INPUT];
    double    *outRealD[V_MAX_OUTPUT], *outRealS[V_MAX_OUTPUT];
    int       *outIntD [V_MAX_OUTPUT], *outIntS [V_MAX_OUTPUT];
    TA_RetCode rcD, rcS;
-   int begD = 0, nbD = 0, begS = 0, nbS = 0;
+   int begD = V_RANGE_SENTINEL, nbD = V_RANGE_SENTINEL;
+   int begS = V_RANGE_SENTINEL, nbS = V_RANGE_SENTINEL;
    int i;
 
    for( i = 0; i < e->nbInput; i++ )
@@ -618,9 +671,6 @@ static ErrorNumber run_one_vector( VariantCtx *ctx, const TA_VariantEntry *e,
 
    set_canaries( ctx, e );
 
-   /* A guarded rejection returns without touching *outBegIdx / *outNBElement,
-    * so these must be pre-set or an unequal retCode would be compared against
-    * uninitialised memory. */
    rcD = e->guarded( startIdx, endIdx, dPtr, optIn, &begD, &nbD, outRealD, outIntD );
    rcS = e->single ( startIdx, endIdx, fPtr, optIn, &begS, &nbS, outRealS, outIntS );
 
@@ -641,7 +691,20 @@ static ErrorNumber run_one_vector( VariantCtx *ctx, const TA_VariantEntry *e,
       return TA_TESTUTIL_TFRR_BAD_RETCODE;
    }
    if( rcD != TA_SUCCESS )
-      return TA_TEST_PASS;   /* agreed rejection — nothing to compare */
+   {
+      /* A rejected call leaves the range as the caller had it. */
+      if( begD != V_RANGE_SENTINEL || nbD != V_RANGE_SENTINEL ||
+          begS != V_RANGE_SENTINEL || nbS != V_RANGE_SENTINEL )
+      {
+         printf( "\nVariant gate Fail [TA_%s %s start=%d end=%d]: rejected with "
+                 "retCode=%d, range written: guarded(%d,%d) TA_S_(%d,%d)\n",
+                 e->name, regime_name(ctx->regime), startIdx, endIdx, (int)rcD,
+                 begD, nbD, begS, nbS );
+         return TA_TESTUTIL_TFRR_BAD_BEGIDX;
+      }
+      ctx->nbRejectKept++;
+      return TA_TEST_PASS;
+   }
 
    if( begS != begD || nbS != nbD )
    {
@@ -659,6 +722,53 @@ static ErrorNumber run_one_vector( VariantCtx *ctx, const TA_VariantEntry *e,
               "(begIdx=%d nbElement=%d, nb=%d)\n",
               e->name, regime_name(ctx->regime), startIdx, endIdx, begD, nbD, ctx->nb );
       return TA_TESTUTIL_TFRR_BAD_BEGIDX;
+   }
+
+   /* Cross-language, on the DOUBLE leg only: server_verify's inputs are
+    * const TA_Real*[] and it never sends use_float, so the TA_S_ leg above
+    * cannot be routed at all. */
+   if( routeSV && server_verify_active() )
+   {
+      const TA_Real    *svIn  [V_MAX_INPUT  + 1];
+      const TA_Real    *svReal[V_MAX_OUTPUT + 1];
+      const TA_Integer *svInt [V_MAX_OUTPUT + 1];
+      int nbReal = 0, nbInt = 0;
+      int cmpBefore = server_verify_comparisons();
+      ErrorNumber sv;
+
+      for( i = 0; i < e->nbInput; i++ )
+         svIn[i] = ctx->dIn[i];
+      svIn[e->nbInput] = NULL;
+
+      /* Dense per kind, in declaration order: server_verify subscripts the two
+       * arrays with separate counters, so a mixed-output function must not
+       * carry this file's per-position hole into them. */
+      for( i = 0; i < e->nbOutput; i++ )
+      {
+         if( e->outIsInt[i] )
+            svInt[nbInt++] = ctx->outDi[i];
+         else
+            svReal[nbReal++] = ctx->outD[i];
+      }
+      svReal[nbReal] = NULL;
+      svInt [nbInt]  = NULL;
+
+      sv = server_verify( e->name, startIdx, endIdx, ctx->nb,
+                          rcD, begD, nbD,
+                          svIn,
+                          ( e->nbOptInput > 0 ) ? optIn : NULL, e->nbOptInput,
+                          ( nbReal > 0 ) ? svReal : NULL,
+                          ( nbInt  > 0 ) ? svInt  : NULL );
+      if( sv != TA_TEST_PASS )
+         return sv;
+      /* "No failure reported" and "nothing was compared" are the same
+       * observation without this. */
+      if( server_verify_comparisons() == cmpBefore )
+      {
+         printf( "\nVariant gate Fail [TA_%s %s]: the zero-volume leg compared no "
+                 "server despite live pipes\n", e->name, regime_name(ctx->regime) );
+         return TA_SV_ROUTED_VACUOUS;
+      }
    }
 
    ctx->nbValueCmp++;
@@ -714,7 +824,8 @@ static ErrorNumber run_one_function( VariantCtx *ctx, const TA_VariantEntry *e )
       if( startIdx > endIdx || endIdx > nb - 1 )
          continue;
       ctx->nbVector++;
-      rc = run_one_vector( ctx, e, optIn, startIdx, endIdx );
+      rc = run_one_vector( ctx, e, optIn, startIdx, endIdx,
+                           r == 0 && sv_routed_vector( ctx, e ) );
       if( rc != TA_TEST_PASS )
          return rc;
    }
@@ -735,7 +846,7 @@ static ErrorNumber run_one_function( VariantCtx *ctx, const TA_VariantEntry *e )
             if( startIdx > endIdx || endIdx > nb - 1 )
                continue;
             ctx->nbVector++;
-            rc = run_one_vector( ctx, e, optIn, startIdx, endIdx );
+            rc = run_one_vector( ctx, e, optIn, startIdx, endIdx, 0 );
             if( rc != TA_TEST_PASS )
             {
                printf( "   (while sweeping %s = %.17g)\n",

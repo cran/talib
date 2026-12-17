@@ -4,44 +4,102 @@
 #include "ta_error_number.h"
 #include "ta_test_priv.h"
 
+/* The widest output arity the hand-written harness sizes its buffers for.
+ * The generated side counts this from the corpus (backends/common.rs
+ * max_output_arity(), #262); this define is the one place the number is still
+ * written down by hand. It is enforced, not assumed: main() fails at startup
+ * with TA_CODEGEN_OUTPUT_ARITY_EXCEEDS_CAP if any registered function is
+ * wider (codegen_output_arity_within_cap below), because the comparison loops
+ * clamp at this cap (a wider function would silently pass with its extra
+ * outputs unverified) and the range-test param struct sizes its buffer arrays
+ * with it (issue #352). */
+#define CODEGEN_MAX_OUTPUTS  4
+
 /* Run codegen verification tests against one or more languages.
  * languageFilter: comma-separated list of languages to test (NULL = test all).
- *   Valid values: "rust", "c", "java", "csharp"
+ *   Valid values: "rust", "c", "java", "csharp", "ts", "tswasm", "go"
  * functionFilter: CSV list of function names to test (NULL = test all).
  * Errors loudly if a requested language's server cannot be started.
  */
+ErrorNumber test_codegen_unstable_map( void );
+
+/* Fails with TA_CODEGEN_OUTPUT_ARITY_EXCEEDS_CAP if any registered function
+ * has nbOutput > CODEGEN_MAX_OUTPUTS (issue #352). Call with the library
+ * initialized, ahead of every run mode — the clamped loops and sized buffers
+ * this protects are used by the normal suite, --codegen, --ref and
+ * --xlang-hash alike. */
+ErrorNumber codegen_output_arity_within_cap( void );
+
+/* Whether TA_EMAVariation_FIRST_BAR_SEED moves the in-process output over
+ * `history`, at the defaults or one MAType parameter off them. */
+int codegen_ema_variation_moves(const TA_FuncInfo *fi, const TA_History *history);
+
 ErrorNumber test_codegen(const TA_History *history,
                          const char *languageFilter,
                          const char *functionFilter);
 
-/* Can this language server select a compatibility variant?
- * Only C still carries the deprecated TA_SetCompatibility. Rust, Java and the
- * managed C# are pinned to Default with no public setter — their backends
- * constant-fold the Metastock branches out of the generated code entirely, so
- * those arms do not exist to be selected. A Metastock leg would silently
- * re-run the Default one — callers must skip it visibly instead. The
- * Metastock arms keep their bit-exact coverage in C.
- * Returns 1 when the mode can be switched. */
-int codegen_lang_has_compatibility_api(const char *lang);
+/* The --function rule for a SHORT token (one or two characters): it must be a
+ * whole '_'-delimited component of `name`, so DI selects DI, PLUS_DI and
+ * MINUS_DI but not DIV, and HT selects the HT_* family. Longer tokens stay a
+ * plain substring match. Two letters sit inside too many names to narrow
+ * anything loosely -- "MA" is a substring of 26 shipped names, "ER" of 12 --
+ * so a short token matched by substring runs a sweep the caller cannot opt out
+ * of. Callers apply this to a function name, or to one element of a group tag.
+ */
+int codegen_short_filter_token_matches(const char *name, const char *token);
 
-/* True if this language must drop transcendental-reaching calls to the 1e-9
- * element compare instead of a bitwise hash. Single definition shared by
- * --xlang-hash and server_verify; see the comment on the implementation. */
-int codegen_lang_needs_transcendental_tol(const char *lang);
+/* The grace of the TA_STABLE_CONVERGING range envelope for funcName, in bars;
+ * 0 means the unstable id's own. The table is perFuncGrace in test_codegen.c,
+ * so a function's own test and the codegen sweep read the same number. */
+unsigned int codegen_range_grace(const char *funcName);
 
-/* Bit-exact differential fuzz of the current in-process library against the
- * frozen released v0.6.4 exposed as bin/ta_064_serve. Opt-in (--fuzz-064),
- * never part of default/nightly runs. functionFilter: CSV substring filter
- * (NULL = all). Returns TA_TEST_PASS iff there is no unwaived divergence. */
-ErrorNumber fuzz_ref064(const char *functionFilter);
+/* The bound this language's transcendental-reaching calls are element-compared
+ * at instead of by a bitwise hash; 0 for a language held bitwise on them. The
+ * single definition --codegen, --xlang-hash and server_verify read. */
+double codegen_lang_transcendental_tol(const char *lang);
+
+/* Whether a language's server has a single-precision surface (use_float). The
+ * float leg is not sent to one without, and its floor holds only when a server
+ * with one ran. */
+int codegen_lang_serves_float(const char *lang);
+
+/* Records one tolerance-lane compare of funcName from `lang`: dev is the call's
+ * largest scaled deviation (codegen_scaled_dev), 0 when every element agreed. */
+void codegen_transcendental_note(const char *lang, const char *funcName, double dev);
+
+/* |c - s| scaled as the lane's bound is: relative above magnitude 1, absolute
+ * below. Infinite when only one side is finite or they are different
+ * non-finite values; 0 for two NaNs or the same infinity. */
+double codegen_scaled_dev(double c, double s);
+
+/* Prints one TRANSCENDENTAL MAX line per (language, function) noted, for each
+ * language with a non-zero bound, and returns how many are over their
+ * language's bound. */
+int codegen_transcendental_report(void);
+
+/* True if a real output of funcName from `lang` is held to the in-process
+ * library's by fuzz_vmath_near instead of by bits: the library answers from a
+ * batch kernel (regtest_vmath_batch) and `lang` from libm. Never the C server,
+ * whose batch has the kernel too, nor a language with a transcendental bound,
+ * whose lane already takes every such function. A NULL lang is a frozen release. */
+int codegen_call_needs_vmath_tol(const char *lang, const char *funcName);
+
+/* fuzz_vmath_near, for a suite that does not include fuzz_data.h. */
+int codegen_vmath_near(double a, double b);
+
+/* Differential fuzz of the current in-process library against the frozen
+ * release `version` ("0_6_4"), served by bin/ta_ref_<version>_serve (--ref).
+ * functionFilter: CSV substring filter (NULL = all). Returns TA_TEST_PASS iff
+ * there is no divergence the release's member does not account for. */
+ErrorNumber fuzz_ref(const char *version, const char *functionFilter);
 
 /* Cross-language BITWISE parity gate (--xlang-hash, issue #113). Diffs each
  * generated language server against the shipped in-process C library on
  * seed-generated inputs, comparing full-precision output hashes with NO
  * tolerance. Rust crosses the boundary with a seed (gen_present); Java crosses
  * it with the lossless hex-bits transport (its server has no fuzz_gen port,
- * #114). Java and C# both fall back to a narrow tolerance on transcendental-
- * using calls (see codegen_lang_needs_transcendental_tol).
+ * #114). The languages with a transcendental bound fall back to it on
+ * transcendental-using calls (see codegen_lang_transcendental_tol).
  * functionFilter/languageFilter: CSV filters (NULL = all). Returns TA_TEST_PASS
  * iff every server matches C (bitwise, or within tolerance where noted). */
 ErrorNumber xlang_hash(const char *functionFilter, const char *languageFilter);
@@ -87,27 +145,19 @@ void codegen_hash_report(const char *who, TA_RetCode goldRc, int goldBeg,
                          int goldNb, unsigned long long goldHash,
                          const XHashParsed *parsed);
 
-/* ---- Transcendental tolerance path (shared by --xlang-hash + server_verify)
- * A call reaching a transcendental (atan/sin/cos/exp/log/...) cannot be
- * bit-compared against a language whose math does not resolve to the same libm
- * the in-process golden uses: Java's fdlibm never does, and .NET's `Math.*` is
- * not guaranteed to (proven host-dependent — see
- * codegen_lang_needs_transcendental_tol). Those calls swap the bitwise out_hash
- * path for a narrow element-compare at this tolerance (relative for |v|>1,
- * absolute otherwise). Every other language, and every non-transcendental call,
- * stays bitwise. Measured Java drift over both gates' scenarios peaks ~9.7e-15
- * (HT_DCPHASE), so 1e-9 keeps ~5 orders of margin over libm noise while still
- * failing any real algorithmic regression (orders of magnitude larger). Equals
- * CODEGEN_EPSILON_DOUBLE. ---- */
-#define CODEGEN_TRANSCENDENTAL_TOL 1e-9
+#include "codegen_tol.h"
 
-/* True if the FUNCTION name calls a transcendental C math routine directly.
- * Source-derived fixed list (ta_codegen/input grep). */
-int codegen_is_transcendental(const char *name);
+/* Passed as codegen_compare_tol's tol, compares bits: the sign of a zero counts. */
+#define CODEGEN_TOL_BITWISE (-1.0)
 
-/* True if THIS CALL reaches a transcendental — the name test above, OR an
+/* Passed as codegen_compare_tol's tol, holds reals by fuzz_vmath_near. Negative
+ * like the one above: test for it before any `tol < 0.0`. */
+#define CODEGEN_TOL_VMATH (-2.0)
+
+/* True if THIS CALL reaches a transcendental — TA_FUNC_FLG_USES_TRANSCENDENTAL, OR an
  * MA-dispatch function (MA/MAVP/BBANDS/MACDEXT/APO/PPO/STOCH*) whose *MAType
- * optional parameter selects TA_MAType_MAMA (which uses atan). optVals[i] is one
+ * optional parameter selects TA_MAType_MAMA (atan), TA_MAType_ALMA (exp) or TA_MAType_SSF
+ * (exp, sin). optVals[i] is one
  * value per optInput in signature order; defaults are assumed beyond nbOpt. */
 int codegen_call_is_transcendental(const TA_FuncHandle *handle,
                                    const double optVals[], int nbOpt);
@@ -140,13 +190,17 @@ typedef struct {
     double cReal, sReal;          /* golden vs server value (real outputs) */
     int    cInt, sInt;            /* golden vs server value (integer outputs) */
     int    srvCount;              /* server array length (CTOL_COUNT only) */
+    int    nbNear;                /* reals taken through fuzz_vmath_near */
+    double maxDev;                /* largest codegen_scaled_dev over every real
+                                   * element, when tol > 0 */
 } CTolDetail;
 
 /* Parse a server's array-mode response and element-compare against the C golden
  * in logical output order — outBufs[o] is a TA_Real* or TA_Integer* per
  * outIsInteger[o], nb elements each. Reals at `tol` (relative for |v|>1,
  * absolute otherwise; finite-vs-NaN always fails), integers exact. Fills *detail
- * on COUNT/VALUE. No I/O. */
+ * on COUNT/VALUE with the first divergence; at tol > 0 every real element is
+ * still scanned so detail->maxDev is complete. No I/O. */
 CTolVerdict codegen_compare_tol(const char *resp,
                                 unsigned int nbOutput, const int *outIsInteger,
                                 const void *const *outBufs,

@@ -76,6 +76,15 @@ TA_LIB_API int TA_SAR_Lookback( double optInAcceleration, double optInMaximum )
    return 1;
 }
 
+TA_LIB_API int TA_SAR_DisplayShift( double optInAcceleration, double optInMaximum, int outputIdx )
+{
+   if( TA_SAR_Lookback( optInAcceleration, optInMaximum ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
+}
+
 TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_SAR( int    startIdx,
                               int    endIdx,
@@ -101,9 +110,9 @@ TA_LIB_API TA_RetCode TA_SAR( int    startIdx,
    double sar;
    double ep_temp[1];
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( optInAcceleration == TA_REAL_DEFAULT )
@@ -395,9 +404,9 @@ TA_RetCode TA_S_SAR( int    startIdx,
    double sar;
    double ep_temp[1];
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( optInAcceleration == TA_REAL_DEFAULT )
@@ -572,10 +581,12 @@ TA_RetCode TA_S_SAR( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_SAR_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_SAR_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_SAR_Value). */
+   double cur_outReal;
+   double pad_0;
    double optInAcceleration;
    double optInMaximum;
    int isLong;
@@ -587,14 +598,17 @@ struct TA_SAR_Stream {
 };
 
 /* Private function, not in public API. */
-static void TA_SAR_StepImpl( struct TA_SAR_Stream *sp, double inHigh, double inLow, double *outReal )
+static TA_FMA_STEP_INLINE void TA_SAR_StepImpl( struct TA_SAR_Stream *sp, double inHigh, double inLow, double *outReal )
 {
    double prevHigh;
    double prevLow;
-   double newHigh = sp->newHigh;
-   double newLow = sp->newLow;
-   double sar = sp->sar;
+   double newHigh;
+   double newLow;
+   double sar;
 
+   newHigh = sp->newHigh;
+   newLow = sp->newLow;
+   sar = sp->sar;
    prevLow = newLow;
    prevHigh = newHigh;
    newLow = inLow;
@@ -729,22 +743,20 @@ static void TA_SAR_StepImpl( struct TA_SAR_Stream *sp, double inHigh, double inL
          sar = newHigh;
       }
    }
+   sp->cur_outReal = *outReal;
    sp->newHigh = newHigh;
    sp->newLow = newLow;
    sp->sar = sar;
 }
 
-static TA_RetCode TA_SAR_OpenImpl( struct TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, double optInAcceleration, double optInMaximum, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_SAR_OpenImpl( struct TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, double optInAcceleration, double optInMaximum, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_SAR_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !outReal ) return TA_BAD_PARAM;
    if( optInAcceleration == TA_REAL_DEFAULT )
       optInAcceleration = 0.02;
@@ -754,7 +766,7 @@ static TA_RetCode TA_SAR_OpenImpl( struct TA_SAR_Stream **stream, const double i
       optInMaximum = 0.2;
    else if( !(optInMaximum >= 0e0 && optInMaximum <= TA_REAL_MAX) )
       return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -762,9 +774,6 @@ static TA_RetCode TA_SAR_OpenImpl( struct TA_SAR_Stream **stream, const double i
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       TA_RetCode retCode;
@@ -1039,13 +1048,23 @@ static TA_RetCode TA_SAR_OpenImpl( struct TA_SAR_Stream **stream, const double i
       sp->sar = sar;
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_SAR_OpenInternal( struct TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, double optInAcceleration, double optInMaximum, double *outReal )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_SAR_OpenImplFma( struct TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, double optInAcceleration, double optInMaximum, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_SAR_OpenImpl( stream, inHigh, inLow, startIdx, historyLen, optInAcceleration, optInMaximum, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_SAR_OpenImplPlain( struct TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, double optInAcceleration, double optInMaximum, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_SAR_OpenImpl( stream, inHigh, inLow, startIdx, historyLen, optInAcceleration, optInMaximum, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_SAR_OpenSinkFma( struct TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, double optInAcceleration, double optInMaximum, double *outReal )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -1059,22 +1078,35 @@ TA_RetCode TA_SAR_OpenInternal( struct TA_SAR_Stream **stream, const double inHi
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_SAR_OpenInternal( struct TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, double optInAcceleration, double optInMaximum, double *outReal )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outReal = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_SAR_OpenImplFma( stream, inHigh, inLow, startIdx, historyLen, optInAcceleration, optInMaximum, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 ) : TA_SAR_OpenImplPlain( stream, inHigh, inLow, startIdx, historyLen, optInAcceleration, optInMaximum, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_SAR_Open( TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int historyLen, double optInAcceleration, double optInMaximum, double *outReal )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !outReal ) return TA_BAD_PARAM;
-   return TA_SAR_OpenInternal( stream, inHigh, inLow, 0, historyLen, optInAcceleration, optInMaximum, outReal );
+   return TA_FMA_AVAILABLE ? TA_SAR_OpenSinkFma( stream, inHigh, inLow, 0, historyLen, optInAcceleration, optInMaximum, outReal ) : TA_SAR_OpenInternal( stream, inHigh, inLow, 0, historyLen, optInAcceleration, optInMaximum, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_SAR_OpenAndFill( TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int historyLen, double optInAcceleration, double optInMaximum, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inHigh || !inLow || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow ) return TA_BAD_PARAM;
    return TA_SAR_OpenAndFillInternal( stream, inHigh, inLow, 0, historyLen, optInAcceleration, optInMaximum, outBegIdx, outNBElement, outReal );
@@ -1083,41 +1115,176 @@ TA_LIB_API TA_RetCode TA_SAR_OpenAndFill( TA_SAR_Stream **stream, const double i
 /* Private function, not in public API. */
 TA_RetCode TA_SAR_OpenAndFillInternal( struct TA_SAR_Stream **stream, const double inHigh[], const double inLow[], int startIdx, int historyLen, double optInAcceleration, double optInMaximum, int *outBegIdx, int *outNBElement, double outReal[] )
 {
-   return TA_SAR_OpenImpl( stream, inHigh, inLow, startIdx, historyLen, optInAcceleration, optInMaximum, outBegIdx, outNBElement, outReal, 1 );
+   return TA_FMA_AVAILABLE ? TA_SAR_OpenImplFma( stream, inHigh, inLow, startIdx, historyLen, optInAcceleration, optInMaximum, outBegIdx, outNBElement, outReal, 1 ) : TA_SAR_OpenImplPlain( stream, inHigh, inLow, startIdx, historyLen, optInAcceleration, optInMaximum, outBegIdx, outNBElement, outReal, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_SAR_Update( TA_SAR_Stream *stream, double inHigh, double inLow, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) ) return TA_BAD_PARAM;
    TA_SAR_StepImpl( stream, inHigh, inLow, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_SAR_Peek( const TA_SAR_Stream *stream, double inHigh, double inLow, double *outReal )
 {
-   struct TA_SAR_Stream scratch;
+   const struct TA_SAR_Stream *sp = stream;
+   double prevHigh;
+   double prevLow;
+   double af;
+   double ep;
+   int isLong;
+   double newHigh;
+   double newLow;
+   double sar;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inHigh ) || !TA_IS_FINITE( inLow ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   TA_SAR_StepImpl( &scratch, inHigh, inLow, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_SAR_UpdateAndFill( TA_SAR_Stream *stream, const double inHigh[], const double inLow[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inHigh || !inLow || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inHigh || (const void *)outReal == (const void *)inLow ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   af = sp->af;
+   ep = sp->ep;
+   isLong = sp->isLong;
+   newHigh = sp->newHigh;
+   newLow = sp->newLow;
+   sar = sp->sar;
+   prevLow = newLow;
+   prevHigh = newHigh;
+   newLow = inLow;
+   newHigh = inHigh;
+   if( isLong == 1 )
    {
-      if( !TA_IS_FINITE( inHigh[i] ) || !TA_IS_FINITE( inLow[i] ) ) return TA_BAD_PARAM;
-      TA_SAR_StepImpl( stream, inHigh[i], inLow[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      /* Switch to short if the low penetrates the SAR value. */
+      if( newLow <= sar )
+      {
+         /* Switch and Overide the SAR with the ep */
+         isLong = 0;
+         sar = ep;
+         /* Make sure the overide SAR is within
+          * yesterday's and today's range.
+          */
+         if( sar < prevHigh )
+         {
+            sar = prevHigh;
+         }
+         if( sar < newHigh )
+         {
+            sar = newHigh;
+         }
+         /* Output the overide SAR */
+         *outReal= sar;
+         /* Adjust af and ep */
+         af = sp->optInAcceleration;
+         ep = newLow;
+         /* Calculate the new SAR */
+         sar = fma(af, ep - sar, sar);
+         /* Make sure the new SAR is within
+          * yesterday's and today's range.
+          */
+         if( sar < prevHigh )
+         {
+            sar = prevHigh;
+         }
+         if( sar < newHigh )
+         {
+            sar = newHigh;
+         }
+      } else 
+      {
+         /* No switch */
+         /* Output the SAR (was calculated in the previous iteration) */
+         *outReal= sar;
+         /* Adjust af and ep. */
+         if( newHigh > ep )
+         {
+            ep = newHigh;
+            af += sp->optInAcceleration;
+            if( af > sp->optInMaximum )
+            {
+               af = sp->optInMaximum;
+            }
+         }
+         /* Calculate the new SAR */
+         sar = fma(af, ep - sar, sar);
+         /* Make sure the new SAR is within
+          * yesterday's and today's range.
+          */
+         if( sar > prevLow )
+         {
+            sar = prevLow;
+         }
+         if( sar > newLow )
+         {
+            sar = newLow;
+         }
+      }
+   /* Switch to long if the high penetrates the SAR value. */
+   } else if( newHigh >= sar )
+   {
+      /* Switch and Overide the SAR with the ep */
+      isLong = 1;
+      sar = ep;
+      /* Make sure the overide SAR is within
+       * yesterday's and today's range.
+       */
+      if( sar > prevLow )
+      {
+         sar = prevLow;
+      }
+      if( sar > newLow )
+      {
+         sar = newLow;
+      }
+      /* Output the overide SAR */
+      *outReal= sar;
+      /* Adjust af and ep */
+      af = sp->optInAcceleration;
+      ep = newHigh;
+      /* Calculate the new SAR */
+      sar = fma(af, ep - sar, sar);
+      /* Make sure the new SAR is within
+       * yesterday's and today's range.
+       */
+      if( sar > prevLow )
+      {
+         sar = prevLow;
+      }
+      if( sar > newLow )
+      {
+         sar = newLow;
+      }
+   } else 
+   {
+      /* No switch */
+      /* Output the SAR (was calculated in the previous iteration) */
+      *outReal= sar;
+      /* Adjust af and ep. */
+      if( newLow < ep )
+      {
+         ep = newLow;
+         af += sp->optInAcceleration;
+         if( af > sp->optInMaximum )
+         {
+            af = sp->optInMaximum;
+         }
+      }
+      /* Calculate the new SAR */
+      sar = fma(af, ep - sar, sar);
+      /* Make sure the new SAR is within
+       * yesterday's and today's range.
+       */
+      if( sar < prevHigh )
+      {
+         sar = prevHigh;
+      }
+      if( sar < newHigh )
+      {
+         sar = newHigh;
+      }
    }
    return TA_SUCCESS;
 }
@@ -1125,6 +1292,44 @@ TA_LIB_API TA_RetCode TA_SAR_UpdateAndFill( TA_SAR_Stream *stream, const double 
 TA_LIB_API TA_RetCode TA_SAR_Close( TA_SAR_Stream *stream )
 {
    if( stream ) TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_SAR_Value( const TA_SAR_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_SAR_OutRange( const TA_SAR_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_SAR_Advance( TA_SAR_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_SAR_Clone( const TA_SAR_Stream *stream, TA_SAR_Stream **clone )
+{
+   struct TA_SAR_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_SAR_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   *clone = sp;
    return TA_SUCCESS;
 }
 

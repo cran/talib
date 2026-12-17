@@ -12,7 +12,7 @@
  * the test's exact arrays, sent losslessly as hex-of-IEEE-bits strings, and the
  * server returns a full-precision out_hash we diff via the shared
  * codegen_hash_compare(). Zero tolerance for C and Rust; a narrow tolerance for
- * Java and C# on transcendental-using functions only (~1 ULP: fdlibm is not the
+ * Java and C# on transcendental-using functions only (a few ULP: fdlibm is not the
  * system libm, and .NET's Math.* is not guaranteed to reach it either).
  */
 
@@ -29,9 +29,12 @@
 
 /* ---- Configuration ---- */
 
-#define SV_BUF_SIZE (256 * 1024)   /* 256KB request/response buffers */
+/* A request that overflows is sent truncated and fails only under --codegen:
+ * at 16 hex chars per double, all input arrays together must stay well under
+ * 130000 values. */
+#define SV_BUF_SIZE (2 * 1024 * 1024)   /* 2MB request/response buffers */
 
-/* The transcendental tolerance (CODEGEN_TRANSCENDENTAL_TOL), the
+/* The per-language transcendental bound (codegen_lang_transcendental_tol), the
  * transcendental-call test (codegen_call_is_transcendental), the lossless
  * hex-bits input writer (codegen_write_hexbits_array), and the tolerance
  * element-compare (codegen_compare_tol) are all shared with the --xlang-hash
@@ -42,12 +45,17 @@
 /* ---- Global state ---- */
 
 static CodegenPipe *g_pipes[SV_MAX_PIPES];
-static const char  *g_pipeLang[SV_MAX_PIPES];          /* "c"/"rust"/"java"/"csharp" */
+static const char  *g_pipeLang[SV_MAX_PIPES];          /* "c"/"rust"/"java"/"csharp"/"ts"/"go" */
 static int          g_nbPipes = 0;
 static char        *g_reqBuf  = NULL;
 static char        *g_respBuf = NULL;
-static int          g_lastCompatibility[SV_MAX_PIPES]; /* cached per pipe */
 static int          g_curPipe = -1; /* pipe being verified (for diagnostics) */
+/* Ride-along: the server's own batch-vs-stream verdict on the very arrays this
+ * hand-written case supplied. Counted per pipe -- a total would stay green while
+ * one server stopped answering, which is the shape the fill counter's floor
+ * already fails at. */
+static long long    g_svRideBars[SV_MAX_PIPES];
+static int          g_svRideCases[SV_MAX_PIPES];
 
 /* Unstable period lookup table (same as test_codegen.c) */
 typedef struct { const char *name; TA_FuncUnstId id; } UnstableLookup;
@@ -57,6 +65,7 @@ static const UnstableLookup UNSTABLE_MAP[] = {
     {"CMO",          TA_FUNC_UNST_CMO},
     {"DX",           TA_FUNC_UNST_DX},
     {"EMA",          TA_FUNC_UNST_EMA},
+    {"HA",           TA_FUNC_UNST_HA},
     {"HT_DCPERIOD",  TA_FUNC_UNST_HT_DCPERIOD},
     {"HT_DCPHASE",   TA_FUNC_UNST_HT_DCPHASE},
     {"HT_PHASOR",    TA_FUNC_UNST_HT_PHASOR},
@@ -76,7 +85,19 @@ static const UnstableLookup UNSTABLE_MAP[] = {
     {"NATR",         TA_FUNC_UNST_NATR},
     {"PLUS_DI",      TA_FUNC_UNST_PLUS_DI},
     {"PLUS_DM",      TA_FUNC_UNST_PLUS_DM},
+    {"RMA",          TA_FUNC_UNST_RMA},
     {"RSI",          TA_FUNC_UNST_RSI},
+    {"RVI",          TA_FUNC_UNST_RVI},
+    {"FRAMA",        TA_FUNC_UNST_FRAMA},
+    {"MCGD",         TA_FUNC_UNST_MCGD},
+    {"VIDYA",        TA_FUNC_UNST_VIDYA},
+    {"STC",          TA_FUNC_UNST_STC},
+    {"SWAK_2PHP",    TA_FUNC_UNST_SWAK_2PHP},
+    {"SWAK_BP",      TA_FUNC_UNST_SWAK_BP},
+    {"SWAK_BUTTER",  TA_FUNC_UNST_SWAK_BUTTER},
+    {"SWAK_GAUSS",   TA_FUNC_UNST_SWAK_GAUSS},
+    {"SWAK_HP",      TA_FUNC_UNST_SWAK_HP},
+    {"SSF",          TA_FUNC_UNST_SSF},
     {"T3",           TA_FUNC_UNST_T3},
 };
 #define NUM_UNSTABLE_MAP (sizeof(UNSTABLE_MAP) / sizeof(UNSTABLE_MAP[0]))
@@ -95,6 +116,64 @@ static TA_FuncUnstId sv_func_unst_id(const char *name)
  * The field/array parsers and the hex-bits writer live in test_codegen.c (shared
  * with --xlang-hash); server_verify uses codegen_write_hexbits_array to serialize
  * inputs and codegen_compare_tol to parse+compare the Java-transcendental path. */
+
+/* -1 when the key is absent: a ta_ref serve and any pre-feature build emit no
+ * ride fields, and that must read as "not offered" rather than as a reported
+ * zero. */
+static int sv_ride_flag(const char *resp, const char *key)
+{
+    const char *q = strstr(resp, key);
+    if( !q ) return -1;
+    return atoi(q + strlen(key));
+}
+
+static void sv_ride_hex(const char *resp, const char *key, char out[17])
+{
+    const char *q = strstr(resp, key);
+    int i = 0;
+    out[0] = '\0';
+    if( !q ) return;
+    q += strlen(key);
+    if( *q != '"' ) return;
+    q++;
+    while( i < 16 && q[i] && q[i] != '"' ) { out[i] = q[i]; i++; }
+    out[i] = '\0';
+}
+
+/* Returns non-zero on a reported divergence. */
+static int sv_ride_read(const char *funcName, int pipe, const char *lang, const char *resp)
+{
+    int ok = sv_ride_flag(resp, "\"ride_ok\":");
+    if( ok < 0 ) return 0;
+    if( ok == 0 )
+    {
+        char b[17], t[17];
+        sv_ride_hex(resp, "\"ride_batch\":", b);
+        sv_ride_hex(resp, "\"ride_stream\":", t);
+        printf("  SV RIDE MISMATCH [%s] (pipe %d, %s): leg %d (%s) bar %d output %d  "
+               "batch=%s stream=%s  (m=%d lookback=%d)\n",
+               funcName, pipe, lang ? lang : "?",
+               sv_ride_flag(resp, "\"ride_leg\":"),
+               sv_ride_flag(resp, "\"ride_leg\":") == 2 ? "OpenAndFill" : "Open+Update",
+               sv_ride_flag(resp, "\"ride_bar\":"),
+               sv_ride_flag(resp, "\"ride_out\":"),
+               b[0] ? b : "?", t[0] ? t : "?",
+               sv_ride_flag(resp, "\"ride_m\":"),
+               sv_ride_flag(resp, "\"ride_lb\":"));
+        return 1;
+    }
+    if( pipe >= 0 && pipe < SV_MAX_PIPES )
+    {
+        int ob = sv_ride_flag(resp, "\"ride_open_bars\":");
+        int fb = sv_ride_flag(resp, "\"ride_fill_bars\":");
+        if( ob > 0 && fb > 0 )
+        {
+            g_svRideBars[pipe] += (long long)ob + fb;
+            g_svRideCases[pipe]++;
+        }
+    }
+    return 0;
+}
 
 static int sv_json_is_error(const char *json)
 {
@@ -121,13 +200,16 @@ static const PriceComponent PRICE_COMPONENTS[] = {
 static unsigned int g_lastUnstPeriods[SV_MAX_PIPES][TA_FUNC_UNST_COUNT];
 static int          g_unstInitialized[SV_MAX_PIPES];
 
+/* The EMA variation each server holds, per pipe; -1 until the first sync. */
+static int          g_lastEmaVariation[SV_MAX_PIPES];
+
 /* Cached candle settings, per pipe, same reasoning as the periods above (#215).
  * Read from TA_Globals->candleSettings[] rather than from a copy the tests hand
  * us: the property being verified is "the server computed under the settings the
  * C library was actually holding", and only the library knows that. There is no
  * public getter, so this reads the global the setter writes -- the same thing
  * test_internals.c does. */
-static TA_CandleSetting g_lastCandle[SV_MAX_PIPES][TA_AllCandleSettings];
+static TA_CandleSetting g_lastCandle[SV_MAX_PIPES][TA_NB_CANDLE_SETTING];
 static int              g_candleInitialized[SV_MAX_PIPES];
 static int              g_candleSyncs;   /* non-vacuity: settings pushed, all pipes */
 
@@ -135,6 +217,18 @@ static int              g_candleSyncs;   /* non-vacuity: settings pushed, all pi
  * require this to advance: "no failure" and "never compared" are otherwise
  * indistinguishable, which is exactly how an erroring server read as green. */
 static int              g_comparisons;
+
+/* The subset of those that compared OUTPUT VALUES. g_comparisons also counts
+ * server_verify_lookback_parity, which compares no number, so a floor asking
+ * "did this group verify anything" has to read this one or a lookback-parity
+ * call satisfies it (#427). */
+static int              g_valueComparisons;
+
+/* Lookback numbers compared with the in-process library, summed over pipes. */
+static int              g_lookbackValues;
+
+/* Output values held by fuzz_vmath_near, summed over pipes. */
+static int              g_vmathComparisons;
 
 /* ---- Init / shutdown ---- */
 
@@ -157,12 +251,15 @@ void server_verify_init(CodegenPipe *pipes[], const char *langs[], int nbPipes)
         TA_TOOL_CHECK_ALLOC(g_respBuf);
         for( int p = 0; p < SV_MAX_PIPES; p++ )
         {
-            g_lastCompatibility[p] = -1;
             g_unstInitialized[p] = 0;
             g_candleInitialized[p] = 0;
+            g_lastEmaVariation[p] = -1;
         }
         g_candleSyncs = 0;
         g_comparisons = 0;
+        g_valueComparisons = 0;
+        g_lookbackValues = 0;
+        g_vmathComparisons = 0;
     }
 }
 
@@ -173,11 +270,30 @@ void server_verify_shutdown(void)
     g_nbPipes = 0;
     for( int p = 0; p < SV_MAX_PIPES; p++ )
     {
-        g_lastCompatibility[p] = -1;
         g_unstInitialized[p] = 0;
         g_candleInitialized[p] = 0;
+        g_lastEmaVariation[p] = -1;
         g_pipeLang[p] = NULL;
     }
+}
+
+/* Non-vacuity for the ride-along on the hand-written cases: a pipe that answered
+ * the fields at all must have compared bars on at least one case. Per pipe, not a
+ * total -- a total stays green while one server goes silent. Returns the number
+ * of pipes that offered the check but compared nothing. */
+int server_verify_ride_silent_pipes(void)
+{
+    int silent = 0;
+    for( int p = 0; p < g_nbPipes && p < SV_MAX_PIPES; p++ )
+        if( g_svRideCases[p] == 0 ) silent++;
+    return silent;
+}
+
+int server_verify_ride_cases(void)
+{
+    int total = 0;
+    for( int p = 0; p < g_nbPipes && p < SV_MAX_PIPES; p++ ) total += g_svRideCases[p];
+    return total;
 }
 
 int server_verify_candle_syncs(void)
@@ -188,6 +304,30 @@ int server_verify_candle_syncs(void)
 int server_verify_comparisons(void)
 {
     return g_comparisons;
+}
+
+int server_verify_value_comparisons(void)
+{
+    return g_valueComparisons;
+}
+
+int server_verify_lookback_values(void)
+{
+    return g_lookbackValues;
+}
+
+int server_verify_vmath_comparisons(void)
+{
+    return g_vmathComparisons;
+}
+
+int server_verify_vmath_pipes(const char *funcName)
+{
+    int n = 0;
+    for( int p = 0; p < g_nbPipes; p++ )
+        if( codegen_call_needs_vmath_tol(g_pipeLang[p], funcName) )
+            n++;
+    return n;
 }
 
 int server_verify_active(void)
@@ -244,6 +384,28 @@ static ErrorNumber sync_unstable_periods(int pipeIdx)
     return TA_TEST_PASS;
 }
 
+static ErrorNumber sync_ema_variation(int pipeIdx)
+{
+    char syncReq[128];
+    char syncResp[256];
+    int cur = (int)TA_GetEMAVariation();
+
+    if( cur == g_lastEmaVariation[pipeIdx] )
+        return TA_TEST_PASS;
+    snprintf(syncReq, sizeof(syncReq),
+             "{\"method\":\"set_ema_variation\",\"params\":{\"value\":%d}}", cur);
+    ErrorNumber err = codegen_pipe_call(g_pipes[pipeIdx], syncReq, syncResp, sizeof(syncResp));
+    if( err != TA_TEST_PASS )
+        return err;
+    if( sv_json_is_error(syncResp) )
+    {
+        printf("  SV WARN: set_ema_variation rejected by server: %s\n", syncResp);
+        return TA_SV_RETCODE_MISMATCH;
+    }
+    g_lastEmaVariation[pipeIdx] = cur;
+    return TA_TEST_PASS;
+}
+
 /* Push the C library's live candle settings to one server (#215, #216 gap 6).
  *
  * Before this, no cross-language comparison could run at anything but the
@@ -290,7 +452,7 @@ static ErrorNumber sync_candle_settings(int pipeIdx)
          * all. Both were latent only because the first caller happens to be at
          * the defaults already. Snapshot, read, put back, then fall through to
          * the delta loop so the caller's real settings are what gets sent. */
-        TA_CandleSetting saved[TA_AllCandleSettings];
+        TA_CandleSetting saved[TA_NB_CANDLE_SETTING];
         memcpy(saved, TA_Globals->candleSettings, sizeof(saved));
         TA_RestoreCandleDefaultSettings( TA_AllCandleSettings );
         memcpy(g_lastCandle[pipeIdx], TA_Globals->candleSettings, sizeof(saved));
@@ -299,7 +461,7 @@ static ErrorNumber sync_candle_settings(int pipeIdx)
         /* deliberately no return: the loop below pushes the caller's deltas */
     }
 
-    for( int i = 0; i < (int)TA_AllCandleSettings; i++ )
+    for( int i = 0; i < TA_NB_CANDLE_SETTING; i++ )
     {
         const TA_CandleSetting *cur  = &TA_Globals->candleSettings[i];
         const TA_CandleSetting *last = &g_lastCandle[pipeIdx][i];
@@ -334,30 +496,6 @@ static ErrorNumber sync_candle_settings(int pipeIdx)
     return TA_TEST_PASS;
 }
 
-static ErrorNumber sync_compatibility(int pipeIdx)
-{
-    int compat = (int)TA_GetCompatibility();
-    if( compat == g_lastCompatibility[pipeIdx] )
-        return TA_TEST_PASS;
-
-    /* Use local buffers to avoid overwriting g_reqBuf/g_respBuf
-     * which hold the function call request. */
-    char syncReq[128];
-    char syncResp[256];
-    snprintf(syncReq, sizeof(syncReq),
-             "{\"method\":\"set_compatibility\",\"params\":{\"mode\":%d}}", compat);
-    ErrorNumber err = codegen_pipe_call(g_pipes[pipeIdx], syncReq, syncResp, sizeof(syncResp));
-    if( err != TA_TEST_PASS )
-        return err;
-    if( sv_json_is_error(syncResp) )
-    {
-        printf("  SV WARN: set_compatibility rejected by server: %s\n", syncResp);
-        return TA_SV_RETCODE_MISMATCH;
-    }
-    g_lastCompatibility[pipeIdx] = compat;
-    return TA_TEST_PASS;
-}
-
 /* ---- Build JSON request from ta_abstract metadata ----
  *
  * Inputs are always serialized losslessly (hex-of-IEEE-bits). When wantHash,
@@ -366,6 +504,21 @@ static ErrorNumber sync_compatibility(int pipeIdx)
  * returns the arrays, themselves lossless since #257/#258 (the
  * Java-transcendental tolerance path). Returns -1 if the
  * function is not in ta_abstract (graceful skip). */
+static int g_svFloat;
+
+void server_verify_set_float(int on)
+{
+    g_svFloat = on;
+}
+
+int server_verify_float_active(void)
+{
+    for( int p = 0; p < g_nbPipes; p++ )
+        if( codegen_lang_serves_float(g_pipeLang[p]) )
+            return 1;
+    return 0;
+}
+
 static int build_request(const char *funcName,
                          TA_Integer startIdx, TA_Integer endIdx,
                          int nbBars,
@@ -385,6 +538,8 @@ static int build_request(const char *funcName,
     pos = codegen_appendf(g_reqBuf, SV_BUF_SIZE, pos,
                     "{\"method\":\"TA_%s\",\"params\":{\"startIdx\":%d,\"endIdx\":%d",
                     funcName, (int)startIdx, (int)endIdx);
+    if( g_svFloat )
+        pos = codegen_appendf(g_reqBuf, SV_BUF_SIZE, pos, ",\"use_float\":1");
 
     /* Count real inputs for naming (inReal vs inReal0/inReal1) */
     int nbRealInputs = 0;
@@ -474,8 +629,11 @@ static int build_request(const char *funcName,
         }
         else
         {
+            /* %.17g, not %.15g: a Real parameter is a double the caller
+             * already computed with, and 15 digits does not round-trip one.
+             * The bitwise comparison then diffs two different functions. */
             pos = codegen_appendf(g_reqBuf, SV_BUF_SIZE, pos,
-                            ",\"%s\":%.15g", optInfo->paramName, val);
+                            ",\"%s\":%.17g", optInfo->paramName, val);
         }
     }
 
@@ -502,21 +660,25 @@ static int build_request(const char *funcName,
 
 /* Reconstruct the C outputs in ta_abstract (logical) order, mapping the test's
  * separate outReal[]/outInteger[] per-type buffer lists into the flat
- * outBufs[3]/isInt[3] the shared codegen_* core consumes. Returns nbOutput (0 if
- * the function is unknown). The lists must be complete (one buffer per output) —
- * both codegen_output_hash and codegen_compare_tol index every output. */
+ * outBufs[]/isInt[] the shared codegen_* core consumes. Returns the number of
+ * slots actually filled (0 if the function is unknown) — never more than
+ * CODEGEN_MAX_OUTPUTS, so the count always describes the arrays it came with
+ * (issue #352). The lists must be complete (one buffer per output) — both
+ * codegen_output_hash and codegen_compare_tol index every output. */
 static unsigned int sv_output_bufs(const char *funcName,
                                    const TA_Real *outReal[],
                                    const TA_Integer *outInteger[],
-                                   const void *bufs[3], int isInt[3])
+                                   const void *bufs[CODEGEN_MAX_OUTPUTS],
+                                   int isInt[CODEGEN_MAX_OUTPUTS])
 {
     const TA_FuncHandle *handle;
     const TA_FuncInfo   *fi;
     if( TA_GetFuncHandle(funcName, &handle) != TA_SUCCESS ) return 0;
     if( TA_GetFuncInfo(handle, &fi) != TA_SUCCESS ) return 0;
 
+    unsigned int filled = 0;
     int realIdx = 0, intIdx = 0;
-    for( unsigned int o = 0; o < fi->nbOutput && o < 3; o++ )
+    for( unsigned int o = 0; o < fi->nbOutput && o < CODEGEN_MAX_OUTPUTS; o++ )
     {
         const TA_OutputParameterInfo *oinfo;
         TA_GetOutputParameterInfo(handle, o, &oinfo);
@@ -530,8 +692,9 @@ static unsigned int sv_output_bufs(const char *funcName,
             isInt[o] = 0;
             bufs[o]  = outReal ? (const void *)outReal[realIdx++] : NULL;
         }
+        filled++;
     }
-    return fi->nbOutput;
+    return filled;
 }
 
 /* Hash the C reference outputs the test already computed, in the same logical
@@ -542,20 +705,16 @@ static unsigned long long sv_golden_hash(const char *funcName,
                                          const TA_Real *outReal[],
                                          const TA_Integer *outInteger[])
 {
-    const void *bufs[3];
-    int isInt[3];
+    const void *bufs[CODEGEN_MAX_OUTPUTS];
+    int isInt[CODEGEN_MAX_OUTPUTS];
     unsigned int nbOutput = sv_output_bufs(funcName, outReal, outInteger, bufs, isInt);
     if( nbOutput == 0 ) return 0;
     return codegen_output_hash(nbOutput, isInt, bufs, (int)nbElement);
 }
 
-/* ---- Tolerance-based element compare (Java transcendental path only) ----
+/* ---- Element compare, for a call that cannot be compared by hash ----
  *
- * fdlibm != system libm means Java cannot be bit-compared on the transcendental
- * calls, so its output arrays are element-compared at `tol` (integers still
- * exact) via the shared codegen_compare_tol — the same primitive --xlang-hash's
- * Java leg uses. This wrapper just reconstructs the C outputs in logical order
- * and translates the verdict into server_verify's messages and error codes. */
+ * `tol` is codegen_compare_tol's: integers stay exact under every mode. */
 static ErrorNumber compare_output_tol(const char *funcName,
                                       const char *resp,
                                       TA_RetCode crefRetCode,
@@ -565,8 +724,8 @@ static ErrorNumber compare_output_tol(const char *funcName,
                                       const TA_Integer *outInteger[],
                                       double tol)
 {
-    const void *bufs[3];
-    int isInt[3];
+    const void *bufs[CODEGEN_MAX_OUTPUTS];
+    int isInt[CODEGEN_MAX_OUTPUTS];
     unsigned int nbOutput = sv_output_bufs(funcName, outReal, outInteger, bufs, isInt);
     if( nbOutput == 0 )
         return TA_TEST_PASS;   /* not in ta_abstract — graceful skip */
@@ -575,6 +734,22 @@ static ErrorNumber compare_output_tol(const char *funcName,
     CTolVerdict v = codegen_compare_tol(resp, nbOutput, isInt, bufs,
                                         crefRetCode, (int)crefOutBegIdx,
                                         (int)crefOutNbElement, tol, &d);
+    g_vmathComparisons += d.nbNear;
+    /* A real over the transcendental bound does not fail here: it lands in the
+     * function's TRANSCENDENTAL MAX, which fails the --codegen run at its end
+     * with every function's maximum complete. */
+    if( tol > 0.0 && crefRetCode == TA_SUCCESS && crefOutNbElement > 0
+        && (v == CTOL_MATCH || (v == CTOL_VALUE && !d.isInt)) )
+    {
+        const char *lang = g_pipeLang[g_curPipe];
+        codegen_transcendental_note(lang, funcName, d.maxDev);
+        if( v == CTOL_VALUE )
+            printf("  SV TRANSCENDENTAL OVER BOUND [%s] (pipe %d, %s): output %d [%d] "
+                   "C=%.17g (%a) server=%.17g (%a) scaled diff=%.3e, bound %g\n",
+                   funcName, g_curPipe, lang ? lang : "?", d.output, d.element,
+                   d.cReal, d.cReal, d.sReal, d.sReal, d.maxDev, tol);
+        return TA_TEST_PASS;
+    }
     switch( v )
     {
     case CTOL_MATCH:
@@ -603,6 +778,11 @@ static ErrorNumber compare_output_tol(const char *funcName,
         if( d.isInt )
             printf("  SV FAIL [%s]: int output %d [%d] C=%d server=%d\n",
                    funcName, d.output, d.element, d.cInt, d.sInt);
+        else if( tol == CODEGEN_TOL_VMATH )
+            printf("  SV FAIL [%s] (pipe %d, %s): output %d [%d] C=%.17g (%a) "
+                   "server=%.17g (%a), kernel against libm\n",
+                   funcName, g_curPipe, g_pipeLang[g_curPipe] ? g_pipeLang[g_curPipe] : "?",
+                   d.output, d.element, d.cReal, d.cReal, d.sReal, d.sReal);
         else
             printf("  SV FAIL [%s]: output %d [%d] C=%.15g server=%.15g (diff=%.15g)\n",
                    funcName, d.output, d.element, d.cReal, d.sReal,
@@ -640,8 +820,7 @@ ErrorNumber server_verify(
         sv_golden_hash(funcName, crefOutNbElement, outReal, outInteger);
 
     /* Decide transcendental-ness once (per call — it depends on the MAType
-     * argument, not just the function name). Only Java relaxes to a tolerance
-     * for these; C/Rust/C# stay bitwise even here. */
+     * argument, not just the function name). */
     const TA_FuncHandle *handle = NULL;
     int isTranscendental = 0;
     if( TA_GetFuncHandle(funcName, &handle) == TA_SUCCESS )
@@ -649,8 +828,7 @@ ErrorNumber server_verify(
                                                           optParams, nbOptParams);
 
     /* Send to each active server and compare. Each pipe gets its own request:
-     * the bitwise pipes ask for want_hash, the Java-transcendental pipe asks for
-     * arrays (tolerance path). */
+     * want_hash where the compare is bitwise, the arrays where it is not. */
     for( int p = 0; p < g_nbPipes; p++ )
     {
         g_curPipe = p;
@@ -658,36 +836,25 @@ ErrorNumber server_verify(
         /* Shared predicate, not a hardcoded "java": this line and the
          * --xlang-hash server table used to carry the rule separately and
          * drifted apart, leaving C# bitwise here and tolerant there. */
-        int bitwise = !(codegen_lang_needs_transcendental_tol(lang) && isTranscendental);
+        /* The servers take the float path only when returning arrays; an
+         * out_hash is always of the double tier. */
+        double transcTol = codegen_lang_transcendental_tol(lang);
+        int bitwise = !g_svFloat && !(transcTol > 0.0 && isTranscendental);
+        /* A hash cannot be held within a tolerance: such a call asks for the
+         * arrays. */
+        int vmath = bitwise && codegen_call_needs_vmath_tol(lang, funcName);
+        bitwise = bitwise && !vmath;
 
-        /* Sync global state (unstable periods + compatibility) */
+        if( g_svFloat && !codegen_lang_serves_float(lang) )
+            continue;
+
+        /* Sync global state (unstable periods, EMA variation, candle settings) */
         ErrorNumber err = sync_unstable_periods(p);
+        if( err == TA_TEST_PASS )
+            err = sync_ema_variation(p);
         if( err != TA_TEST_PASS )
         {
-            printf("  SV WARN [%s]: failed to sync unstable periods\n", funcName);
-            continue;
-        }
-        if( TA_GetCompatibility() != TA_COMPATIBILITY_DEFAULT &&
-            !codegen_lang_has_compatibility_api(lang) )
-        {
-            /* A Metastock leg of a hand-written test, and this language has no
-             * compatibility API (its mode is pinned to Default) — there is
-             * nothing to verify. Reported once per language so the gap shows up
-             * in the log instead of passing vacuously. */
-            static int noted[SV_MAX_PIPES];
-            if( !noted[p] )
-            {
-                noted[p] = 1;
-                printf("  SV NOTE [%s]: non-default compatibility legs skipped "
-                       "- no compatibility API in this language\n",
-                       lang ? lang : "?");
-            }
-            continue;
-        }
-        err = sync_compatibility(p);
-        if( err != TA_TEST_PASS )
-        {
-            printf("  SV WARN [%s]: failed to sync compatibility\n", funcName);
+            printf("  SV WARN [%s]: failed to sync unstable periods or the EMA variation\n", funcName);
             continue;
         }
         err = sync_candle_settings(p);
@@ -728,6 +895,16 @@ ErrorNumber server_verify(
             return TA_SV_RETCODE_MISMATCH;
         }
 
+        if( g_svFloat && sv_ride_flag(g_respBuf, "\"used_float\":") != 1 )
+        {
+            printf("  SV FAIL [%s] (pipe %d, %s): server did not acknowledge "
+                   "use_float\n", funcName, p, lang ? lang : "?");
+            return TA_SV_OUTPUT_MISMATCH;
+        }
+
+        if( sv_ride_read(funcName, p, lang, g_respBuf) )
+            return TA_CODEGEN_RIDE_MISMATCH;
+
         if( bitwise )
         {
             XHashParsed hp;
@@ -753,16 +930,20 @@ ErrorNumber server_verify(
                                             : TA_SV_OUTPUT_MISMATCH;
             }
             g_comparisons++;
+            g_valueComparisons++;
         }
         else
         {
-            /* Java transcendental: element compare at the narrow tolerance. */
             err = compare_output_tol(funcName, g_respBuf,
                                      crefRetCode, crefOutBegIdx, crefOutNbElement,
-                                     outReal, outInteger, CODEGEN_TRANSCENDENTAL_TOL);
+                                     outReal, outInteger,
+                                     g_svFloat ? CODEGEN_TOL_BITWISE
+                                     : vmath   ? CODEGEN_TOL_VMATH
+                                               : transcTol);
             if( err != TA_TEST_PASS )
                 return err;
             g_comparisons++;
+            g_valueComparisons++;
         }
     }
 
@@ -788,7 +969,7 @@ static void build_lookback_request(const TA_FuncHandle *handle,
         TA_GetOptInputParameterInfo(handle, i, &oi);
         double v = (optParams && (int)i < nbOptParams) ? optParams[i] : oi->defaultValue;
         if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
-            pos = codegen_appendf(g_reqBuf, SV_BUF_SIZE, pos, ",\"%s\":%.15g", oi->paramName, v);
+            pos = codegen_appendf(g_reqBuf, SV_BUF_SIZE, pos, ",\"%s\":%.17g", oi->paramName, v);
         else
             pos = codegen_appendf(g_reqBuf, SV_BUF_SIZE, pos, ",\"%s\":%d", oi->paramName, (int)v);
     }
@@ -818,18 +999,11 @@ ErrorNumber server_verify_lookback_parity(
         const char *lang = g_pipeLang[p];
 
         ErrorNumber err = sync_unstable_periods(p);
+        if( err == TA_TEST_PASS )
+            err = sync_ema_variation(p);
         if( err != TA_TEST_PASS )
         {
-            printf("  SV WARN [%s]: lookback-parity: failed to sync unstable periods\n", funcName);
-            continue;
-        }
-        if( TA_GetCompatibility() != TA_COMPATIBILITY_DEFAULT &&
-            !codegen_lang_has_compatibility_api(lang) )
-            continue;   /* same graceful skip as server_verify() above */
-        err = sync_compatibility(p);
-        if( err != TA_TEST_PASS )
-        {
-            printf("  SV WARN [%s]: lookback-parity: failed to sync compatibility\n", funcName);
+            printf("  SV WARN [%s]: lookback-parity: failed to sync unstable periods or the EMA variation\n", funcName);
             continue;
         }
         err = sync_candle_settings(p);
@@ -894,5 +1068,81 @@ ErrorNumber server_verify_lookback_parity(
         }
     }
 
+    return TA_TEST_PASS;
+}
+
+ErrorNumber server_verify_lookback_value(
+    const char   *funcName,
+    const double  optParams[],
+    int           nbOptParams)
+{
+    const TA_FuncHandle *handle;
+    const TA_FuncInfo   *fi;
+    TA_ParamHolder      *holder;
+    TA_Integer           want = -1;
+
+    if( g_nbPipes == 0 )
+        return TA_TEST_PASS;
+    if( TA_GetFuncHandle(funcName, &handle) != TA_SUCCESS ||
+        TA_GetFuncInfo(handle, &fi) != TA_SUCCESS ||
+        TA_ParamHolderAlloc(handle, &holder) != TA_SUCCESS )
+    {
+        printf("  SV FAIL [%s]: lookback-value: no such function in ta_abstract\n", funcName);
+        return TA_SV_LOOKBACK_VALUE_MISMATCH;
+    }
+    for( unsigned int i = 0; i < fi->nbOptInput && optParams && (int)i < nbOptParams; i++ )
+    {
+        const TA_OptInputParameterInfo *oi;
+        TA_GetOptInputParameterInfo(handle, i, &oi);
+        if( oi->type == TA_OptInput_RealRange || oi->type == TA_OptInput_RealList )
+            TA_SetOptInputParamReal(holder, i, optParams[i]);
+        else
+            TA_SetOptInputParamInteger(holder, i, (TA_Integer)optParams[i]);
+    }
+    if( TA_GetLookback(holder, &want) != TA_SUCCESS )
+        want = -1;
+    TA_ParamHolderFree(holder);
+
+    for( int p = 0; p < g_nbPipes; p++ )
+    {
+        const char *lang = g_pipeLang[p] ? g_pipeLang[p] : "?";
+        ErrorNumber err;
+        int lbLen, got;
+
+        g_curPipe = p;
+        err = sync_unstable_periods(p);
+        if( err == TA_TEST_PASS )
+            err = sync_ema_variation(p);
+        if( err == TA_TEST_PASS )
+            err = sync_candle_settings(p);
+        if( err != TA_TEST_PASS )
+        {
+            printf("  SV FAIL [%s] (pipe %d, %s): lookback-value: the settings did not "
+                   "reach the server\n", funcName, p, lang);
+            return err;
+        }
+        build_lookback_request(handle, fi, funcName, optParams, nbOptParams);
+        err = codegen_pipe_call(g_pipes[p], g_reqBuf, g_respBuf, SV_BUF_SIZE);
+        if( err != TA_TEST_PASS )
+        {
+            printf("  SV FAIL [%s] (pipe %d, %s): lookback-value call failed\n", funcName, p, lang);
+            return err;
+        }
+        if( !json_find_field(g_respBuf, "lookback", &lbLen) )
+        {
+            printf("  SV FAIL [%s] (pipe %d, %s): abstract_get_lookback response has no "
+                   "lookback field (%.120s)\n", funcName, p, lang, g_respBuf);
+            return TA_SV_LOOKBACK_VALUE_MISMATCH;
+        }
+        got = json_get_int(g_respBuf, "lookback");
+        if( want < 0 ? got >= 0 : got != (int)want )
+        {
+            printf("  SV FAIL [%s] (pipe %d, %s): lookback is %d, the C library answers %d "
+                   "under the same settings\n", funcName, p, lang, got, (int)want);
+            return TA_SV_LOOKBACK_VALUE_MISMATCH;
+        }
+        g_comparisons++;
+        g_lookbackValues++;
+    }
     return TA_TEST_PASS;
 }

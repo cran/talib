@@ -71,6 +71,15 @@ TA_LIB_API int TA_TSF_Lookback( int optInTimePeriod )
    return optInTimePeriod - 1;
 }
 
+TA_LIB_API int TA_TSF_DisplayShift( int optInTimePeriod, int outputIdx )
+{
+   if( TA_TSF_Lookback( optInTimePeriod ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
+}
+
 TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_TSF( int    startIdx,
                               int    endIdx,
@@ -101,9 +110,9 @@ TA_LIB_API TA_RetCode TA_TSF( int    startIdx,
    double weightedTrailing;
    double sumAbs;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -206,9 +215,8 @@ TA_LIB_API TA_RetCode TA_TSF( int    startIdx,
        *     after it is gone (measured 31x at period 5), and this rebuilds on
        *     the bar it leaves instead.
        *
-       * The threshold compares two DEGREE-1 quantities, which is why it is 100
-       * and not TA_CORREL's 1e6 -- that guard weighs a squared deviation
-       * against a sum of squares. On ordinary prices the ratio is ~1 and this
+       * The threshold compares two DEGREE-1 quantities, so it is 100 rather
+       * than the 1e6 a degree-2 ratio would take. On ordinary prices it is ~1 and this
        * never fires; it is a compare, not work. The constant is 100 rather than
        * 10 because at 10 a zero-mean oscillator rebuilds on 8.8% of bars for no
        * measured accuracy gain.
@@ -309,9 +317,9 @@ TA_RetCode TA_S_TSF( int    startIdx,
    double weightedTrailing;
    double sumAbs;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
@@ -398,16 +406,19 @@ TA_RetCode TA_S_TSF( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_TSF_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_TSF_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_TSF_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    int lookbackTotal;
    int trailingIdx;
    double SumX;
+   double pad_0;
    double SumXY;
    double SumY;
+   double pad_1;
    double Divisor;
    int barsSinceReseed;
    double trailingValue;
@@ -418,7 +429,6 @@ struct TA_TSF_Stream {
    int xPhys;
    int xMask;
    double *x_inReal;
-   double *xMirror_inReal;
 };
 
 /* Private function, not in public API. */
@@ -426,12 +436,11 @@ static void TA_TSF_ReleaseImpl( struct TA_TSF_Stream *sp )
 {
    if( !sp ) return;
    if( sp->x_inReal ) TA_Free( sp->x_inReal );
-   if( sp->xMirror_inReal ) TA_Free( sp->xMirror_inReal );
    TA_Free( sp );
 }
 
 /* Private function, not in public API. */
-static void TA_TSF_StepImpl( struct TA_TSF_Stream *sp, double inReal, double *outReal )
+static TA_FMA_STEP_INLINE void TA_TSF_StepImpl( struct TA_TSF_Stream *sp, double inReal, double *outReal )
 {
    double m;
    double b;
@@ -440,13 +449,6 @@ static void TA_TSF_StepImpl( struct TA_TSF_Stream *sp, double inReal, double *ou
    double tempValue2;
    double weightedTrailing;
 
-   if( sp->today >= 1073741824 )
-   {
-      int rebaseShift = sp->trailingIdx & ~sp->xMask;
-      sp->today -= rebaseShift;
-      sp->trailingIdx -= rebaseShift;
-      sp->j -= rebaseShift;
-   }
    sp->x_inReal[sp->today & sp->xMask] = inReal;
    weightedTrailing = (double)sp->optInTimePeriod * sp->trailingValue;
    sp->SumXY = sp->SumXY + sp->SumY - weightedTrailing;
@@ -468,9 +470,8 @@ static void TA_TSF_StepImpl( struct TA_TSF_Stream *sp, double inReal, double *ou
     *     after it is gone (measured 31x at period 5), and this rebuilds on
     *     the bar it leaves instead.
     *
-    * The threshold compares two DEGREE-1 quantities, which is why it is 100
-    * and not TA_CORREL's 1e6 -- that guard weighs a squared deviation
-    * against a sum of squares. On ordinary prices the ratio is ~1 and this
+    * The threshold compares two DEGREE-1 quantities, so it is 100 rather
+    * than the 1e6 a degree-2 ratio would take. On ordinary prices it is ~1 and this
     * never fires; it is a compare, not work. The constant is 100 rather than
     * 10 because at 10 a zero-mean oscillator rebuilds on 8.8% of bars for no
     * measured accuracy gain.
@@ -535,25 +536,23 @@ static void TA_TSF_StepImpl( struct TA_TSF_Stream *sp, double inReal, double *ou
    sp->trailingIdx += 1;
    *outReal= fma(m, (double)sp->optInTimePeriod, b);
    sp->today += 1;
+   sp->cur_outReal = *outReal;
 }
 
-static TA_RetCode TA_TSF_OpenImpl( struct TA_TSF_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+static TA_FMA_STEP_INLINE TA_RetCode TA_TSF_OpenImpl( struct TA_TSF_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
 {
    struct TA_TSF_Stream *sp;
    int endIdx;
-   int dummyBegIdx;
-   int dummyNBElement;
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 14;
    else if( (int)optInTimePeriod < 2 || (int)optInTimePeriod > 100000 )
       return TA_BAD_PARAM;
-   if( startIdx > historyLen - 1 )
+   if( startIdx >= historyLen )
    {
       *outBegIdx = 0;
       *outNBElement = 0;
@@ -561,9 +560,6 @@ static TA_RetCode TA_TSF_OpenImpl( struct TA_TSF_Stream **stream, const double i
    }
 
    endIdx = historyLen - 1;
-   dummyBegIdx = 0;
-   dummyNBElement = 0;
-   (void)startIdx; (void)dummyBegIdx; (void)dummyNBElement;
 
    {
       int outIdx;
@@ -675,9 +671,8 @@ static TA_RetCode TA_TSF_OpenImpl( struct TA_TSF_Stream **stream, const double i
           *     after it is gone (measured 31x at period 5), and this rebuilds on
           *     the bar it leaves instead.
           *
-          * The threshold compares two DEGREE-1 quantities, which is why it is 100
-          * and not TA_CORREL's 1e6 -- that guard weighs a squared deviation
-          * against a sum of squares. On ordinary prices the ratio is ~1 and this
+          * The threshold compares two DEGREE-1 quantities, so it is 100 rather
+          * than the 1e6 a degree-2 ratio would take. On ordinary prices it is ~1 and this
           * never fires; it is a compare, not work. The constant is 100 rather than
           * 10 because at 10 a zero-mean oscillator rebuilds on 8.8% of bars for no
           * measured accuracy gain.
@@ -769,8 +764,6 @@ static TA_RetCode TA_TSF_OpenImpl( struct TA_TSF_Stream **stream, const double i
       sp->xMask = sp->xPhys - 1;
       sp->x_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
       if( !sp->x_inReal ) { TA_TSF_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
-      sp->xMirror_inReal = (double *)TA_Malloc( sizeof(double) * (size_t)sp->xPhys );
-      if( !sp->xMirror_inReal ) { TA_TSF_ReleaseImpl( sp ); return TA_ALLOC_ERR; }
       { int fillJ;
         for( fillJ = historyLen - sp->xCap; fillJ < historyLen; fillJ++ )
         {
@@ -779,13 +772,23 @@ static TA_RetCode TA_TSF_OpenImpl( struct TA_TSF_Stream **stream, const double i
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = outReal[(*outNBElement - 1) * outStride];
       *stream = sp;
       return TA_SUCCESS;
    }
 }
 
-/* Private function, not in public API. */
-TA_RetCode TA_TSF_OpenInternal( struct TA_TSF_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
+TA_FMA_OPEN_CLONE static TA_RetCode TA_TSF_OpenImplFma( struct TA_TSF_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_TSF_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_PLAIN static TA_RetCode TA_TSF_OpenImplPlain( struct TA_TSF_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[], int outStride )
+{
+   return TA_TSF_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, outStride );
+}
+
+TA_FMA_OPEN_CLONE static TA_RetCode TA_TSF_OpenSinkFma( struct TA_TSF_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
 {
    TA_RetCode retCode;
    int dummyBegIdx = 0;
@@ -799,22 +802,35 @@ TA_RetCode TA_TSF_OpenInternal( struct TA_TSF_Stream **stream, const double inRe
    return retCode;
 }
 
+/* Private function, not in public API. */
+TA_RetCode TA_TSF_OpenInternal( struct TA_TSF_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, double *outReal )
+{
+   TA_RetCode retCode;
+   int dummyBegIdx = 0;
+   int dummyNBElement = 0;
+   double sink_outReal = 0.0;
+   retCode = TA_FMA_AVAILABLE ? TA_TSF_OpenImplFma( stream, inReal, startIdx, historyLen, optInTimePeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 ) : TA_TSF_OpenImplPlain( stream, inReal, startIdx, historyLen, optInTimePeriod, &dummyBegIdx, &dummyNBElement, &sink_outReal, 0 );
+   if( retCode == TA_SUCCESS )
+   {
+      *outReal = sink_outReal;
+   }
+   return retCode;
+}
+
 TA_LIB_API TA_RetCode TA_TSF_Open( TA_TSF_Stream **stream, const double inReal[], int historyLen, int optInTimePeriod, double *outReal )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
-   return TA_TSF_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
+   return TA_FMA_AVAILABLE ? TA_TSF_OpenSinkFma( stream, inReal, 0, historyLen, optInTimePeriod, outReal ) : TA_TSF_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, outReal );
 }
 
 TA_LIB_API TA_RetCode TA_TSF_OpenAndFill( TA_TSF_Stream **stream, const double inReal[], int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    return TA_TSF_OpenAndFillInternal( stream, inReal, 0, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
@@ -823,50 +839,190 @@ TA_LIB_API TA_RetCode TA_TSF_OpenAndFill( TA_TSF_Stream **stream, const double i
 /* Private function, not in public API. */
 TA_RetCode TA_TSF_OpenAndFillInternal( struct TA_TSF_Stream **stream, const double inReal[], int startIdx, int historyLen, int optInTimePeriod, int *outBegIdx, int *outNBElement, double outReal[] )
 {
-   return TA_TSF_OpenImpl( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
+   return TA_FMA_AVAILABLE ? TA_TSF_OpenImplFma( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 ) : TA_TSF_OpenImplPlain( stream, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal, 1 );
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_TSF_Update( TA_TSF_Stream *stream, double inReal, double *outReal )
 {
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    TA_TSF_StepImpl( stream, inReal, outReal );
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->outRangeCount++;
    return TA_SUCCESS;
 }
 
+TA_FMA_MULTIVERSION
 TA_LIB_API TA_RetCode TA_TSF_Peek( const TA_TSF_Stream *stream, double inReal, double *outReal )
 {
-   struct TA_TSF_Stream scratch;
+   const struct TA_TSF_Stream *sp = stream;
+   double m;
+   double b;
+   int windowStart;
+   double tempValue1;
+   double tempValue2;
+   double weightedTrailing;
+   double SumXY;
+   double SumY;
+   int barsSinceReseed;
+   int j;
+   double sumAbs;
+   int trailingIdx;
+   double trailingValue;
+   double *x_inReal;
+   int pkSlot0 = -1;
+   double pkVal0 = 0.0;
 
    if( !stream || !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
-   scratch = *stream;
-   scratch.x_inReal = stream->xMirror_inReal;
-   memcpy( scratch.x_inReal, stream->x_inReal, sizeof(double) * (size_t)stream->xPhys );
-   TA_TSF_StepImpl( &scratch, inReal, outReal );
-   return TA_SUCCESS;
-}
-
-TA_LIB_API TA_RetCode TA_TSF_UpdateAndFill( TA_TSF_Stream *stream, const double inReal[], int barCount, double outReal[] )
-{
-   int i;
-
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
-   for( i = 0; i < barCount; i++ )
+   SumXY = sp->SumXY;
+   SumY = sp->SumY;
+   barsSinceReseed = sp->barsSinceReseed;
+   j = sp->j;
+   sumAbs = sp->sumAbs;
+   trailingIdx = sp->trailingIdx;
+   trailingValue = sp->trailingValue;
+   x_inReal = sp->x_inReal;
+   pkSlot0 = sp->today & sp->xMask;
+   pkVal0 = inReal;
+   weightedTrailing = (double)sp->optInTimePeriod * trailingValue;
+   SumXY = SumXY + SumY - weightedTrailing;
+   SumY = SumY - trailingValue + (((sp->today & sp->xMask) != pkSlot0) ? x_inReal[sp->today & sp->xMask] : pkVal0);
+   sumAbs = sumAbs - fabs(trailingValue) + fabs(((sp->today & sp->xMask) != pkSlot0) ? x_inReal[sp->today & sp->xMask] : pkVal0);
+   /* Re-anchor: rebuild both sums from the window itself. #103 left them as
+    * running totals that are never rebuilt, so each bar's rounding joins a
+    * residue no later bar can subtract -- unbounded in the length of the
+    * call, and scaled by the largest value the sums have EVER held rather
+    * than by what the window holds now. Two triggers, and they cover
+    * different failures (issue #254):
+    *
+    *   - every 32*period bars, so a slow drift stays bounded however long
+    *     the series runs. Same interval as TA_VAR / TA_CORREL / TA_BETA.
+    *
+    *   - when the value the window just dropped carries more weight than
+    *     everything left in it. That is the one the interval cannot cover:
+    *     one large print inflates the residue for up to 32*period bars
+    *     after it is gone (measured 31x at period 5), and this rebuilds on
+    *     the bar it leaves instead.
+    *
+    * The threshold compares two DEGREE-1 quantities, so it is 100 rather
+    * than the 1e6 a degree-2 ratio would take. On ordinary prices it is ~1 and this
+    * never fires; it is a compare, not work. The constant is 100 rather than
+    * 10 because at 10 a zero-mean oscillator rebuilds on 8.8% of bars for no
+    * measured accuracy gain.
+    *
+    * THE DENOMINATOR IS sumAbs, NOT SumY, AND THAT IS THE WHOLE POINT.
+    * SumY is a CANCELLING sum: on a zero-mean window it collapses toward 0
+    * while the departing value does not, so |weightedTrailing|/|SumY| is
+    * unbounded and the rebuild fires on EVERY bar -- an alternating +/-1
+    * series measured 10.9x slower at period 30, which is precisely the
+    * O(n*period) cost #103 removed. Same shape of error as #242's absolute
+    * guard on a quartic quantity: a ratio test is ill-posed when its
+    * denominator can cancel. sumAbs is a sum of magnitudes, so it is 0 only
+    * when every value in the window is 0 -- and then the numerator is 0 too
+    * and the test is false. There is no window it can misjudge.
+    *
+    * It is also the RIGHT quantity on the merits, not just the safe one: a
+    * fresh rebuild's own error is ~eps*sum|y|, so comparing the departing
+    * term against sum|y| asks exactly "would rebuilding beat what we are
+    * carrying?".
+    *
+    * Carrying it is free in practice. Measured on the shipped libta-lib.a it
+    * costs nothing against the |SumY| form on a price series (1.541 vs 1.605
+    * ns/bar at period 14) because the update is INDEPENDENT of the serial
+    * SumXY -> SumY dependency chain and fills slots that were idle. The
+    * rejected alternative -- keeping |SumY| and rate-limiting the trigger to
+    * once per `period` bars -- bounded the cliff at 1.2x rather than removing
+    * it, and silently dropped any print departing within `period` bars of a
+    * rebuild (~3% of them).
+    *
+    * The scan walks the window oldest-first with the weight counting DOWN,
+    * which is the priming scan's order and weighting -- so a reseeded bar is
+    * bit-identical to the same bar computed by a call that started there.
+    * That identity is the whole point: it is what the range-stability
+    * contract measures.
+    *
+    * Reading the window is safe when outReal aliases inReal (#130): the
+    * outputs written so far occupy [0, outIdx-1], and windowStart is
+    * today-lookbackTotal, which is >= outIdx because startIdx was clamped
+    * to at least lookbackTotal.
+    */
+   barsSinceReseed -= 1;
+   if( barsSinceReseed <= 0 || fabs(weightedTrailing) > 100.0 * sumAbs )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      TA_TSF_StepImpl( stream, inReal[i], &outReal[i] );
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      barsSinceReseed = 32 * sp->optInTimePeriod;
+      windowStart = sp->today - sp->lookbackTotal;
+      SumY = 0;
+      SumXY = 0;
+      sumAbs = 0;
+      tempValue2 = (double)sp->lookbackTotal;
+      for( j = windowStart; j <= sp->today; j += 1 )
+      {
+         tempValue1 = ((j & sp->xMask) != pkSlot0) ? x_inReal[j & sp->xMask] : pkVal0;
+         SumY += tempValue1;
+         SumXY += tempValue2 * tempValue1;
+         sumAbs += fabs(tempValue1);
+         tempValue2 -= 1.0;
+      }
    }
+   m = (sp->optInTimePeriod * SumXY - sp->SumX * SumY) / sp->Divisor;
+   b = (SumY - m * sp->SumX) / (double)sp->optInTimePeriod;
+   trailingValue = ((trailingIdx & sp->xMask) != pkSlot0) ? x_inReal[trailingIdx & sp->xMask] : pkVal0;
+   trailingIdx += 1;
+   *outReal= fma(m, (double)sp->optInTimePeriod, b);
    return TA_SUCCESS;
 }
 
 TA_LIB_API TA_RetCode TA_TSF_Close( TA_TSF_Stream *stream )
 {
    TA_TSF_ReleaseImpl( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_TSF_Value( const TA_TSF_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_TSF_OutRange( const TA_TSF_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_TSF_Advance( TA_TSF_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_TSF_Clone( const TA_TSF_Stream *stream, TA_TSF_Stream **clone )
+{
+   struct TA_TSF_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_TSF_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->x_inReal = NULL;
+   if( stream->x_inReal )
+   { size_t copyN = (size_t)(sp->xPhys);
+     sp->x_inReal = (double *)TA_Malloc( sizeof(double) * copyN );
+     if( !sp->x_inReal ) { TA_TSF_Close( sp ); return TA_ALLOC_ERR; }
+     memcpy( sp->x_inReal, stream->x_inReal, sizeof(double) * copyN ); }
+   *clone = sp;
    return TA_SUCCESS;
 }
 

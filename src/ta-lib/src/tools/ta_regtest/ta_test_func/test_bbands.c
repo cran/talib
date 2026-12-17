@@ -83,7 +83,6 @@ typedef struct
    TA_Real       optInNbDevUp;
    TA_Real       optInNbDevDn;
    TA_Integer    optInMethod_3;
-   TA_Integer    compatibility;
 
    TA_RetCode expectedRetCode;
 
@@ -111,7 +110,7 @@ typedef struct
 static ErrorNumber do_test( const TA_History *history,
                             const TA_Test *test );
 static ErrorNumber test_bbands_mama_alignment( const TA_History *history );
-static ErrorNumber test_bbands_sma_fastpath_equivalence( const TA_History *history );
+static ErrorNumber test_bbands_sma_fastpath_equivalence( const char *tag, const TA_Real *in, int nbBars );
 static ErrorNumber test_bbands_sma_stable_variance( void );
 static ErrorNumber test_bbands_small_scale( void );
 static ErrorNumber test_bbands_reference_datasets( void );
@@ -120,151 +119,201 @@ static ErrorNumber test_bbands_reference_datasets( void );
 static TA_Test tableTest[] =
 {
 
-   /****************************/
-   /*   BBANDS - CLASSIC - EMA */
-   /****************************/
+   /******************/
+   /*   BBANDS - EMA */
+   /******************/
 
    /* No multiplier */
-   /* With upper band multiplier only. */
-   /* With lower band multiplier only. */
-   /* With identical upper/lower multiplier. */
-   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_COMPATIBILITY_DEFAULT, TA_SUCCESS,
+   { 1, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     13, 93.674,   /* Upper */
-     13, 87.679,   /* Middle */
-     13, 81.685 }, /* Lower */
-
-   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_COMPATIBILITY_DEFAULT, TA_SUCCESS,
-     19, 252-19,
-     0, 98.0734,   /* Upper */
+     0, 95.4822,   /* Upper  */
      0, 92.8910,   /* Middle */
-     0, 87.7086 }, /* Lower */
-   /* With distinctive upper/lower multiplier. */
-
-   /****************************/
-   /*   BBANDS - CLASSIC - SMA */
-   /****************************/
-   /* No multiplier */
-   /* With upper band multiplier only. */
-   /* With lower band multiplier only. */
-   /* With identical upper/lower multiplier. */
-   { 1, 0,  251, 20, 2.0, 2.0, TA_MAType_SMA, TA_COMPATIBILITY_DEFAULT, TA_SUCCESS,
+     0, 90.2998 }, /* Lower  */
+   { 0, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     0, 98.0734,   /* Upper */
-     0, 92.8910,   /* Middle */
-     0, 87.7086 }, /* Lower */
-   /* With distinctive upper/lower multiplier. */
-
-
-   /******************************/
-   /*   BBANDS - METASTOCK - SMA */
-   /******************************/
-
-   /* No multiplier */
-   /* With upper band multiplier only. */
-   /* With lower band multiplier only. */
-
-   /* With identical upper/lower multiplier. */
-   { 1, 0,  251, 20, 2.0, 2.0, TA_MAType_SMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
-     19, 252-19,
-     0, 98.0734,    /* Upper */
-     0, 92.8910,    /* Middle */
-     0, 87.7086  }, /* Lower */
-
-   /* With distinctive upper/lower multiplier. */
-
-   /******************************/
-   /*   BBANDS - METASTOCK - EMA */
-   /******************************/
-
-   /* No multiplier */
-   { 1, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
-     19, 252-19,
-     0, 94.6914,   /* Upper  */
-     0, 92.1002,   /* Middle */
-     0, 89.5090 }, /* Lower  */
-   { 0, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
-     19, 252-19,
-     3, 94.0477,   /* Upper  */
-     3, 90.7270,   /* Middle */
-     3, 87.4063 }, /* Lower  */
-   { 0, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     3, 94.6334,   /* Upper  */
+     3, 91.3127,   /* Middle */
+     3, 87.9920 }, /* Lower  */
+   { 0, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
      252-20, 111.5415,   /* Upper  */
      252-20, 108.5265,   /* Middle */
      252-20, 105.5115 }, /* Lower  */
 
    /* With upper band multiplier only. */
-   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     0, 95.9870,   /* Upper */
-     0, 92.1002,   /* Middle */
-     0, 89.5090},  /* Lower */
-   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     0, 96.7778,   /* Upper */
+     0, 92.8910,   /* Middle */
+     0, 90.2998},  /* Lower */
+   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     3, 95.7080,  /* Upper */
-     3, 90.7270,  /* Middle */
-     3, 87.4063}, /* Lower */
-   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     3, 96.2937,  /* Upper */
+     3, 91.3127,  /* Middle */
+     3, 87.9920}, /* Lower */
+   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
      252-20, 113.0490,   /* Upper */
      252-20, 108.5265,   /* Middle */
      252-20, 105.5115 }, /* Lower */
 
    /* With lower band multiplier only. */
-   { 1, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+   { 1, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     0, 94.6914,   /* Upper */
-     0, 92.1002,   /* Middle */
-     0, 88.2134 }, /* Lower */
-   { 0, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     0, 95.4822,   /* Upper */
+     0, 92.8910,   /* Middle */
+     0, 89.0042 }, /* Lower */
+   { 0, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     3, 94.0477,  /* Upper */
-     3, 90.7270,  /* Middle */
-     3, 85.7460}, /* Lower */
-   { 0, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     3, 94.6334,  /* Upper */
+     3, 91.3127,  /* Middle */
+     3, 86.3317}, /* Lower */
+   { 0, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
      252-20, 111.5415,   /* Upper */
      252-20, 108.5265,   /* Middle */
      252-20, 104.0040},  /* Lower */
 
    /* With identical upper/lower multiplier. */
-   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     0, 97.2826,  /* Upper */
-     0, 92.1002,  /* Middle */
-     0, 86.9178}, /* Lower */
-   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     0, 98.0734,  /* Upper */
+     0, 92.8910,  /* Middle */
+     0, 87.7086}, /* Lower */
+   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     1, 97.2637,    /* Upper */
-     1, 91.7454,    /* Middle */
-     1, 86.2271}, /* Lower */
-   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     1, 97.9792,    /* Upper */
+     1, 92.4609,    /* Middle */
+     1, 86.9426}, /* Lower */
+   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     252-20, 114.5564,  /* Upper */
+     13, 93.674,   /* Upper */
+     13, 87.679,   /* Middle */
+     13, 81.685 }, /* Lower */
+   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     252-20, 114.5565,  /* Upper */
      252-20, 108.5265,  /* Middle */
      252-20, 102.4965}, /* Lower */
 
    /* With distinctive upper/lower multiplier. */
-   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     0, 97.2826,   /* Upper */
-     0, 92.1002,   /* Middle */
-     0, 88.2134 }, /* Lower */
-   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     0, 98.0734,   /* Upper */
+     0, 92.8910,   /* Middle */
+     0, 89.0042 }, /* Lower */
+   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     3, 97.3684,    /* Upper */
-     3, 90.7270,    /* Middle */
-     3, 85.7460}, /* Lower */
-   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_COMPATIBILITY_METASTOCK, TA_SUCCESS,
+     3, 97.9541,    /* Upper */
+     3, 91.3127,    /* Middle */
+     3, 86.3317}, /* Lower */
+   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
      19, 252-19,
-     252-20, 114.5564, /* Upper */
+     252-20, 114.5565, /* Upper */
      252-20, 108.5265, /* Middle */
-     252-20, 104.0040} /* Lower */
+     252-20, 104.0040}, /* Lower */
+
+   /******************/
+   /*   BBANDS - SMA */
+   /******************/
+   /* With identical upper/lower multiplier. */
+   { 1, 0,  251, 20, 2.0, 2.0, TA_MAType_SMA, TA_SUCCESS,
+     19, 252-19,
+     0, 98.0734,   /* Upper */
+     0, 92.8910,   /* Middle */
+     0, 87.7086 } /* Lower */
 
 };
 
 #define NB_TEST (sizeof(tableTest)/sizeof(TA_Test))
+
+/* The TA_COMPATIBILITY_METASTOCK rows of 0.7.1, run under
+ * TA_EMAVariation_FIRST_BAR_SEED with their values unchanged. */
+static TA_Test tableFirstBarSeed[] =
+{
+   { 1, 0,  251, 20, 2.0, 2.0, TA_MAType_SMA, TA_SUCCESS,
+     19, 252-19,
+     0, 98.0734,    /* Upper */
+     0, 92.8910,    /* Middle */
+     0, 87.7086  }, /* Lower */
+   { 1, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     0, 94.6914,   /* Upper  */
+     0, 92.1002,   /* Middle */
+     0, 89.5090 }, /* Lower  */
+   { 0, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     3, 94.0477,   /* Upper  */
+     3, 90.7270,   /* Middle */
+     3, 87.4063 }, /* Lower  */
+   { 0, 0,  251, 20, 1.0, 1.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     252-20, 111.5415,   /* Upper  */
+     252-20, 108.5265,   /* Middle */
+     252-20, 105.5115 }, /* Lower  */
+   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     0, 95.9870,   /* Upper */
+     0, 92.1002,   /* Middle */
+     0, 89.5090},  /* Lower */
+   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     3, 95.7080,  /* Upper */
+     3, 90.7270,  /* Middle */
+     3, 87.4063}, /* Lower */
+   { 0, 0,  251, 20, 1.5, 1.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     252-20, 113.0490,   /* Upper */
+     252-20, 108.5265,   /* Middle */
+     252-20, 105.5115 }, /* Lower */
+   { 1, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     0, 94.6914,   /* Upper */
+     0, 92.1002,   /* Middle */
+     0, 88.2134 }, /* Lower */
+   { 0, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     3, 94.0477,  /* Upper */
+     3, 90.7270,  /* Middle */
+     3, 85.7460}, /* Lower */
+   { 0, 0,  251, 20, 1.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     252-20, 111.5415,   /* Upper */
+     252-20, 108.5265,   /* Middle */
+     252-20, 104.0040},  /* Lower */
+   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     0, 97.2826,  /* Upper */
+     0, 92.1002,  /* Middle */
+     0, 86.9178}, /* Lower */
+   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     1, 97.2637,    /* Upper */
+     1, 91.7454,    /* Middle */
+     1, 86.2271}, /* Lower */
+   { 0, 0,  251, 20, 2.0, 2.0, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     252-20, 114.5564,  /* Upper */
+     252-20, 108.5265,  /* Middle */
+     252-20, 102.4965}, /* Lower */
+   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     0, 97.2826,   /* Upper */
+     0, 92.1002,   /* Middle */
+     0, 88.2134 }, /* Lower */
+   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     3, 97.3684,    /* Upper */
+     3, 90.7270,    /* Middle */
+     3, 85.7460}, /* Lower */
+   { 0, 0,  251, 20, 2.0, 1.5, TA_MAType_EMA, TA_SUCCESS,
+     19, 252-19,
+     252-20, 114.5564, /* Upper */
+     252-20, 108.5265, /* Middle */
+     252-20, 104.0040}, /* Lower */
+};
+
+#define NB_TEST_FIRST_BAR_SEED (sizeof(tableFirstBarSeed)/sizeof(TA_Test))
 
 /**** Global functions definitions.   ****/
 ErrorNumber test_func_bbands( TA_History *history )
@@ -292,6 +341,18 @@ ErrorNumber test_func_bbands( TA_History *history )
       }
    }
 
+   for( i=0; i < NB_TEST_FIRST_BAR_SEED; i++ )
+   {
+      TA_SetEMAVariation( TA_EMAVariation_FIRST_BAR_SEED );
+      retValue = do_test( history, &tableFirstBarSeed[i] );
+      TA_SetEMAVariation( TA_EMAVariation_SMA_SEED );
+      if( retValue != 0 )
+      {
+         printf( "%s Failed FIRST_BAR_SEED Test #%d (Code=%d)\n", __FILE__, i, retValue );
+         return retValue;
+      }
+   }
+
    /* Regression test for issue #99: BBANDS with TA_MAType_MAMA and a period
     * large enough that the standard-deviation lookback exceeds the (constant)
     * MAMA lookback, forcing a clamp-aware realignment of the middle band.
@@ -308,7 +369,15 @@ ErrorNumber test_func_bbands( TA_History *history )
     * bit-identical to the independent TA_MA(SMA) + TA_STDDEV composition that
     * the general path (and the stream) computes.
     */
-   retValue = test_bbands_sma_fastpath_equivalence( history );
+   retValue = test_bbands_sma_fastpath_equivalence( "TA_SREF close", history->close,
+                                                    (int)history->nbBars );
+   if( retValue == TA_TEST_PASS )
+   {
+      static TA_Real peg[TA_TEST_REF_PEG_N], walk[TA_TEST_REF_PEG_N];
+      ta_test_ref_peg_ema( peg, walk );
+      retValue = test_bbands_sma_fastpath_equivalence( "peg EMA (#434)", peg,
+                                                       TA_TEST_REF_PEG_N );
+   }
    if( retValue != TA_TEST_PASS )
    {
       printf( "%s Failed BBANDS/SMA fast-path equivalence regression test (#117) (Code=%d)\n",
@@ -447,8 +516,6 @@ static ErrorNumber do_test( const TA_History *history,
    setInputBuffer( 1, history->close, history->nbBars );
    setInputBuffer( 2, history->close, history->nbBars );
    setInputBuffer( 3, history->close, history->nbBars );
-
-   TA_SetCompatibility( (TA_Compatibility)test->compatibility );
 
    /* Make a simple first call. */
    retCode = TA_BBANDS( test->startIdx,
@@ -636,7 +703,6 @@ static ErrorNumber test_bbands_mama_alignment( const TA_History *history )
    double *mama, *fama, *sd, *up, *mid, *low;
 
    TA_SetUnstablePeriod( TA_FUNC_UNST_MAMA, 0 );
-   TA_SetCompatibility( TA_COMPATIBILITY_DEFAULT );
 
    mama = (double *)TA_Malloc( history->nbBars * sizeof(double) );
    fama = (double *)TA_Malloc( history->nbBars * sizeof(double) );
@@ -819,9 +885,9 @@ done:
  * periods, both band-multiplier branches, and several start indices; also
  * cross-checks every active language server (under --codegen).
  */
-static ErrorNumber test_bbands_sma_fastpath_equivalence( const TA_History *history )
+static ErrorNumber test_bbands_sma_fastpath_equivalence( const char *tag, const TA_Real *in, int nbBars )
 {
-   static const int periods[] = { 2, 3, 5, 14, 20, 50 };
+   static const int periods[] = { 2, 3, 5, 14, 20, 50, 200 };
    static const struct { double up, dn; } devs[] = {
       { 1.0, 1.0 }, { 2.0, 2.0 }, { 2.0, 1.5 }, { 0.5, 3.0 },
       { 1.5, 2.0 }   /* distinct with a non-power-of-2 upper: exercises the fma
@@ -831,19 +897,17 @@ static ErrorNumber test_bbands_sma_fastpath_equivalence( const TA_History *histo
    const int nbPer   = (int)( sizeof(periods) / sizeof(periods[0]) );
    const int nbDev   = (int)( sizeof(devs)    / sizeof(devs[0])    );
    const int nbStart = (int)( sizeof(starts)  / sizeof(starts[0])  );
-   const int endIdx  = (int)history->nbBars - 1;
+   const int endIdx  = nbBars - 1;
    int pi, di, si, i;
    ErrorNumber errNb = TA_TEST_PASS;
 
    double *sma, *sd, *up, *mid, *low;
 
-   TA_SetCompatibility( TA_COMPATIBILITY_DEFAULT );
-
-   sma = (double *)TA_Malloc( history->nbBars * sizeof(double) );
-   sd  = (double *)TA_Malloc( history->nbBars * sizeof(double) );
-   up  = (double *)TA_Malloc( history->nbBars * sizeof(double) );
-   mid = (double *)TA_Malloc( history->nbBars * sizeof(double) );
-   low = (double *)TA_Malloc( history->nbBars * sizeof(double) );
+   sma = (double *)TA_Malloc( nbBars * sizeof(double) );
+   sd  = (double *)TA_Malloc( nbBars * sizeof(double) );
+   up  = (double *)TA_Malloc( nbBars * sizeof(double) );
+   mid = (double *)TA_Malloc( nbBars * sizeof(double) );
+   low = (double *)TA_Malloc( nbBars * sizeof(double) );
    if( !sma || !sd || !up || !mid || !low )
    {
       errNb = TA_TESTUTIL_TFRR_BAD_PARAM;
@@ -865,19 +929,19 @@ static ErrorNumber test_bbands_sma_fastpath_equivalence( const TA_History *histo
          /* Independent references from the SAME startIdx BBANDS uses internally.
           * For SMA both the MA lookback and the stddev lookback are period-1, so
           * all three functions clamp to the identical begIdx / element count. */
-         rc = TA_MA( s, endIdx, history->close, period, TA_MAType_SMA,
+         rc = TA_MA( s, endIdx, in, period, TA_MAType_SMA,
                      &maBeg, &maNb, sma );
          if( rc != TA_SUCCESS ) { errNb = TA_TESTUTIL_TFRR_BAD_RETCODE; goto done; }
 
-         rc = TA_STDDEV( s, endIdx, history->close, period, 1.0,
+         rc = TA_STDDEV( s, endIdx, in, period, 1.0,
                          &sdBeg, &sdNb, sd );
          if( rc != TA_SUCCESS ) { errNb = TA_TESTUTIL_TFRR_BAD_RETCODE; goto done; }
 
          if( maBeg != sdBeg || maNb != sdNb )
          {
-            printf( "BBANDS/SMA #117: period=%d startIdx=%d MA(beg=%d,nb=%d) != "
+            printf( "BBANDS/SMA #117 [%s]: period=%d startIdx=%d MA(beg=%d,nb=%d) != "
                     "STDDEV(beg=%d,nb=%d)\n",
-                    period, s, (int)maBeg, (int)maNb, (int)sdBeg, (int)sdNb );
+                    tag, period, s, (int)maBeg, (int)maNb, (int)sdBeg, (int)sdNb );
             errNb = TA_TESTUTIL_TFRR_BAD_BEGIDX;
             goto done;
          }
@@ -888,15 +952,15 @@ static ErrorNumber test_bbands_sma_fastpath_equivalence( const TA_History *histo
             const double nbDevDn = devs[di].dn;
             TA_Integer bbBeg, bbNb;
 
-            rc = TA_BBANDS( s, endIdx, history->close, period, nbDevUp, nbDevDn,
+            rc = TA_BBANDS( s, endIdx, in, period, nbDevUp, nbDevDn,
                             TA_MAType_SMA, &bbBeg, &bbNb, up, mid, low );
             if( rc != TA_SUCCESS ) { errNb = TA_TESTUTIL_TFRR_BAD_RETCODE; goto done; }
 
             if( bbBeg != maBeg || (int)bbNb != (int)maNb )
             {
-               printf( "BBANDS/SMA #117: period=%d startIdx=%d up=%g dn=%g "
+               printf( "BBANDS/SMA #117 [%s]: period=%d startIdx=%d up=%g dn=%g "
                        "BBANDS(beg=%d,nb=%d) != MA(beg=%d,nb=%d)\n",
-                       period, s, nbDevUp, nbDevDn, (int)bbBeg, (int)bbNb,
+                       tag, period, s, nbDevUp, nbDevDn, (int)bbBeg, (int)bbNb,
                        (int)maBeg, (int)maNb );
                errNb = TA_TESTUTIL_TFRR_BAD_BEGIDX;
                goto done;
@@ -929,10 +993,10 @@ static ErrorNumber test_bbands_sma_fastpath_equivalence( const TA_History *histo
 
                if( mid[i] != expMid || up[i] != expUp || low[i] != expLow )
                {
-                  printf( "BBANDS/SMA #117: period=%d startIdx=%d up=%g dn=%g "
+                  printf( "BBANDS/SMA #117 [%s]: period=%d startIdx=%d up=%g dn=%g "
                           "i=%d (bar %d) mid=%.17g/%.17g up=%.17g/%.17g "
                           "low=%.17g/%.17g\n",
-                          period, s, nbDevUp, nbDevDn, i, (int)bbBeg + i,
+                          tag, period, s, nbDevUp, nbDevDn, i, (int)bbBeg + i,
                           mid[i], expMid, up[i], expUp, low[i], expLow );
                   errNb = TA_TESTUTIL_TFRR_BAD_CALCULATION;
                   goto done;
@@ -942,9 +1006,9 @@ static ErrorNumber test_bbands_sma_fastpath_equivalence( const TA_History *histo
             /* Cross-check every active language server for the same call. */
             if( server_verify_active() )
             {
-               errNb = server_verify( "BBANDS", s, endIdx, (int)history->nbBars,
+               errNb = server_verify( "BBANDS", s, endIdx, nbBars,
                                       rc, bbBeg, bbNb,
-                                      (const TA_Real*[]){ history->close, NULL },
+                                      (const TA_Real*[]){ in, NULL },
                                       (double[]){ (double)period, nbDevUp, nbDevDn,
                                                   (double)TA_MAType_SMA }, 4,
                                       (const TA_Real*[]){ up, mid, low, NULL }, NULL );
@@ -1001,7 +1065,6 @@ static ErrorNumber test_bbands_sma_stable_variance( void )
    for( i = 0; i < NB; i++ ) sumSq += in[i] * in[i];
    oldVar = sumSq / (double)period - meanRef * meanRef;
 
-   TA_SetCompatibility( TA_COMPATIBILITY_DEFAULT );
    rc = TA_BBANDS( 0, NB - 1, in, period, nbDev, nbDev, TA_MAType_SMA,
                    &begIdx, &nbElt, up, mid, low );
    if( rc != TA_SUCCESS || nbElt != 1 )

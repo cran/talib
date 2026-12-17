@@ -61,6 +61,12 @@
  *  060907 MF   Use TA_SMA/TA_EMA instead of internal implementation.
  *  072226 MF,CC Add HMA (issue #139).
  *  072426 MF,CC TA_MAType_DISABLED: period-independent identity copy (issue #93).
+ *  090426 MF,CC Add ZLEMA (issue #347).
+ *  090426 MF,CC Add RMA (issue #348).
+ *  092926 MF,CC Add VIDYA (issue #474).
+ *  092926 MF,CC Add ALMA (issue #475).
+ *  101926 MF,CC MAMA: FAMA goes to a scratch buffer (issue #552).
+ *  112326 MF,CC Add SSF (issue #609).
  */
 
 TA_LIB_API int TA_MA_Lookback( int optInTimePeriod, TA_MAType optInMAType )
@@ -68,7 +74,7 @@ TA_LIB_API int TA_MA_Lookback( int optInTimePeriod, TA_MAType optInMAType )
    int retValue;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 10000 )
       return -1;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -110,11 +116,35 @@ TA_LIB_API int TA_MA_Lookback( int optInTimePeriod, TA_MAType optInMAType )
    case TA_MAType_HMA:
       retValue = TA_HMA_Lookback(optInTimePeriod);
       break;
+   case TA_MAType_ZLEMA:
+      retValue = TA_ZLEMA_Lookback(optInTimePeriod);
+      break;
+   case TA_MAType_RMA:
+      retValue = TA_RMA_Lookback(optInTimePeriod);
+      break;
+   case TA_MAType_VIDYA:
+      retValue = TA_VIDYA_Lookback(optInTimePeriod,(3 * optInTimePeriod + 2) / 4);
+      break;
+   case TA_MAType_ALMA:
+      retValue = TA_ALMA_Lookback(optInTimePeriod,6.0,0.85);
+      break;
+   case TA_MAType_SSF:
+      retValue = TA_SSF_Lookback(optInTimePeriod);
+      break;
    default:
       retValue = 0;
       break;
    }
    return retValue;
+}
+
+TA_LIB_API int TA_MA_DisplayShift( int optInTimePeriod, TA_MAType optInMAType, int outputIdx )
+{
+   if( TA_MA_Lookback( optInTimePeriod, optInMAType ) < 0 )
+      return INT_MIN;
+   if( outputIdx < 0 || outputIdx >= 1 )
+      return INT_MIN;
+   return 0;
 }
 
 TA_LIB_API TA_RetCode TA_MA( int    startIdx,
@@ -126,19 +156,20 @@ TA_LIB_API TA_RetCode TA_MA( int    startIdx,
                              int          *outNBElement,
                              double        outReal[] )
 {
+   double *famaScratch;
    TA_RetCode retCode;
    int nbElement;
    int outIdx;
    int todayIdx;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -151,7 +182,7 @@ TA_LIB_API TA_RetCode TA_MA( int    startIdx,
    if( !outReal )
       return TA_BAD_PARAM;
 
-   /* Nothing to produce: the range is shorter than the lookback. Answer here
+   /* Nothing to produce: the range ends before the lookback. Answer here
     * rather than forwarding.
     *
     * The VALUE is the same either way: ma_lookback returns exactly the lookback
@@ -221,16 +252,40 @@ TA_LIB_API TA_RetCode TA_MA( int    startIdx,
       retCode = TA_KAMA(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
       break;
    case TA_MAType_MAMA:
-      /* The optInTimePeriod is ignored. FAMA is a nullable output
-       * (issue #125): pass NULL to compute only the MAMA line into outReal.
-       */
-      retCode = TA_MAMA(startIdx,endIdx,inReal,0.5,0.05,outBegIdx,outNBElement,outReal,NULL);
+      /* The optInTimePeriod is ignored. */
+      famaScratch = malloc((endIdx - startIdx + 1) * sizeof(double));
+      if( !famaScratch )
+      {
+         *outBegIdx= 0;
+         *outNBElement= 0;
+         return TA_ALLOC_ERR;
+      }
+      retCode = TA_MAMA(startIdx,endIdx,inReal,0.5,0.05,outBegIdx,outNBElement,outReal,famaScratch);
+      free(famaScratch);
       break;
    case TA_MAType_T3:
       retCode = TA_T3(startIdx,endIdx,inReal,optInTimePeriod,0.7,outBegIdx,outNBElement,outReal);
       break;
    case TA_MAType_HMA:
       retCode = TA_HMA(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_ZLEMA:
+      retCode = TA_ZLEMA(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_RMA:
+      retCode = TA_RMA(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_VIDYA:
+      /* The one period is the EMA length; the CMO period is round(3n/4),
+       * Chande's 12:9 ratio.
+       */
+      retCode = TA_VIDYA(startIdx,endIdx,inReal,optInTimePeriod,(3 * optInTimePeriod + 2) / 4,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_ALMA:
+      retCode = TA_ALMA(startIdx,endIdx,inReal,optInTimePeriod,6.0,0.85,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_SSF:
+      retCode = TA_SSF(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
       break;
    default:
       retCode = TA_BAD_PARAM;
@@ -248,19 +303,20 @@ TA_RetCode TA_S_MA( int    startIdx,
                     int          *outNBElement,
                     double        outReal[] )
 {
+   double *famaScratch;
    TA_RetCode retCode;
    int nbElement;
    int outIdx;
    int todayIdx;
 
-   if( (startIdx < 0) || (startIdx > TA_MAX_INDEX) )
+   if( (startIdx < 0) || (startIdx > TA_INDEX_MAX) )
       return TA_OUT_OF_RANGE_START_INDEX;
-   if( (endIdx < 0) || (endIdx > TA_MAX_INDEX) || (endIdx < startIdx) )
+   if( (endIdx < 0) || (endIdx > TA_INDEX_MAX) || (endIdx < startIdx) )
       return TA_OUT_OF_RANGE_END_INDEX;
 
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -314,13 +370,36 @@ TA_RetCode TA_S_MA( int    startIdx,
       retCode = TA_S_KAMA(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
       break;
    case TA_MAType_MAMA:
-      retCode = TA_S_MAMA(startIdx,endIdx,inReal,0.5,0.05,outBegIdx,outNBElement,outReal,NULL);
+      famaScratch = malloc((endIdx - startIdx + 1) * sizeof(double));
+      if( !famaScratch )
+      {
+         *outBegIdx= 0;
+         *outNBElement= 0;
+         return TA_ALLOC_ERR;
+      }
+      retCode = TA_S_MAMA(startIdx,endIdx,inReal,0.5,0.05,outBegIdx,outNBElement,outReal,famaScratch);
+      free(famaScratch);
       break;
    case TA_MAType_T3:
       retCode = TA_S_T3(startIdx,endIdx,inReal,optInTimePeriod,0.7,outBegIdx,outNBElement,outReal);
       break;
    case TA_MAType_HMA:
       retCode = TA_S_HMA(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_ZLEMA:
+      retCode = TA_S_ZLEMA(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_RMA:
+      retCode = TA_S_RMA(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_VIDYA:
+      retCode = TA_S_VIDYA(startIdx,endIdx,inReal,optInTimePeriod,(3 * optInTimePeriod + 2) / 4,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_ALMA:
+      retCode = TA_S_ALMA(startIdx,endIdx,inReal,optInTimePeriod,6.0,0.85,outBegIdx,outNBElement,outReal);
+      break;
+   case TA_MAType_SSF:
+      retCode = TA_S_SSF(startIdx,endIdx,inReal,optInTimePeriod,outBegIdx,outNBElement,outReal);
       break;
    default:
       retCode = TA_BAD_PARAM;
@@ -332,10 +411,11 @@ TA_RetCode TA_S_MA( int    startIdx,
 /**** Streaming API *****/
 
 struct TA_MA_Stream {
-   /* The bars this handle has a value for (see TA_StreamOutRange).
-    * Kept first, and in this order, in every stream struct. */
+   /* The bars this handle has an output for (see TA_MA_OutRange). */
    int outRangeBegIdx;
    int outRangeCount;
+   /* The value(s) at the last bar the stream counted (see TA_MA_Value). */
+   double cur_outReal;
    int optInTimePeriod;
    TA_MAType optInMAType;
    /* Sub-stream handle, tagged by optInMAType; NULL on the identity path. */
@@ -350,13 +430,11 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
-   (void)startIdx;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
@@ -377,6 +455,7 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
       *outReal = inReal[historyLen - 1];
       sp->outRangeBegIdx = fillLb;
       sp->outRangeCount = historyLen - fillLb;
+      sp->cur_outReal = inReal[historyLen - 1];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -389,6 +468,8 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_SMA_Stream *sub = NULL;
          retCode = TA_SMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_SMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_EMA:
@@ -396,6 +477,8 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_EMA_Stream *sub = NULL;
          retCode = TA_EMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_EMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_WMA:
@@ -403,6 +486,8 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_WMA_Stream *sub = NULL;
          retCode = TA_WMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_WMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_DEMA:
@@ -410,6 +495,8 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_DEMA_Stream *sub = NULL;
          retCode = TA_DEMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_DEMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_TEMA:
@@ -417,6 +504,8 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_TEMA_Stream *sub = NULL;
          retCode = TA_TEMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_TEMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_TRIMA:
@@ -424,6 +513,8 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_TRIMA_Stream *sub = NULL;
          retCode = TA_TRIMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_TRIMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_KAMA:
@@ -431,13 +522,19 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_KAMA_Stream *sub = NULL;
          retCode = TA_KAMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_KAMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_MAMA:
       {
          TA_MAMA_Stream *sub = NULL;
-         retCode = TA_MAMA_OpenInternal( &sub, inReal, startIdx, historyLen, 0.5, 0.05, outReal, NULL );
+         double famaScratch;
+
+         retCode = TA_MAMA_OpenInternal( &sub, inReal, startIdx, historyLen, 0.5, 0.05, outReal, &famaScratch );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_MAMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_T3:
@@ -445,6 +542,8 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_T3_Stream *sub = NULL;
          retCode = TA_T3_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, 0.7, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_T3_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    case TA_MAType_HMA:
@@ -452,6 +551,53 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
          TA_HMA_Stream *sub = NULL;
          retCode = TA_HMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
          sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_HMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
+      }
+      break;
+   case TA_MAType_ZLEMA:
+      {
+         TA_ZLEMA_Stream *sub = NULL;
+         retCode = TA_ZLEMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
+         sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_ZLEMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
+      }
+      break;
+   case TA_MAType_RMA:
+      {
+         TA_RMA_Stream *sub = NULL;
+         retCode = TA_RMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
+         sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_RMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
+      }
+      break;
+   case TA_MAType_VIDYA:
+      {
+         TA_VIDYA_Stream *sub = NULL;
+         retCode = TA_VIDYA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, (3 * optInTimePeriod + 2) / 4, outReal );
+         sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_VIDYA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
+      }
+      break;
+   case TA_MAType_ALMA:
+      {
+         TA_ALMA_Stream *sub = NULL;
+         retCode = TA_ALMA_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, 6.0, 0.85, outReal );
+         sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_ALMA_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
+      }
+      break;
+   case TA_MAType_SSF:
+      {
+         TA_SSF_Stream *sub = NULL;
+         retCode = TA_SSF_OpenInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outReal );
+         sp->sub = sub;
+         if( retCode == TA_SUCCESS )
+            TA_SSF_OutRange( sub, &sp->outRangeBegIdx, &sp->outRangeCount );
       }
       break;
    default:
@@ -464,7 +610,7 @@ TA_RetCode TA_MA_OpenInternal( struct TA_MA_Stream **stream, const double inReal
       TA_Free( sp );
       return retCode;
    }
-   TA_StreamOutRange( sp->sub, &sp->outRangeBegIdx, &sp->outRangeCount );
+   sp->cur_outReal = *outReal;
    *stream = sp;
    return TA_SUCCESS;
 }
@@ -473,8 +619,7 @@ TA_LIB_API TA_RetCode TA_MA_Open( TA_MA_Stream **stream, const double inReal[], 
 {
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outReal ) return TA_BAD_PARAM;
    return TA_MA_OpenInternal( stream, inReal, 0, historyLen, optInTimePeriod, optInMAType, outReal );
 }
@@ -486,18 +631,18 @@ TA_LIB_API TA_RetCode TA_MA_OpenAndFill( TA_MA_Stream **stream, const double inR
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
    else if( (int)optInMAType < TA_MATYPE_MIN || (int)optInMAType > TA_MATYPE_MAX )
       return TA_BAD_PARAM;
+   if( historyLen < TA_MA_Lookback( optInTimePeriod, optInMAType ) + 1 ) { *outBegIdx = 0; *outNBElement = 0; return TA_INSUFFICIENT_HISTORY; }
 
    sp = (struct TA_MA_Stream *)TA_Malloc( sizeof(*sp) );
    if( !sp ) return TA_ALLOC_ERR;
@@ -508,7 +653,7 @@ TA_LIB_API TA_RetCode TA_MA_OpenAndFill( TA_MA_Stream **stream, const double inR
    if( optInTimePeriod == 1 || optInMAType == TA_MAType_DISABLED )
    {
       int fillLb = TA_MA_Lookback( optInTimePeriod, optInMAType );
-      if( historyLen < fillLb + 1 ) { TA_Free( sp ); return TA_INSUFFICIENT_HISTORY; }
+      if( historyLen < fillLb + 1 ) { *outBegIdx = 0; *outNBElement = 0; TA_Free( sp ); return TA_INSUFFICIENT_HISTORY; }
       {
          int fillIdx;
          *outBegIdx = fillLb;
@@ -520,6 +665,7 @@ TA_LIB_API TA_RetCode TA_MA_OpenAndFill( TA_MA_Stream **stream, const double inR
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = inReal[historyLen - 1];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -579,7 +725,16 @@ TA_LIB_API TA_RetCode TA_MA_OpenAndFill( TA_MA_Stream **stream, const double inR
    case TA_MAType_MAMA:
       {
          TA_MAMA_Stream *sub = NULL;
-         retCode = TA_MAMA_OpenAndFill( &sub, inReal, historyLen, 0.5, 0.05, outBegIdx, outNBElement, outReal, NULL );
+         double *famaScratch;
+
+         famaScratch = (double *)TA_Malloc( historyLen * sizeof(double) );
+         if( !famaScratch )
+         {
+            TA_Free( sp );
+            return TA_ALLOC_ERR;
+         }
+         retCode = TA_MAMA_OpenAndFill( &sub, inReal, historyLen, 0.5, 0.05, outBegIdx, outNBElement, outReal, famaScratch );
+         TA_Free( famaScratch );
          sp->sub = sub;
       }
       break;
@@ -597,6 +752,41 @@ TA_LIB_API TA_RetCode TA_MA_OpenAndFill( TA_MA_Stream **stream, const double inR
          sp->sub = sub;
       }
       break;
+   case TA_MAType_ZLEMA:
+      {
+         TA_ZLEMA_Stream *sub = NULL;
+         retCode = TA_ZLEMA_OpenAndFill( &sub, inReal, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
+   case TA_MAType_RMA:
+      {
+         TA_RMA_Stream *sub = NULL;
+         retCode = TA_RMA_OpenAndFill( &sub, inReal, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
+   case TA_MAType_VIDYA:
+      {
+         TA_VIDYA_Stream *sub = NULL;
+         retCode = TA_VIDYA_OpenAndFill( &sub, inReal, historyLen, optInTimePeriod, (3 * optInTimePeriod + 2) / 4, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
+   case TA_MAType_ALMA:
+      {
+         TA_ALMA_Stream *sub = NULL;
+         retCode = TA_ALMA_OpenAndFill( &sub, inReal, historyLen, optInTimePeriod, 6.0, 0.85, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
+   case TA_MAType_SSF:
+      {
+         TA_SSF_Stream *sub = NULL;
+         retCode = TA_SSF_OpenAndFill( &sub, inReal, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
    default:
       retCode = TA_BAD_PARAM;
       break;
@@ -609,6 +799,7 @@ TA_LIB_API TA_RetCode TA_MA_OpenAndFill( TA_MA_Stream **stream, const double inR
    }
    sp->outRangeBegIdx = *outBegIdx;
    sp->outRangeCount = *outNBElement;
+   sp->cur_outReal = outReal[*outNBElement - 1];
    *stream = sp;
    return TA_SUCCESS;
 }
@@ -621,17 +812,17 @@ TA_RetCode TA_MA_OpenAndFillInternal( struct TA_MA_Stream **stream, const double
 
    if( !stream ) return TA_BAD_PARAM;
    *stream = NULL;
-   if( historyLen < 1 ) return TA_OUT_OF_RANGE_START_INDEX;
-   if( historyLen > TA_MAX_INDEX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
+   if( historyLen > TA_INDEX_MAX + 1 ) return TA_OUT_OF_RANGE_END_INDEX;
    if( !inReal || !outBegIdx || !outNBElement || !outReal ) return TA_BAD_PARAM;
    if( (int)optInTimePeriod == TA_INTEGER_DEFAULT )
       optInTimePeriod = 30;
-   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 100000 )
+   else if( (int)optInTimePeriod < 1 || (int)optInTimePeriod > 10000 )
       return TA_BAD_PARAM;
    if( (int)optInMAType == TA_INTEGER_DEFAULT || optInMAType == TA_MAType_DEFAULT )
       optInMAType = 0;
    else if( (int)optInMAType < TA_MATYPE_MIN || (int)optInMAType > TA_MATYPE_MAX )
       return TA_BAD_PARAM;
+   if( historyLen < TA_MA_Lookback( optInTimePeriod, optInMAType ) + 1 ) { *outBegIdx = 0; *outNBElement = 0; return TA_INSUFFICIENT_HISTORY; }
 
    sp = (struct TA_MA_Stream *)TA_Malloc( sizeof(*sp) );
    if( !sp ) return TA_ALLOC_ERR;
@@ -643,7 +834,7 @@ TA_RetCode TA_MA_OpenAndFillInternal( struct TA_MA_Stream **stream, const double
    {
       int fillLb = TA_MA_Lookback( optInTimePeriod, optInMAType );
       if( startIdx > fillLb ) fillLb = startIdx;
-      if( historyLen < fillLb + 1 ) { TA_Free( sp ); return TA_INSUFFICIENT_HISTORY; }
+      if( historyLen < fillLb + 1 ) { *outBegIdx = 0; *outNBElement = 0; TA_Free( sp ); return TA_INSUFFICIENT_HISTORY; }
       {
          int fillIdx;
          *outBegIdx = fillLb;
@@ -655,6 +846,7 @@ TA_RetCode TA_MA_OpenAndFillInternal( struct TA_MA_Stream **stream, const double
       }
       sp->outRangeBegIdx = *outBegIdx;
       sp->outRangeCount = *outNBElement;
+      sp->cur_outReal = inReal[historyLen - 1];
       *stream = sp;
       return TA_SUCCESS;
    }
@@ -714,7 +906,16 @@ TA_RetCode TA_MA_OpenAndFillInternal( struct TA_MA_Stream **stream, const double
    case TA_MAType_MAMA:
       {
          TA_MAMA_Stream *sub = NULL;
-         retCode = TA_MAMA_OpenAndFillInternal( &sub, inReal, startIdx, historyLen, 0.5, 0.05, outBegIdx, outNBElement, outReal, NULL );
+         double *famaScratch;
+
+         famaScratch = (double *)TA_Malloc( historyLen * sizeof(double) );
+         if( !famaScratch )
+         {
+            TA_Free( sp );
+            return TA_ALLOC_ERR;
+         }
+         retCode = TA_MAMA_OpenAndFillInternal( &sub, inReal, startIdx, historyLen, 0.5, 0.05, outBegIdx, outNBElement, outReal, famaScratch );
+         TA_Free( famaScratch );
          sp->sub = sub;
       }
       break;
@@ -732,6 +933,41 @@ TA_RetCode TA_MA_OpenAndFillInternal( struct TA_MA_Stream **stream, const double
          sp->sub = sub;
       }
       break;
+   case TA_MAType_ZLEMA:
+      {
+         TA_ZLEMA_Stream *sub = NULL;
+         retCode = TA_ZLEMA_OpenAndFillInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
+   case TA_MAType_RMA:
+      {
+         TA_RMA_Stream *sub = NULL;
+         retCode = TA_RMA_OpenAndFillInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
+   case TA_MAType_VIDYA:
+      {
+         TA_VIDYA_Stream *sub = NULL;
+         retCode = TA_VIDYA_OpenAndFillInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, (3 * optInTimePeriod + 2) / 4, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
+   case TA_MAType_ALMA:
+      {
+         TA_ALMA_Stream *sub = NULL;
+         retCode = TA_ALMA_OpenAndFillInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, 6.0, 0.85, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
+   case TA_MAType_SSF:
+      {
+         TA_SSF_Stream *sub = NULL;
+         retCode = TA_SSF_OpenAndFillInternal( &sub, inReal, startIdx, historyLen, optInTimePeriod, outBegIdx, outNBElement, outReal );
+         sp->sub = sub;
+      }
+      break;
    default:
       retCode = TA_BAD_PARAM;
       break;
@@ -744,20 +980,32 @@ TA_RetCode TA_MA_OpenAndFillInternal( struct TA_MA_Stream **stream, const double
    }
    sp->outRangeBegIdx = *outBegIdx;
    sp->outRangeCount = *outNBElement;
+   sp->cur_outReal = outReal[*outNBElement - 1];
    *stream = sp;
    return TA_SUCCESS;
+}
+
+static TA_NOINLINE TA_RetCode TA_MA_Update_MAMA( TA_MAMA_Stream *sub, double inReal, double *outReal )
+{
+   double famaScratch;
+
+   return TA_MAMA_Update( sub, inReal, outReal, &famaScratch );
 }
 
 TA_LIB_API TA_RetCode TA_MA_Update( TA_MA_Stream *stream, double inReal, double *outReal )
 {
    TA_RetCode retCode;
 
-   if( !stream || !outReal ) return TA_BAD_PARAM;
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   if( !outReal ) return TA_BAD_PARAM;
    if( !TA_IS_FINITE( inReal ) ) return TA_BAD_PARAM;
    if( stream->optInTimePeriod == 1 || stream->optInMAType == TA_MAType_DISABLED )
    {
       *outReal = inReal;
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+      stream->cur_outReal = *outReal;
+      stream->outRangeCount++;
       return TA_SUCCESS;
    }
    switch( stream->optInMAType )
@@ -784,7 +1032,7 @@ TA_LIB_API TA_RetCode TA_MA_Update( TA_MA_Stream *stream, double inReal, double 
       retCode = TA_KAMA_Update( (TA_KAMA_Stream *)stream->sub, inReal, outReal );
       break;
    case TA_MAType_MAMA:
-      retCode = TA_MAMA_Update( (TA_MAMA_Stream *)stream->sub, inReal, outReal, NULL );
+      retCode = TA_MA_Update_MAMA( (TA_MAMA_Stream *)stream->sub, inReal, outReal );
       break;
    case TA_MAType_T3:
       retCode = TA_T3_Update( (TA_T3_Stream *)stream->sub, inReal, outReal );
@@ -792,13 +1040,36 @@ TA_LIB_API TA_RetCode TA_MA_Update( TA_MA_Stream *stream, double inReal, double 
    case TA_MAType_HMA:
       retCode = TA_HMA_Update( (TA_HMA_Stream *)stream->sub, inReal, outReal );
       break;
+   case TA_MAType_ZLEMA:
+      retCode = TA_ZLEMA_Update( (TA_ZLEMA_Stream *)stream->sub, inReal, outReal );
+      break;
+   case TA_MAType_RMA:
+      retCode = TA_RMA_Update( (TA_RMA_Stream *)stream->sub, inReal, outReal );
+      break;
+   case TA_MAType_VIDYA:
+      retCode = TA_VIDYA_Update( (TA_VIDYA_Stream *)stream->sub, inReal, outReal );
+      break;
+   case TA_MAType_ALMA:
+      retCode = TA_ALMA_Update( (TA_ALMA_Stream *)stream->sub, inReal, outReal );
+      break;
+   case TA_MAType_SSF:
+      retCode = TA_SSF_Update( (TA_SSF_Stream *)stream->sub, inReal, outReal );
+      break;
    default:
       /* Unreachable: Open rejects arms without a sub-stream. */
       return TA_INTERNAL_ERROR(343);
    }
    if( retCode != TA_SUCCESS ) return retCode;
-   if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   stream->cur_outReal = *outReal;
+   stream->outRangeCount++;
    return TA_SUCCESS;
+}
+
+static TA_NOINLINE TA_RetCode TA_MA_Peek_MAMA( const TA_MAMA_Stream *sub, double inReal, double *outReal )
+{
+   double famaScratch;
+
+   return TA_MAMA_Peek( sub, inReal, outReal, &famaScratch );
 }
 
 TA_LIB_API TA_RetCode TA_MA_Peek( const TA_MA_Stream *stream, double inReal, double *outReal )
@@ -827,78 +1098,205 @@ TA_LIB_API TA_RetCode TA_MA_Peek( const TA_MA_Stream *stream, double inReal, dou
    case TA_MAType_KAMA:
       return TA_KAMA_Peek( (const TA_KAMA_Stream *)stream->sub, inReal, outReal );
    case TA_MAType_MAMA:
-      return TA_MAMA_Peek( (const TA_MAMA_Stream *)stream->sub, inReal, outReal, NULL );
+      return TA_MA_Peek_MAMA( (const TA_MAMA_Stream *)stream->sub, inReal, outReal );
    case TA_MAType_T3:
       return TA_T3_Peek( (const TA_T3_Stream *)stream->sub, inReal, outReal );
    case TA_MAType_HMA:
       return TA_HMA_Peek( (const TA_HMA_Stream *)stream->sub, inReal, outReal );
+   case TA_MAType_ZLEMA:
+      return TA_ZLEMA_Peek( (const TA_ZLEMA_Stream *)stream->sub, inReal, outReal );
+   case TA_MAType_RMA:
+      return TA_RMA_Peek( (const TA_RMA_Stream *)stream->sub, inReal, outReal );
+   case TA_MAType_VIDYA:
+      return TA_VIDYA_Peek( (const TA_VIDYA_Stream *)stream->sub, inReal, outReal );
+   case TA_MAType_ALMA:
+      return TA_ALMA_Peek( (const TA_ALMA_Stream *)stream->sub, inReal, outReal );
+   case TA_MAType_SSF:
+      return TA_SSF_Peek( (const TA_SSF_Stream *)stream->sub, inReal, outReal );
    default:
       /* Unreachable: Open rejects arms without a sub-stream. */
       return TA_INTERNAL_ERROR(344);
    }
 }
 
-TA_LIB_API TA_RetCode TA_MA_UpdateAndFill( TA_MA_Stream *stream, const double inReal[], int barCount, double outReal[] )
+static TA_NOINLINE void TA_MA_StepTape_MAMA( struct TA_MAMA_Stream *sub, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
 {
-   TA_RetCode retCode;
-   int i;
+   double famaScratch;
 
-   if( !stream || !inReal || !outReal ) return TA_BAD_PARAM;
-   if( barCount < 0 ) return TA_BAD_PARAM;
-   if( (const void *)outReal == (const void *)inReal ) return TA_BAD_PARAM;
+   TA_MAMA_StepTape( sub, tape, tapeBase, tapeMask, inReal, outReal, &famaScratch );
+}
+
+/* Private function, not in public API. */
+void TA_MA_StepTape( struct TA_MA_Stream *stream, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
    if( stream->optInTimePeriod == 1 || stream->optInMAType == TA_MAType_DISABLED )
    {
-      for( i = 0; i < barCount; i++ )
-      {
-         if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-         outReal[i] = inReal[i];
-         if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
-      }
-      return TA_SUCCESS;
+      *outReal = inReal;
+      stream->cur_outReal = *outReal;
+      stream->outRangeCount++;
+      return;
    }
-   for( i = 0; i < barCount; i++ )
+   switch( stream->optInMAType )
    {
-      if( !TA_IS_FINITE( inReal[i] ) ) return TA_BAD_PARAM;
-      switch( stream->optInMAType )
-      {
-      case TA_MAType_SMA:
-         retCode = TA_SMA_Update( (TA_SMA_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      case TA_MAType_EMA:
-         retCode = TA_EMA_Update( (TA_EMA_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      case TA_MAType_WMA:
-         retCode = TA_WMA_Update( (TA_WMA_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      case TA_MAType_DEMA:
-         retCode = TA_DEMA_Update( (TA_DEMA_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      case TA_MAType_TEMA:
-         retCode = TA_TEMA_Update( (TA_TEMA_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      case TA_MAType_TRIMA:
-         retCode = TA_TRIMA_Update( (TA_TRIMA_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      case TA_MAType_KAMA:
-         retCode = TA_KAMA_Update( (TA_KAMA_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      case TA_MAType_MAMA:
-         retCode = TA_MAMA_Update( (TA_MAMA_Stream *)stream->sub, inReal[i], &outReal[i], NULL );
-         break;
-      case TA_MAType_T3:
-         retCode = TA_T3_Update( (TA_T3_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      case TA_MAType_HMA:
-         retCode = TA_HMA_Update( (TA_HMA_Stream *)stream->sub, inReal[i], &outReal[i] );
-         break;
-      default:
-         /* Unreachable: Open rejects arms without a sub-stream. */
-         return TA_INTERNAL_ERROR(345);
-      }
-      if( retCode != TA_SUCCESS ) return retCode;
-      if( stream->outRangeCount < TA_MAX_INDEX ) stream->outRangeCount++;
+   case TA_MAType_SMA:
+      TA_SMA_StepTape( (struct TA_SMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_EMA:
+      TA_EMA_StepTape( (struct TA_EMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_WMA:
+      TA_WMA_StepTape( (struct TA_WMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_DEMA:
+      TA_DEMA_StepTape( (struct TA_DEMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_TEMA:
+      TA_TEMA_StepTape( (struct TA_TEMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_TRIMA:
+      TA_TRIMA_StepTape( (struct TA_TRIMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_KAMA:
+      TA_KAMA_StepTape( (struct TA_KAMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_MAMA:
+      TA_MA_StepTape_MAMA( (struct TA_MAMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_T3:
+      TA_T3_StepTape( (struct TA_T3_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_HMA:
+      TA_HMA_StepTape( (struct TA_HMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_ZLEMA:
+      TA_ZLEMA_StepTape( (struct TA_ZLEMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_RMA:
+      TA_RMA_StepTape( (struct TA_RMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_VIDYA:
+      TA_VIDYA_StepTape( (struct TA_VIDYA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_ALMA:
+      TA_ALMA_StepTape( (struct TA_ALMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_SSF:
+      TA_SSF_StepTape( (struct TA_SSF_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   default:
+      /* Unreachable: Open rejects arms without a sub-stream. */
+      break;
    }
-   return TA_SUCCESS;
+   stream->cur_outReal = *outReal;
+   stream->outRangeCount++;
+}
+
+static TA_NOINLINE void TA_MA_PeekTape_MAMA( const struct TA_MAMA_Stream *sub, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   double famaScratch;
+
+   TA_MAMA_PeekTape( sub, tape, tapeBase, tapeMask, inReal, outReal, &famaScratch );
+}
+
+/* Private function, not in public API. */
+void TA_MA_PeekTape( const struct TA_MA_Stream *stream, const double tape[], int tapeBase, int tapeMask, double inReal, double *outReal )
+{
+   if( stream->optInTimePeriod == 1 || stream->optInMAType == TA_MAType_DISABLED )
+   {
+      *outReal = inReal;
+      return;
+   }
+   switch( stream->optInMAType )
+   {
+   case TA_MAType_SMA:
+      TA_SMA_PeekTape( (const struct TA_SMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_EMA:
+      TA_EMA_PeekTape( (const struct TA_EMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_WMA:
+      TA_WMA_PeekTape( (const struct TA_WMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_DEMA:
+      TA_DEMA_PeekTape( (const struct TA_DEMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_TEMA:
+      TA_TEMA_PeekTape( (const struct TA_TEMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_TRIMA:
+      TA_TRIMA_PeekTape( (const struct TA_TRIMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_KAMA:
+      TA_KAMA_PeekTape( (const struct TA_KAMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_MAMA:
+      TA_MA_PeekTape_MAMA( (const struct TA_MAMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_T3:
+      TA_T3_PeekTape( (const struct TA_T3_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_HMA:
+      TA_HMA_PeekTape( (const struct TA_HMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_ZLEMA:
+      TA_ZLEMA_PeekTape( (const struct TA_ZLEMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_RMA:
+      TA_RMA_PeekTape( (const struct TA_RMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_VIDYA:
+      TA_VIDYA_PeekTape( (const struct TA_VIDYA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_ALMA:
+      TA_ALMA_PeekTape( (const struct TA_ALMA_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   case TA_MAType_SSF:
+      TA_SSF_PeekTape( (const struct TA_SSF_Stream *)stream->sub, tape, tapeBase, tapeMask, inReal, outReal );
+      break;
+   default:
+      break;
+   }
+}
+
+/* Private function, not in public API. */
+int TA_MA_TapeDetach( struct TA_MA_Stream *stream )
+{
+   if( stream->optInTimePeriod == 1 || stream->optInMAType == TA_MAType_DISABLED ) return 0;
+   switch( stream->optInMAType )
+   {
+   case TA_MAType_SMA:
+      return TA_SMA_TapeDetach( (struct TA_SMA_Stream *)stream->sub );
+   case TA_MAType_EMA:
+      return TA_EMA_TapeDetach( (struct TA_EMA_Stream *)stream->sub );
+   case TA_MAType_WMA:
+      return TA_WMA_TapeDetach( (struct TA_WMA_Stream *)stream->sub );
+   case TA_MAType_DEMA:
+      return TA_DEMA_TapeDetach( (struct TA_DEMA_Stream *)stream->sub );
+   case TA_MAType_TEMA:
+      return TA_TEMA_TapeDetach( (struct TA_TEMA_Stream *)stream->sub );
+   case TA_MAType_TRIMA:
+      return TA_TRIMA_TapeDetach( (struct TA_TRIMA_Stream *)stream->sub );
+   case TA_MAType_KAMA:
+      return TA_KAMA_TapeDetach( (struct TA_KAMA_Stream *)stream->sub );
+   case TA_MAType_MAMA:
+      return TA_MAMA_TapeDetach( (struct TA_MAMA_Stream *)stream->sub );
+   case TA_MAType_T3:
+      return TA_T3_TapeDetach( (struct TA_T3_Stream *)stream->sub );
+   case TA_MAType_HMA:
+      return TA_HMA_TapeDetach( (struct TA_HMA_Stream *)stream->sub );
+   case TA_MAType_ZLEMA:
+      return TA_ZLEMA_TapeDetach( (struct TA_ZLEMA_Stream *)stream->sub );
+   case TA_MAType_RMA:
+      return TA_RMA_TapeDetach( (struct TA_RMA_Stream *)stream->sub );
+   case TA_MAType_VIDYA:
+      return TA_VIDYA_TapeDetach( (struct TA_VIDYA_Stream *)stream->sub );
+   case TA_MAType_ALMA:
+      return TA_ALMA_TapeDetach( (struct TA_ALMA_Stream *)stream->sub );
+   case TA_MAType_SSF:
+      return TA_SSF_TapeDetach( (struct TA_SSF_Stream *)stream->sub );
+   default:
+      return 0;
+   }
 }
 
 TA_LIB_API TA_RetCode TA_MA_Close( TA_MA_Stream *stream )
@@ -936,10 +1334,180 @@ TA_LIB_API TA_RetCode TA_MA_Close( TA_MA_Stream *stream )
    case TA_MAType_HMA:
       TA_HMA_Close( (TA_HMA_Stream *)stream->sub );
       break;
+   case TA_MAType_ZLEMA:
+      TA_ZLEMA_Close( (TA_ZLEMA_Stream *)stream->sub );
+      break;
+   case TA_MAType_RMA:
+      TA_RMA_Close( (TA_RMA_Stream *)stream->sub );
+      break;
+   case TA_MAType_VIDYA:
+      TA_VIDYA_Close( (TA_VIDYA_Stream *)stream->sub );
+      break;
+   case TA_MAType_ALMA:
+      TA_ALMA_Close( (TA_ALMA_Stream *)stream->sub );
+      break;
+   case TA_MAType_SSF:
+      TA_SSF_Close( (TA_SSF_Stream *)stream->sub );
+      break;
    default:
       break; /* identity-only or rejected arm: no sub-stream */
    }
    TA_Free( stream );
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MA_Value( const TA_MA_Stream *stream, double *outReal )
+{
+   if( !stream || !outReal ) return TA_BAD_PARAM;
+   *outReal = stream->cur_outReal;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MA_OutRange( const TA_MA_Stream *stream, int *outBegIdx, int *outNBElement )
+{
+   if( !stream || !outBegIdx || !outNBElement ) return TA_BAD_PARAM;
+   *outBegIdx = stream->outRangeBegIdx;
+   *outNBElement = stream->outRangeCount;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MA_Advance( TA_MA_Stream *stream )
+{
+   if( !stream ) return TA_BAD_PARAM;
+   if( stream->outRangeBegIdx + stream->outRangeCount > TA_INDEX_MAX )
+      return TA_OUT_OF_RANGE_END_INDEX;
+   stream->outRangeCount++;
+   return TA_SUCCESS;
+}
+
+TA_LIB_API TA_RetCode TA_MA_Clone( const TA_MA_Stream *stream, TA_MA_Stream **clone )
+{
+   struct TA_MA_Stream *sp;
+
+   if( !clone ) return TA_BAD_PARAM;
+   *clone = NULL;
+   if( !stream ) return TA_BAD_PARAM;
+   sp = (struct TA_MA_Stream *)TA_Malloc( sizeof(*sp) );
+   if( !sp ) return TA_ALLOC_ERR;
+   *sp = *stream;
+   sp->sub = NULL;
+   if( stream->sub )
+   {
+      TA_RetCode subRc;
+      switch( stream->optInMAType )
+      {
+      case TA_MAType_SMA:
+         {
+            TA_SMA_Stream *subClone = NULL;
+            subRc = TA_SMA_Clone( (const TA_SMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_EMA:
+         {
+            TA_EMA_Stream *subClone = NULL;
+            subRc = TA_EMA_Clone( (const TA_EMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_WMA:
+         {
+            TA_WMA_Stream *subClone = NULL;
+            subRc = TA_WMA_Clone( (const TA_WMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_DEMA:
+         {
+            TA_DEMA_Stream *subClone = NULL;
+            subRc = TA_DEMA_Clone( (const TA_DEMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_TEMA:
+         {
+            TA_TEMA_Stream *subClone = NULL;
+            subRc = TA_TEMA_Clone( (const TA_TEMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_TRIMA:
+         {
+            TA_TRIMA_Stream *subClone = NULL;
+            subRc = TA_TRIMA_Clone( (const TA_TRIMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_KAMA:
+         {
+            TA_KAMA_Stream *subClone = NULL;
+            subRc = TA_KAMA_Clone( (const TA_KAMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_MAMA:
+         {
+            TA_MAMA_Stream *subClone = NULL;
+            subRc = TA_MAMA_Clone( (const TA_MAMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_T3:
+         {
+            TA_T3_Stream *subClone = NULL;
+            subRc = TA_T3_Clone( (const TA_T3_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_HMA:
+         {
+            TA_HMA_Stream *subClone = NULL;
+            subRc = TA_HMA_Clone( (const TA_HMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_ZLEMA:
+         {
+            TA_ZLEMA_Stream *subClone = NULL;
+            subRc = TA_ZLEMA_Clone( (const TA_ZLEMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_RMA:
+         {
+            TA_RMA_Stream *subClone = NULL;
+            subRc = TA_RMA_Clone( (const TA_RMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_VIDYA:
+         {
+            TA_VIDYA_Stream *subClone = NULL;
+            subRc = TA_VIDYA_Clone( (const TA_VIDYA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_ALMA:
+         {
+            TA_ALMA_Stream *subClone = NULL;
+            subRc = TA_ALMA_Clone( (const TA_ALMA_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      case TA_MAType_SSF:
+         {
+            TA_SSF_Stream *subClone = NULL;
+            subRc = TA_SSF_Clone( (const TA_SSF_Stream *)stream->sub, &subClone );
+            sp->sub = subClone;
+         }
+         break;
+      default:
+         subRc = TA_SUCCESS; /* identity arm: no sub-stream */
+         break;
+      }
+      if( subRc != TA_SUCCESS ) { TA_MA_Close( sp ); return subRc; }
+   }
+   *clone = sp;
    return TA_SUCCESS;
 }
 
